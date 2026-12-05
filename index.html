@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Telegram Postback Relay</title>
+<style>
+  body { margin:0; font-family: system-ui, sans-serif; background:#141414; color:#eee;
+         display:flex; align-items:center; justify-content:center; min-height:100vh; }
+  .card { max-width:560px; padding:32px; background:#1f1f1f; border:1px solid #333; border-radius:12px; }
+  h1 { font-size:20px; margin:0 0 8px; }
+  .ok { color:#00e07f; font-weight:600; }
+  code { background:#2b2b2b; padding:2px 6px; border-radius:6px; word-break:break-all; }
+  p { line-height:1.55; color:#bbb; font-size:14px; }
+</style>
+</head>
+<body>
+  <div class="card">
+    <h1>📡 Telegram Postback Relay</h1>
+    <p class="ok">● Running</p>
+    <p>Postback endpoint: <code>/api/postback?key=YOUR_SECRET&amp;payout={payout}&amp;offer={offer}&amp;country={country}</code></p>
+    <p>When the network fires this URL, a lead notification is posted to the connected Telegram channel automatically.</p>
+  </div>
+</body>
+</html>
