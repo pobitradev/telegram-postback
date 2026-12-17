@@ -4,6 +4,7 @@ import worker from "./_worker.js";
 const settings = new Map();
 const leads = new Map();
 const rate = new Map();
+const users = new Map();
 let telegramCalls = [];
 
 globalThis.fetch = async (url, opts) => {
@@ -18,9 +19,13 @@ function stmt(sql) {
     async first() {
       if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
       if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
+      if (sql.includes("FROM users")) return users.get(this._args[0]) || null;
       return null;
     },
-    async all() { return { results: [...leads.values()].reverse() }; },
+    async all() {
+      if (sql.includes("FROM users")) return { results: [...users.values()] };
+      return { results: [...leads.values()].reverse() };
+    },
     async run() {
       if (sql.startsWith("INSERT INTO settings")) settings.set(this._args[0], this._args[1]);
       else if (sql.startsWith("INSERT INTO rate")) rate.set(this._args[0], this._args[1]);
@@ -31,6 +36,8 @@ function stmt(sql) {
         return { meta: { changes: 1 } };
       }
       else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
+      else if (sql.includes("INSERT INTO users")) users.set(this._args[0], { username: this._args[1], cut_percent: this._args[2] });
+      else if (sql.startsWith("DELETE FROM users")) users.delete(this._args[0]);
       return { meta: { changes: 1 } };
     },
   };
@@ -80,7 +87,7 @@ r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
 check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.length === 2 && telegramCalls[0].body.chat_id==="-100111" && telegramCalls[1].body.chat_id==="@mychannel");
 
 // postback wrong secret
-const pb = (sec, lead, payout = "1.25") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=user42&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
+const pb = (sec, lead, payout = "1.25", s1 = "user42") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=${s1}&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
 check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length === 2);
 
@@ -117,6 +124,33 @@ r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "
 r = await worker.fetch(pb(secret, "100000125", "2.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("cut 0 shows full $2.00", telegramCalls.at(-1).body.text.includes("Payout:</b> $2.00"));
+
+// user system: rahim cut 50, s1=rahim lead shows name + $0.50 (global cut is 0 here)
+r = await worker.fetch(post("/api/users", { username: "bad name!", cut_percent: 50 }, cookie), env, ctx);
+check("invalid username rejected", r.status === 400);
+r = await worker.fetch(post("/api/users", { username: "rahim", cut_percent: 150 }, cookie), env, ctx);
+check("user cut over 100 rejected", r.status === 400);
+r = await worker.fetch(post("/api/users", { username: "rahim", cut_percent: 50 }, cookie), env, ctx);
+check("user rahim cut 50 saved", r.status === 200);
+r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+state = await r.json();
+check("state lists user rahim 50", state.users?.some(u => u.username === "rahim" && u.cut_percent === 50));
+r = await worker.fetch(pb(secret, "100000126", "1.00", "rahim"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("s1=rahim telegram shows User rahim + $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
+  telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
+// unknown s1 uses global cut (0 = full), no User line
+r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("unknown s1 full payout, no User line", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.00") &&
+  !telegramCalls.at(-1).body.text.includes("User:</b>"));
+// update user cut to 25, then delete
+r = await worker.fetch(post("/api/users", { username: "Rahim", cut_percent: 25 }, cookie), env, ctx);
+r = await worker.fetch(pb(secret, "100000128", "1.00", "rahim"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("updated cut 25 shows $0.25", telegramCalls.at(-1).body.text.includes("Payout:</b> $0.25"));
+r = await worker.fetch(post("/api/users/delete", { username: "rahim" }, cookie), env, ctx);
+check("user deleted", r.status === 200 && users.size === 0);
 
 // login wrong / right
 r = await worker.fetch(post("/api/login", { password: "wrongpass" }), env, ctx);

@@ -55,6 +55,9 @@ async function initDb(db) {
       payout_cents TEXT, country_code TEXT, s1 TEXT, s2 TEXT, click_id TEXT,
       status TEXT, unix_ts TEXT, ip TEXT, telegram_status TEXT, created_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS rate (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS users (
+      username_lower TEXT PRIMARY KEY, username TEXT NOT NULL,
+      cut_percent REAL NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
   ]);
 }
 async function getSetting(db, k) {
@@ -127,15 +130,18 @@ function displayPayout(payout, cutPercent) {
   if (!Number.isFinite(amount)) return "0.00";
   return (amount * cut / 100).toFixed(2);
 }
-function leadMessage(l, cutPercent = 0) {
+function leadMessage(l, cutPercent = 0, user = null) {
   const lines = [
     `🎉 <b>New Lead!</b>` + (l.source ? ` (${escHtml(l.source)})` : ""),
     ``,
     `💰 <b>Payout:</b> $${escHtml(displayPayout(l.payout, cutPercent))}`,
+  ];
+  if (user) lines.push(`👤 <b>User:</b> ${escHtml(user.username)}`);
+  lines.push(
     `🎯 <b>Offer:</b> ${escHtml(l.offer_name || l.offer_id || "-")}`,
     `🌍 <b>Country:</b> ${escHtml(l.country_code || "-")}`,
-  ];
-  if (l.s1) lines.push(`🏷️ <b>s1:</b> ${escHtml(l.s1)}`);
+  );
+  if (l.s1 && !user) lines.push(`🏷️ <b>s1:</b> ${escHtml(l.s1)}`);
   if (l.s2) lines.push(`🏷️ <b>s2:</b> ${escHtml(l.s2)}`);
   lines.push(`🧾 <b>Lead ID:</b> ${escHtml(l.lead_id)}`);
   lines.push(`🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`);
@@ -185,7 +191,13 @@ async function handlePostback(request, env, ctx, url) {
     const channelId = await getSetting(db, "channel_id");
     const sendChat = (await getSetting(db, "send_to_chat")) !== "0";
     const sendChannel = (await getSetting(db, "send_to_channel")) !== "0";
-    const cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+    let cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+    let user = null;
+    if (lead.s1) {
+      user = await db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
+        .bind(lead.s1.toLowerCase()).first().catch(() => null);
+      if (user) cutPercent = parseCutPercent(user.cut_percent);
+    }
     const targets = [];
     if (sendChat && chatId) targets.push(["chat", chatId]);
     if (sendChannel && channelId) targets.push(["channel", channelId]);
@@ -193,7 +205,7 @@ async function handlePostback(request, env, ctx, url) {
     if (botToken && targets.length) {
       const parts = [];
       for (const [name, id] of targets) {
-        try { await sendTelegram(botToken, id, leadMessage(lead, cutPercent)); parts.push(name + ":sent"); }
+        try { await sendTelegram(botToken, id, leadMessage(lead, cutPercent, user)); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
       status = parts.join(", ");
@@ -272,6 +284,18 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
   </div>
 
   <div class="card">
+    <h2>Users &amp; their cut %</h2>
+    <div class="sub">Add a user with their own cut %. Put <code>?s1=username</code> at the end of their locker/offer link — when their lead arrives, Telegram shows their name and the amount after their cut. Example: user <code>rahim</code> with cut 50, link ends <code>?s1=rahim</code>, a $1.00 lead shows User: rahim, Payout: $0.50. Users not in this list use the general Cut % above.</div>
+    <label>Username / code</label>
+    <input id="newUsername" placeholder="rahim" autocomplete="off">
+    <label>Their cut %</label>
+    <input id="newUserCut" type="number" min="0" max="100" step="any" placeholder="50" autocomplete="off">
+    <div class="row"><button id="addUserBtn">Add / update user</button></div>
+    <div class="msg" id="userMsg"></div>
+    <div id="users" style="margin-top:12px"><span class="sub">No users yet.</span></div>
+  </div>
+
+  <div class="card">
     <h2>2) Put this postback link in your network</h2>
     <div class="linkbox" id="postbackLink">…</div>
     <div class="row">
@@ -316,6 +340,10 @@ async function load(){
   $('cutBadge').textContent=s.cut_percent?('Cut saved ✓ '+s.cut_percent+'%'):'full payout';
   $('cutBadge').style.background=s.cut_percent?'#14532d':'#243356';
   $('postbackLink').textContent=s.postback_url;
+  if(s.users&&s.users.length){
+    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>Link ending</th><th></th></tr>'+
+      s.users.map(u=>'<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td><code>?s1='+esc(u.username)+'</code></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\\''+esc(u.username)+'\\')">Delete</button></td></tr>').join('')+'</table>';
+  } else $('users').innerHTML='<span class="sub">No users yet.</span>';
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
       s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
@@ -336,6 +364,13 @@ $('saveBtn').onclick=async()=>{try{
 $('testBtn').onclick=async()=>{try{
   const d=await api('/api/test',{method:'POST',body:'{}'});$('saveMsg').innerHTML='<span class="ok">Test sent ✓ '+esc(JSON.stringify(d.results||{}))+'</span>';
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
+$('addUserBtn').onclick=async()=>{try{
+  await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
+  $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">User saved ✓</span>';load();
+}catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
+window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
+  try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
+  catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
   $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
@@ -364,6 +399,9 @@ export default {
       const { results } = await db.prepare(
         `SELECT lead_id,offer_id,offer_name,payout,country_code,telegram_status,created_at FROM leads ORDER BY created_at DESC LIMIT 20`
       ).all();
+      const usersRes = await db.prepare(
+        `SELECT username, cut_percent FROM users ORDER BY username_lower ASC`
+      ).all().catch(() => ({ results: [] }));
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
@@ -374,6 +412,7 @@ export default {
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
         cut_percent: parseCutPercent(await getSetting(db, "cut_percent")),
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
+        users: usersRes.results || [],
         leads: results || [],
       });
     }
@@ -428,6 +467,24 @@ export default {
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
         if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
+        return json({ ok: true });
+      }
+      if (url.pathname === "/api/users" && request.method === "POST") {
+        const username = cap(body.username || "", 64).trim();
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(username))
+          return json({ error: "Username can use letters, numbers, _ . - only" }, 400);
+        const cut = Number(body.cut_percent);
+        if (!Number.isFinite(cut) || cut < 0 || cut > 100)
+          return json({ error: "Cut % must be between 0 and 100" }, 400);
+        await db.prepare(
+          `INSERT INTO users(username_lower,username,cut_percent,created_at) VALUES(?,?,?,?)
+           ON CONFLICT(username_lower) DO UPDATE SET username=excluded.username, cut_percent=excluded.cut_percent`
+        ).bind(username.toLowerCase(), username, cut, Date.now()).run();
+        return json({ ok: true });
+      }
+      if (url.pathname === "/api/users/delete" && request.method === "POST") {
+        const username = cap(body.username || "", 64).trim();
+        await db.prepare(`DELETE FROM users WHERE username_lower=?`).bind(username.toLowerCase()).run();
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
