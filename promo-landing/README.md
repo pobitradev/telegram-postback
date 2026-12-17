@@ -1,4 +1,4 @@
-# AdBlue Media — Promo Landing
+# Santa's Gift Rewards — Promo Landing
 
 Standalone incentivized offer landing (separate from BulletCash).
 Visitors see offers for their country/device from the AdBlue offer feed,

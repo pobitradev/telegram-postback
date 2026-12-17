@@ -34,9 +34,10 @@ const usHeaders={'cf-ipcountry':'US','user-agent':'Mozilla/5.0 (Linux; Android 1
 
 // 1. Honest setup state, no fake offers
 let r=await call('/',{headers:usHeaders}); let t=await r.text();
-check('setup state shown', t.includes('Offers are being set up'));
-check('no fake offers', !t.includes('Cool Survey'));
-check('brand AdBlue Media', t.includes('AdBlue'));
+check('claim card shown', t.includes('Claim Your Reward'));
+check('3 steps shown', t.includes('Enter Name') && t.includes('Select Activity') && t.includes('Get Reward'));
+check('no fake offers on landing', !t.includes('Cool Survey'));
+check('santa gift brand, no AdBlue/Lucky Draw on landing', t.includes("Santa's Gift") && t.includes('Rewards') && !t.includes('AdBlue') && !t.includes('Lucky Draw'));
 const vidCookie=(r.headers.get('set-cookie')||'').split(';')[0];
 check('visitor cookie set', vidCookie.startsWith('vid='));
 
@@ -70,14 +71,28 @@ db.prepare("INSERT INTO settings(k,v) VALUES('feed_url',?) ON CONFLICT(k) DO UPD
 db.prepare("INSERT INTO settings(k,v) VALUES('api_key','TESTKEY123') ON CONFLICT(k) DO UPDATE SET v=excluded.v").run();
 db.prepare("DELETE FROM offer_cache").run();
 
-// 4. Landing shows US offers, reward = 50%, BD filtered, bad link dropped, XSS escaped
-r=await call('/',{headers:{...usHeaders,cookie:vidCookie}}); t=await r.text();
+// 3b. Visitor start: name only, no password; /offers guard
+r=await call('/offers',{headers:{...usHeaders,cookie:vidCookie}});
+check('offers guard redirects to landing', r.status===303);
+r=await call('/start',{method:'POST',headers:{cookie:vidCookie},body:new URLSearchParams({name:'jagopatro100'})});
+check('start redirects to offers', r.status===303 && (r.headers.get('location')||'')==='/offers');
+r=await call('/start',{method:'POST',headers:{cookie:vidCookie},body:new URLSearchParams({name:'x'})});
+check('too-short name rejected', r.status===400);
+r=await call('/api/progress',{headers:{cookie:vidCookie}});
+let prog=await r.json();
+check('progress 0 before completion', prog.done===false && prog.count===0);
+
+// 4. Activity page shows US offers, reward = 50%, BD filtered, bad link dropped, XSS escaped
+r=await call('/offers',{headers:{...usHeaders,cookie:vidCookie}}); t=await r.text();
+check('welcome name shown', t.includes('Welcome, jagopatro100'));
+check('progress 0/1 shown', t.includes('0 / 1'));
+check('available now + start now', t.includes('Available Now') && t.includes('Start Now'));
 check('US offer shown', t.includes('Cool Survey'));
 check('game offer shown', t.includes('Play &amp; Earn Game'));
 check('BD offer filtered for US', !t.includes('BD Only Offer'));
 check('reward 50% of 1.25 = 0.63', t.includes('$0.63'));
 check('javascript link dropped', !t.includes('javascript:'));
-check('api key not in landing', !t.includes('TESTKEY123'));
+check('api key not in offers page', !t.includes('TESTKEY123'));
 const goMatch=t.match(/\/go\/([a-f0-9]{24})/);
 check('click token present', !!goMatch);
 
@@ -102,9 +117,14 @@ check('duplicate ignored', dup.duplicate===true);
 const count=db.prepare("SELECT COUNT(*) c FROM completions").get().c;
 check('one completion recorded', count===1);
 
-// 7. Landing shows own completion
+// 7. Activity page shows progress complete + reward credited
+r=await call('/offers',{headers:{...usHeaders,cookie:vidCookie}}); t=await r.text();
+check('progress 1/1 after postback', t.includes('1 / 1'));
+check('reward credited shown', t.includes('reward credited'));
+r=await call('/api/progress',{headers:{cookie:vidCookie}}); prog=await r.json();
+check('progress api done + reward 0.63', prog.done===true && prog.reward===0.63);
 r=await call('/',{headers:{...usHeaders,cookie:vidCookie}}); t=await r.text();
-check('own completion shown', t.includes('Your completed offers'));
+check('continue as visitor on landing', t.includes('Continue as jagopatro100'));
 
 // 7b. Test postback button
 r=await call('/admin/test-postback',{method:'POST',headers:{cookie:session}});
@@ -122,11 +142,14 @@ const server=http.createServer(async(req,res)=>{
 });
 await new Promise(r=>server.listen(8798,r));
 const browser=await chromium.launch({executablePath:'/home/hatch/.cache/ms-playwright/chromium_headless_shell-1259/chrome-headless-shell-linux64/chrome-headless-shell'});
-for (const [name,w,h] of [['promo-mobile',390,844],['promo-pc',1280,900],['admin-mobile',390,844]]) {
+for (const [name,w,h] of [['promo-mobile',390,844],['promo-offers-mobile',390,844],['promo-pc',1280,900],['admin-mobile',390,844]]) {
   const page=await browser.newPage({viewport:{width:w,height:h}});
   if (name==='admin-mobile') {
     await page.context().addCookies([{name:'session',value:session.slice(8),domain:'127.0.0.1',path:'/'}]);
     await page.goto('http://127.0.0.1:8798/admin',{waitUntil:'networkidle'});
+  } else if (name==='promo-offers-mobile') {
+    await page.context().addCookies([{name:'vid',value:vidCookie.slice(4),domain:'127.0.0.1',path:'/'}]);
+    await page.goto('http://127.0.0.1:8798/offers',{waitUntil:'networkidle'});
   } else {
     await page.goto('http://127.0.0.1:8798/',{waitUntil:'networkidle'});
   }
