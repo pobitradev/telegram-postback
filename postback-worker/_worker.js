@@ -555,6 +555,13 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 </header>
 
+<noscript><div class="card"><h2>JavaScript is off</h2><div class="sub">Turn JavaScript on in your browser to open the GiftCash admin.</div></div></noscript>
+<div class="card" id="loadingCard">
+  <h2 id="loadingTitle">Loading admin…</h2>
+  <div class="sub" id="loadingMsg">Checking your login, one moment.</div>
+  <button id="retryBtn" class="hidden">Try again</button>
+</div>
+
 <div class="card hidden" id="setupCard">
   <h2>First setup — set your password</h2>
   <div class="sub">You will use this password to open this page later. Minimum 8 characters.</div>
@@ -654,10 +661,16 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 </div>
 <script>
 const $=id=>document.getElementById(id);
-async function api(path,opts={}){const r=await fetch(path,{headers:{'content-type':'application/json'},...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}
-function show(id){['setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
+async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
+function show(id){['loadingCard','setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
 async function load(){
-  const s=await api('/api/state');
+  show('loadingCard');$('loadingTitle').textContent='Loading admin…';$('loadingMsg').textContent='Checking your login, one moment.';$('retryBtn').classList.add('hidden');
+  let s;
+  try{s=await api('/api/state')}catch(e){
+    show('loadingCard');$('loadingTitle').textContent='Could not load admin';
+    $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span><br>If this keeps happening, open <b>www.giftcash.fun/admin</b> instead.';
+    $('retryBtn').classList.remove('hidden');return;
+  }
   if(!s.setup_done){show('setupCard');return}
   if(!s.authed){show('loginCard');return}
   show('dash');
@@ -728,7 +741,10 @@ $('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLi
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
   await api('/api/regen',{method:'POST',body:'{}'});load()};
 $('logoutBtn').onclick=async()=>{await api('/api/logout',{method:'POST',body:'{}'});load()};
-load().catch(e=>{document.body.innerHTML+='<p style="color:#f87171;padding:16px">'+esc(e.message)+'</p>'});
+$('retryBtn').onclick=()=>load();
+$('loginPw').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
+$('setupPw2').addEventListener('keydown',e=>{if(e.key==='Enter')$('setupBtn').click()});
+load();
 </script></body></html>`;
 
 export default {
