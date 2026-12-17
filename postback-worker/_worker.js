@@ -705,14 +705,14 @@ async function load(){
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
     $('users').innerHTML='<table><tr><th>Promoter</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout;return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" onclick="copyUserLink(\''+esc(u.username)+'\')">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\''+esc(u.username)+'\')">Delete</button></td></tr>'}).join('')+'</table>';
+      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout;return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Promoter</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
       s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>'+esc(l.s1||'-')+'</td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
   }
 }
-function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
+function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 $('setupBtn').onclick=async()=>{try{
   if($('setupPw').value!==$('setupPw2').value)throw new Error('Passwords do not match');
   await api('/api/setup',{method:'POST',body:JSON.stringify({password:$('setupPw').value})});load();
@@ -736,6 +736,7 @@ window.copyUserLink=async(username)=>{await navigator.clipboard.writeText('https
 window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
+$('users').addEventListener('click',e=>{const c=e.target.closest('[data-copy-user]');if(c){copyUserLink(c.dataset.copyUser);return}const d=e.target.closest('[data-del-user]');if(d)delUser(d.dataset.delUser)});
 $('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
   $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;

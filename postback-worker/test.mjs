@@ -199,6 +199,7 @@ r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
 check("admin page at /admin promoter design + link copy", r.status === 200 && html.includes("Gift") && html.includes("Promoters &amp; their links") && html.includes("statPromoters") && html.includes("https://giftcash.fun/?s1="));
 check("GiftCash one word, no space, in landing + admin titles", html.includes('<span class="wordmark">Gift<span>Cash</span></span> Admin') && !html.includes("Gift Cash"));
+check("admin script quote-safe (no broken inline onclick)", !html.includes('onclick="copyUserLink(') && html.includes("data-copy-user") && html.includes("data-del-user"));
 check("admin never blank: visible loading card + retry + noscript", html.includes('<div class="card" id="loadingCard">') && html.includes("Loading admin") && html.includes('id="retryBtn"') && html.includes("<noscript>") && html.includes("Could not load admin"));
 r = await worker.fetch(req("/nope"), env, ctx);
 check("unknown path 404", r.status === 404);
