@@ -537,6 +537,12 @@ td,th{padding:10px 7px;border-bottom:1px solid rgba(148,184,255,.16);text-align:
 th{color:#8fa5cc;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
 .badge{display:inline-block;padding:2px 9px;border-radius:999px;background:#243356;font-size:12px;font-weight:700}
 .hidden{display:none}
+.sectionHead{display:flex;align-items:center;gap:12px;margin:30px 2px 2px}
+.sectionNum{width:34px;height:34px;border-radius:11px;display:grid;place-items:center;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#0ea5e9);flex:0 0 34px}
+.sectionHead h2{font-size:20px}
+.sectionHead .sub{margin-top:2px}
+.postbackCard{border-color:rgba(74,222,128,.55);box-shadow:0 18px 44px rgba(34,197,94,.16),inset 0 1px 0 rgba(255,255,255,.08)}
+.postbackCard .linkbox{font-size:14.5px;padding:16px;border:1px solid rgba(74,222,128,.45);color:#bbf7d0}
 .steps{font-size:14px;line-height:1.9;color:#c7d4f2;padding-left:20px}
 code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:break-all}
 .check{display:flex;gap:9px;align-items:center}
@@ -573,6 +579,43 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
     <div class="stat"><small>Progress goal</small><b id="statGoal">1</b></div>
   </div>
 
+  <div class="card postbackCard">
+    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div><h2>Postback URL — paste this in your network</h2></div>
+    <div class="linkbox" id="postbackLink">…</div>
+    <div class="row">
+      <button id="copyBtn">Copy link</button>
+      <button id="regenBtn" class="secondary">Generate new secret</button>
+    </div>
+    <div class="msg" id="copyMsg"></div>
+    <ol class="steps">
+      <li>Go to your network dashboard → Postback settings</li>
+      <li>Paste the full link above and Save</li>
+      <li>Promoter name arrives as <code>s1</code> and shows in the Telegram notification</li>
+    </ol>
+  </div>
+
+  <div class="sectionHead"><div class="sectionNum">1</div><div><h2>API &amp; Offers</h2><div class="sub">Offer source and what visitors see on the landing page.</div></div></div>
+  <div class="card">
+    <div class="cardHead"><div class="ic" style="background:rgba(192,132,252,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/></svg></div><h2>API &amp; offer display</h2></div>
+    <label>AdBlue User ID (Profile ID) <span class="badge" id="adblueIdBadge">not set</span></label>
+    <input id="adblueUserId" placeholder="811786" autocomplete="off">
+    <label>AdBlue Offers API key <span class="badge" id="adblueKeyBadge">not set</span></label>
+    <input id="adblueApiKey" type="password" placeholder="Paste the purple Offers key (leave empty to keep the saved key)" autocomplete="off">
+    <div class="sub">With both set, promoter pages show the live AdBlue offer list — tap an offer to see its requirement. The promoter name travels as <code>s1</code>, so leads come back under that name.</div>
+    <label>Fallback offer link <span class="badge" id="offerBadge">not set</span></label>
+    <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
+    <div class="sub">Optional button shown only when the offer list is empty. Put <code>{s1}</code> where the promoter name should go.</div>
+    <label>Progress goal — offers to complete <span class="badge" id="goalBadge">1</span></label>
+    <input id="progressGoal" type="number" min="1" max="100" step="1" placeholder="1" autocomplete="off">
+    <div class="sub">Shown at the top of each promoter link, like <code>0/1 offers completed</code>. When a lead completes, progress updates live and a celebration floats up at the top.</div>
+    <div class="row">
+      <button id="saveBtn">Save all settings</button>
+      <button id="testBtn" class="secondary">Send test message</button>
+    </div>
+    <div class="msg" id="saveMsg"></div>
+  </div>
+
+  <div class="sectionHead"><div class="sectionNum">2</div><div><h2>Cut Ratio &amp; Promoter Links</h2><div class="sub">Create promoter links, set each cut %, leads arrive in Telegram.</div></div></div>
   <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div><h2>Promoters &amp; their links</h2></div>
     <div class="sub">Add a promoter with their own cut % — their link is generated instantly. They share it, offers complete under their name, and Telegram shows the amount after their cut. Example: promoter <code>rahim</code>, cut 50, link <code>giftcash.fun/?s1=rahim</code> — a $1.00 lead shows User: rahim, Payout: $0.50. Anyone not in this list uses the general Cut %.</div>
@@ -586,7 +629,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
   </div>
 
   <div class="card">
-    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></div><h2>Telegram &amp; rewards</h2></div>
+    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></div><h2>Cut ratio &amp; Telegram</h2></div>
     <div class="sub">Get a bot token from BotFather, make the bot an admin of your channel/group, or enter your own chat ID. Secrets are never shown again after saving.</div>
     <label>Bot token <span class="badge" id="tokenBadge">not set</span></label>
     <input id="botToken" type="password" placeholder="123456:ABC... (leave empty to keep the saved token)" autocomplete="off">
@@ -600,41 +643,6 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
     <label>General Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
     <div class="sub">0 = show the full payout. Cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
-    <label>Progress goal — offers to complete <span class="badge" id="goalBadge">1</span></label>
-    <input id="progressGoal" type="number" min="1" max="100" step="1" placeholder="1" autocomplete="off">
-    <div class="sub">Shown at the top of each promoter link, like <code>0/1 offers completed</code>. When a lead completes, progress updates live and a celebration floats up at the top.</div>
-  </div>
-
-  <div class="card">
-    <div class="cardHead"><div class="ic" style="background:rgba(192,132,252,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/></svg></div><h2>Offers on the landing page</h2></div>
-    <label>AdBlue User ID (Profile ID) <span class="badge" id="adblueIdBadge">not set</span></label>
-    <input id="adblueUserId" placeholder="811786" autocomplete="off">
-    <label>AdBlue Offers API key <span class="badge" id="adblueKeyBadge">not set</span></label>
-    <input id="adblueApiKey" type="password" placeholder="Paste the purple Offers key (leave empty to keep the saved key)" autocomplete="off">
-    <div class="sub">With both set, promoter pages show the live AdBlue offer list — tap an offer to see its requirement. The promoter name travels as <code>s1</code>, so leads come back under that name.</div>
-    <label>Fallback offer link <span class="badge" id="offerBadge">not set</span></label>
-    <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
-    <div class="sub">Optional button shown only when the offer list is empty. Put <code>{s1}</code> where the promoter name should go.</div>
-    <div class="row">
-      <button id="saveBtn">Save all settings</button>
-      <button id="testBtn" class="secondary">Send test message</button>
-    </div>
-    <div class="msg" id="saveMsg"></div>
-  </div>
-
-  <div class="card">
-    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div><h2>Postback link for your network</h2></div>
-    <div class="linkbox" id="postbackLink">…</div>
-    <div class="row">
-      <button id="copyBtn">Copy link</button>
-      <button id="regenBtn" class="secondary">Generate new secret</button>
-    </div>
-    <div class="msg" id="copyMsg"></div>
-    <ol class="steps">
-      <li>Go to your network dashboard → Postback settings</li>
-      <li>Paste the full link above and Save</li>
-      <li>Promoter name arrives as <code>s1</code> and shows in the Telegram notification</li>
-    </ol>
   </div>
 
   <div class="card">
