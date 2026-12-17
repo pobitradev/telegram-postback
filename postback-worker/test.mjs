@@ -204,7 +204,7 @@ r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("unknown s1 full payout + User unknown99", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.00") &&
   telegramCalls.at(-1).body.text.includes("User:</b> unknown99"));
-// no username at all -> Admin in Telegram + live ticker
+// no username at all -> Admin in Telegram only, hidden from live ticker
 r = await worker.fetch(pb(secret, "100000129", "1.00", ""), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("no username lead -> User Admin in Telegram", telegramCalls.at(-1).body.text.includes("User:</b> Admin"));
@@ -360,7 +360,7 @@ r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
 check("live ticker shows who completed + cut amount",
   html.includes('class="ticker"') && html.includes("liveDot") && html.includes("rahim") && html.includes("completed"));
-check("live ticker: no-username lead shows Admin", html.includes("<b>Admin</b> completed"));
+check("live ticker: no-username lead hidden (no Admin)", !html.includes("<b>Admin</b> completed"));
 check("normal sticky top bar, no floating pill",
   html.includes("nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
   !html.includes("nav{position:sticky;top:12px"));
@@ -376,9 +376,9 @@ check("live leads: glowing dot only (no LIVE text) + 5s poll + sequential toast 
   html.includes("toastQueue") && html.includes("queueToast"));
 r = await worker.fetch(req("/api/live"), env, ctx);
 const live = await r.json();
-check("api/live returns username + Admin leads with cut amounts",
+check("api/live returns username leads only, no-username hidden",
   Array.isArray(live.leads) && live.leads.some(l => l.user === "rahim" && l.amount === "0.50") &&
-  live.leads.some(l => l.user === "Admin") && live.leads.every(l => l.id && l.offer));
+  !live.leads.some(l => l.user === "Admin" || !l.user) && live.leads.every(l => l.id && l.offer));
 check("guest landing shows progress card 0/3 + steps, no poll s1", html.includes('id="progressCard"') && html.includes("0/3 offers completed") && html.includes("How it works"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();

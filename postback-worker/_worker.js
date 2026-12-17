@@ -255,11 +255,12 @@ async function liveLeads(db) {
               l.country_code AS country_code, l.created_at AS created_at,
               u.username AS username, u.cut_percent AS cut_percent
        FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
+       WHERE l.s1 IS NOT NULL AND trim(l.s1) <> ''
        ORDER BY l.created_at DESC LIMIT 12`
     ).all();
-    return (rows.results || []).map(r => ({
+    return (rows.results || []).filter(r => (r.username || r.s1 || "").trim()).map(r => ({
       id: cap(r.lead_id || "", 64),
-      user: cap(r.username || r.s1 || "Admin", 32),
+      user: cap(r.username || r.s1, 32),
       offer: cap(r.offer_name || "an offer", 60),
       amount: Number(displayPayout(r.payout || "0",
         r.cut_percent === null || r.cut_percent === undefined ? generalCut : parseCutPercent(r.cut_percent))).toFixed(2),
