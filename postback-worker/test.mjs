@@ -1,0 +1,110 @@
+// Local mock test: fake D1 + fake Telegram fetch
+import worker from "./_worker.js";
+
+const settings = new Map();
+const leads = new Map();
+const rate = new Map();
+let telegramCalls = [];
+
+globalThis.fetch = async (url, opts) => {
+  telegramCalls.push({ url: String(url), body: JSON.parse(opts.body) });
+  return { ok: true, json: async () => ({ ok: true, result: {} }) };
+};
+
+function stmt(sql) {
+  return {
+    _args: [],
+    bind(...a) { this._args = a; return this; },
+    async first() {
+      if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
+      if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
+      return null;
+    },
+    async all() { return { results: [...leads.values()].reverse() }; },
+    async run() {
+      if (sql.startsWith("INSERT INTO settings")) settings.set(this._args[0], this._args[1]);
+      else if (sql.startsWith("INSERT INTO rate")) rate.set(this._args[0], this._args[1]);
+      else if (sql.startsWith("INSERT OR IGNORE INTO leads")) {
+        const [lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at] = this._args;
+        if (leads.has(lead_id)) return { meta: { changes: 0 } };
+        leads.set(lead_id, { lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at });
+        return { meta: { changes: 1 } };
+      }
+      else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
+      return { meta: { changes: 1 } };
+    },
+  };
+}
+const DB = {
+  prepare: (sql) => stmt(sql),
+  batch: async (stmts) => { for (const s of stmts) await s.run(); },
+};
+const env = { DB };
+const ctx = { waitUntil: (p) => p };
+const req = (path, opts = {}) => new Request("https://postback-worker.pages.dev" + path, opts);
+const post = (path, body, cookie) => req(path, {
+  method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+  body: JSON.stringify(body),
+});
+
+let pass = 0, fail = 0;
+const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
+
+// state before setup
+let r = await worker.fetch(req("/api/state"), env, ctx);
+check("setup not done", (await r.json()).setup_done === false);
+
+// setup
+r = await worker.fetch(post("/api/setup", { password: "short" }), env, ctx);
+check("short password rejected", r.status === 400);
+r = await worker.fetch(post("/api/setup", { password: "testpass123" }), env, ctx);
+const cookie = (r.headers.get("set-cookie") || "").split(";")[0];
+check("setup ok + cookie", r.status === 200 && cookie.startsWith("session="));
+check("password hashed, not plain", ![...settings.values()].join(" ").includes("testpass123"));
+
+// state authed, token not leaked
+r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+let state = await r.json();
+check("authed state + postback url", state.authed && state.postback_url.includes("/postback?secret="));
+const secret = new URL(state.postback_url).searchParams.get("secret");
+
+// settings save token+chat
+r = await worker.fetch(post("/api/settings", { bot_token: "123456:ABC-DEF_testtoken", chat_id: "-100111", channel_id: "@mychannel", send_to_chat: true, send_to_channel: true }, cookie), env, ctx);
+check("settings saved", r.status === 200);
+r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+state = await r.json();
+check("token never returned", state.bot_token_set === true && !JSON.stringify(state).includes("ABC-DEF"));
+
+// test message
+r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
+check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.length === 2 && telegramCalls[0].body.chat_id==="-100111" && telegramCalls[1].body.chat_id==="@mychannel");
+
+// postback wrong secret
+const pb = (sec, lead) => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=1.25&payout_cents=125&ip=&status=1&unix=1762905600&s1=user42&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
+r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
+check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length === 2);
+
+// postback correct
+r = await worker.fetch(pb(secret, "100000123"), env, ctx);
+check("postback OK", r.status === 200);
+await new Promise((res) => setTimeout(res, 50));
+check("telegram lead sent chat+channel", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("$1.25") && telegramCalls[3].body.chat_id==="@mychannel");
+check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
+
+// duplicate retry same lead_id
+r = await worker.fetch(pb(secret, "100000123"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 4);
+
+// login wrong / right
+r = await worker.fetch(post("/api/login", { password: "wrongpass" }), env, ctx);
+check("wrong login 401", r.status === 401);
+r = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+check("right login ok", r.status === 200);
+
+// unauth api blocked
+r = await worker.fetch(post("/api/settings", { chat_id: "1" }), env, ctx);
+check("unauth settings 401", r.status === 401);
+
+console.log(`\n${pass} pass, ${fail} fail`);
+process.exit(fail ? 1 : 0);
