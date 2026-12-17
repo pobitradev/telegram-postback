@@ -115,11 +115,23 @@ async function sendTelegram(botToken, chatId, text) {
   return data;
 }
 
-function leadMessage(l) {
+function parseCutPercent(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.min(n, 100);
+}
+function displayPayout(payout, cutPercent) {
+  const cut = parseCutPercent(cutPercent);
+  if (!cut) return String(payout || "0");
+  const amount = Number(payout || 0);
+  if (!Number.isFinite(amount)) return "0.00";
+  return (amount * cut / 100).toFixed(2);
+}
+function leadMessage(l, cutPercent = 0) {
   const lines = [
     `🎉 <b>New Lead!</b>` + (l.source ? ` (${escHtml(l.source)})` : ""),
     ``,
-    `💰 <b>Payout:</b> $${escHtml(l.payout || "0")}`,
+    `💰 <b>Payout:</b> $${escHtml(displayPayout(l.payout, cutPercent))}`,
     `🎯 <b>Offer:</b> ${escHtml(l.offer_name || l.offer_id || "-")}`,
     `🌍 <b>Country:</b> ${escHtml(l.country_code || "-")}`,
   ];
@@ -173,6 +185,7 @@ async function handlePostback(request, env, ctx, url) {
     const channelId = await getSetting(db, "channel_id");
     const sendChat = (await getSetting(db, "send_to_chat")) !== "0";
     const sendChannel = (await getSetting(db, "send_to_channel")) !== "0";
+    const cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
     const targets = [];
     if (sendChat && chatId) targets.push(["chat", chatId]);
     if (sendChannel && channelId) targets.push(["channel", channelId]);
@@ -180,7 +193,7 @@ async function handlePostback(request, env, ctx, url) {
     if (botToken && targets.length) {
       const parts = [];
       for (const [name, id] of targets) {
-        try { await sendTelegram(botToken, id, leadMessage(lead)); parts.push(name + ":sent"); }
+        try { await sendTelegram(botToken, id, leadMessage(lead, cutPercent)); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
       status = parts.join(", ");
@@ -248,6 +261,9 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendChannel" checked style="width:auto"> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
+    <label>Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
+    <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
+    <div class="sub">0 = show the full payout. Example: cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
     <div class="row">
       <button id="saveBtn">Save</button>
       <button id="testBtn" class="secondary">Send test message</button>
@@ -296,6 +312,9 @@ async function load(){
   $('channelId').value=s.channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
+  $('cutPercent').value=s.cut_percent||0;
+  $('cutBadge').textContent=s.cut_percent?('Cut saved ✓ '+s.cut_percent+'%'):'full payout';
+  $('cutBadge').style.background=s.cut_percent?'#14532d':'#243356';
   $('postbackLink').textContent=s.postback_url;
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
@@ -311,7 +330,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0)})});
   $('botToken').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -353,6 +372,7 @@ export default {
         channel_id: (await getSetting(db, "channel_id")) || "",
         send_to_chat: (await getSetting(db, "send_to_chat")) !== "0",
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
+        cut_percent: parseCutPercent(await getSetting(db, "cut_percent")),
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
         leads: results || [],
       });
@@ -397,10 +417,17 @@ export default {
         }
         if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return json({ error: "Chat ID format is not valid" }, 400);
         if (channelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(channelId)) return json({ error: "Channel ID format is not valid" }, 400);
+        let cutPercent = null;
+        if (body.cut_percent !== undefined && body.cut_percent !== null && body.cut_percent !== "") {
+          cutPercent = Number(body.cut_percent);
+          if (!Number.isFinite(cutPercent) || cutPercent < 0 || cutPercent > 100)
+            return json({ error: "Cut % must be between 0 and 100" }, 400);
+        }
         await setSetting(db, "chat_id", chatId);
         await setSetting(db, "channel_id", channelId);
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
+        if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
@@ -411,9 +438,12 @@ export default {
         if ((await getSetting(db, "send_to_chat")) !== "0" && chatId) targets.push(["chat", chatId]);
         if ((await getSetting(db, "send_to_channel")) !== "0" && channelId) targets.push(["channel", channelId]);
         if (!botToken || !targets.length) return json({ error: "Save the bot token and a chat or channel ID first" }, 400);
+        const cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+        const testText = "✅ <b>Postback Worker test</b>\nAll good — conversion notifications will arrive here." +
+          (cutPercent ? `\n✂️ <b>Cut:</b> ${cutPercent}% — a $1.00 lead will show $${displayPayout("1.00", cutPercent)}.` : "");
         const results = {};
         for (const [name, id] of targets) {
-          try { await sendTelegram(botToken, id, "✅ <b>Postback Worker test</b>\nAll good — conversion notifications will arrive here."); results[name] = "sent"; }
+          try { await sendTelegram(botToken, id, testText); results[name] = "sent"; }
           catch (e) { results[name] = "failed: " + cap(e.message, 120); }
         }
         const anyOk = Object.values(results).some((v) => v === "sent");

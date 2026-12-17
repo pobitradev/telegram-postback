@@ -80,7 +80,7 @@ r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
 check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.length === 2 && telegramCalls[0].body.chat_id==="-100111" && telegramCalls[1].body.chat_id==="@mychannel");
 
 // postback wrong secret
-const pb = (sec, lead) => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=1.25&payout_cents=125&ip=&status=1&unix=1762905600&s1=user42&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
+const pb = (sec, lead, payout = "1.25") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=user42&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
 check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length === 2);
 
@@ -95,6 +95,28 @@ check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sen
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 4);
+
+// cut % : invalid rejected, 50% shows half in Telegram, real payout still saved
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 150 }, cookie), env, ctx);
+check("cut over 100 rejected", r.status === 400);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 50 }, cookie), env, ctx);
+check("cut 50 saved", r.status === 200);
+r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+state = await r.json();
+check("state shows cut 50", state.cut_percent === 50);
+r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
+check("test message shows cut example $0.50", r.status === 200 && telegramCalls.at(-1).body.text.includes("Cut:</b> 50%") && telegramCalls.at(-1).body.text.includes("$0.50"));
+const beforeCutLead = telegramCalls.length;
+r = await worker.fetch(pb(secret, "100000124", "1.00"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("cut lead telegram shows $0.50 not $1.00", telegramCalls.length === beforeCutLead + 2 &&
+  telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50") && !telegramCalls.at(-1).body.text.includes("$1.00"));
+check("real payout still saved $1.00", leads.get("100000124").payout === "1.00");
+// cut 0 = full payout again
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 0 }, cookie), env, ctx);
+r = await worker.fetch(pb(secret, "100000125", "2.00"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("cut 0 shows full $2.00", telegramCalls.at(-1).body.text.includes("Payout:</b> $2.00"));
 
 // login wrong / right
 r = await worker.fetch(post("/api/login", { password: "wrongpass" }), env, ctx);
