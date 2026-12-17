@@ -268,12 +268,17 @@ function normalizeOffers(raw) {
     const name = cap(pickField(o, ["anchor", "name", "title", "offer_name"]), 200);
     const link = cap(pickField(o, ["url", "link", "tracking_url", "click_url"]), 1000);
     if (!name || !/^https:\/\//i.test(link)) continue;
-    const img = cap(pickField(o, ["image", "picture", "icon", "image_url", "icon_url"]), 500);
+    let imgRaw = pickField(o, ["image","picture","icon","image_url","icon_url","creative","creative_url","thumbnail","thumb","logo","banner","imageUrl","iconUrl","picture_url","img","photo","cover"]);
+    if (Array.isArray(imgRaw)) imgRaw = imgRaw[0];
+    if (imgRaw && typeof imgRaw === "object") imgRaw = pickField(imgRaw, ["url","src","href","image"]);
+    if (!imgRaw) { const arr = pickField(o, ["creatives","images","banners"]); const first = Array.isArray(arr) ? arr[0] : null;
+      imgRaw = first && typeof first === "object" ? pickField(first, ["url","src","href","image"]) : first; }
+    const img = cap(imgRaw, 800);
     out.push({
       name, link,
       payout: Math.max(0, Math.min(10000, parseFloat(pickField(o, ["payout", "amount", "reward", "price"])) || 0)),
       image: /^https:\/\//i.test(img) ? img : "",
-      requirement: cap(pickField(o, ["conversion", "description", "requirements", "requirement"]), 500),
+      requirement: cap(pickField(o, ["conversion", "description", "requirements", "requirement"]), 1200),
       category: cap(pickField(o, ["category", "type"]) || "Offer", 40),
     });
   }
@@ -324,7 +329,7 @@ function buildOfferUrl(template, s1, s2) {
   }
   return out;
 }
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null } = {}) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [] } = {}) {
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = safeUser ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
   let progressCard = "";
@@ -338,23 +343,28 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 <div class="progressSub" id="progressSub">${done >= goal ? "✅ Goal complete — great job!" : "Complete " + (goal - done) + " more offer" + (goal - done === 1 ? "" : "s") + " to finish."}</div>
 </section>`;
   }
+  let tickerHtml = "";
+  if (ticker.length) {
+    const items = ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${escHtml((t.user || "?").slice(0,1).toUpperCase())}</span><b>${escHtml(t.user || "Someone")}</b> completed <span class="tickOffer">${escHtml(t.offer || "an offer")}</span> <b class="tickAmt">+$${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>');
+    tickerHtml = `<section class="ticker" aria-label="Live completions"><span class="liveBadge"><span class="liveDot"></span>LIVE</span><div class="tickViewport"><div class="tickTrack">${items}<span class="tickDot">•</span>${items}<span class="tickDot">•</span></div></div></section>`;
+  }
   let body;
   if (offers.length) {
     const rows = offers.map((o, i) => {
       const reward = o.payout > 0 ? "$" + Number(displayPayout(String(o.payout), cutPercent)).toFixed(2) : "Reward";
-      const icon = o.image
-        ? `<img class="oic" src="${escAttr(o.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-        : `<div class="oic oicFallback">${escHtml(o.name.slice(0, 1).toUpperCase())}</div>`;
-      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(o.requirement || "Complete the offer steps to earn your reward.")}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.link)}">
-${icon}
-<span class="omain"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(o.requirement || "Tap to see the requirement")}</span></span>
-<span class="oreward">${escHtml(reward)}</span>
-<span class="ochev" aria-hidden="true">›</span>
+      const req = o.requirement || "Complete the offer steps to earn your reward.";
+      let hue = 0; for (const ch of o.name) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
+      const cover = o.image
+        ? `<img class="coverImg" src="${escAttr(o.image)}" alt="${escAttr(o.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noImg');this.remove()">`
+        : "";
+      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.link)}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-hue="${hue}">
+<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="168" cy="18" r="34" fill="rgba(255,255,255,.18)"/><circle cx="24" cy="108" r="26" fill="rgba(255,255,255,.14)"/><circle cx="150" cy="96" r="10" fill="rgba(255,255,255,.35)"/><path d="M20 92 Q60 40 100 74 T184 52" stroke="rgba(255,255,255,.45)" stroke-width="5" stroke-linecap="round"/></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span><span class="rewardBadge">${escHtml(reward)}</span></span>
+<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview">View requirement <span aria-hidden="true">→</span></span></span>
 </button>`;
     }).join("\n");
     body = `<div class="listHead"><h2>Available offers</h2><span class="count">${offers.length} offers</span></div>
 <div class="offers">${rows}</div>
-<p class="note">Tap an offer to see its requirement. Rewards are credited after advertiser confirmation — completing an offer more than once, or using a VPN/proxy, can stop a reward.</p>`;
+<p class="note">Tap a card to see the full requirement. Rewards are credited after advertiser confirmation.</p>`;
   } else if (offerUrl) {
     body = `<a class="cta" href="${escAttr(offerUrl)}" rel="noopener">View Offers <span aria-hidden="true">→</span></a>`;
   } else if (configured) {
@@ -369,9 +379,11 @@ ${icon}
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
 <style>
 *{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
-.wrap{position:relative;max-width:760px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
+.wrap{position:relative;max-width:1020px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
 .wrap>footer{margin-top:auto;padding-top:30px}
-nav{display:flex;align-items:center;justify-content:center}
+nav{position:sticky;top:12px;z-index:60;display:flex;align-items:center;justify-content:flex-start;pointer-events:none}
+nav .logo{pointer-events:auto;padding:7px 16px 7px 8px;border-radius:999px;background:rgba(10,20,44,.72);border:1px solid rgba(148,184,255,.35);box-shadow:0 14px 34px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);backdrop-filter:blur(10px);font-size:19px}
+nav .logoMark{width:34px;height:34px;border-radius:11px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
 .logo .wordmark{white-space:nowrap}.logo .wordmark span{color:#4ade80}
@@ -392,20 +404,49 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
 .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
+.ticker{display:flex;align-items:center;gap:12px;margin:22px auto 0;max-width:860px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(248,113,113,.4);border-radius:999px;padding:9px 16px 9px 10px;box-shadow:0 14px 32px rgba(0,0,0,.35);overflow:hidden}
+.liveBadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:950;letter-spacing:.8px;color:#fff;background:linear-gradient(135deg,#ef4444,#dc2626);padding:7px 12px;border-radius:999px;box-shadow:0 8px 20px rgba(239,68,68,.45)}
+.liveDot{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.1s ease-in-out infinite}
+@keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
+.tickViewport{flex:1;min-width:0;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+.tickTrack{display:inline-flex;align-items:center;gap:16px;white-space:nowrap;animation:tickScroll 28s linear infinite;will-change:transform}
+.ticker:hover .tickTrack{animation-play-state:paused}
+@keyframes tickScroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
+.tickItem{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:#c7d6f5}
+.tickItem b{color:#fff}
+.tickAvatar{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#0ea5e9);flex:0 0 26px}
+.tickOffer{color:#9db0d6;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.tickAmt{color:#4ade80!important}
+.tickDot{color:#4ade80}
+.coverArt{position:absolute;inset:0;width:100%;height:100%}
+.coverInitial{position:relative;z-index:1}
 .listHead{display:flex;align-items:center;justify-content:space-between;margin:28px 2px 12px}
 .listHead h2{margin:0;font-size:19px}
 .count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px}
-.offers{display:flex;flex-direction:column;gap:10px}
-.offer{display:flex;align-items:center;gap:13px;width:100%;text-align:left;cursor:pointer;color:#eef4ff;font:inherit;background:linear-gradient(180deg,rgba(24,40,74,.9),rgba(13,24,48,.9));border:1px solid rgba(148,184,255,.22);border-radius:16px;padding:13px 15px;box-shadow:0 12px 28px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.07);transition:transform .12s,border-color .12s}
-.offer:hover{transform:translateY(-1px);border-color:rgba(74,222,128,.55)}
-.oic{width:50px;height:50px;border-radius:13px;object-fit:cover;flex:0 0 50px;background:#16264a}
-.oicFallback{display:grid;place-items:center;font-weight:950;font-size:21px;color:#4ade80;background:linear-gradient(135deg,rgba(34,197,94,.25),rgba(14,165,233,.25))}
-.omain{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
-.oname{font-weight:850;font-size:15.5px;line-height:1.3;overflow-wrap:anywhere}
-.oreq{color:#9db0d6;font-size:13px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.oreward{flex:0 0 auto;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#22c55e);padding:7px 12px;border-radius:999px;font-size:14px;box-shadow:0 8px 20px rgba(34,197,94,.3)}
-.ochev{flex:0 0 auto;color:#8fa5cc;font-size:24px;line-height:1}
+.offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+@media(min-width:760px){.offers{grid-template-columns:repeat(3,1fr);gap:18px}}
+.offer{display:flex;flex-direction:column;width:100%;text-align:left;cursor:pointer;color:#eef4ff;font:inherit;padding:0;overflow:hidden;background:linear-gradient(180deg,rgba(26,44,82,.95),rgba(13,24,48,.95));border:1px solid rgba(148,184,255,.24);border-radius:20px;box-shadow:0 16px 34px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);transition:transform .15s,border-color .15s,box-shadow .15s}
+.offer:hover{transform:translateY(-3px);border-color:rgba(74,222,128,.6);box-shadow:0 22px 44px rgba(0,0,0,.45),0 0 0 1px rgba(74,222,128,.25)}
+.offer:active{transform:translateY(-1px) scale(.995)}
+.cover{position:relative;display:block;aspect-ratio:16/10;overflow:hidden;background:linear-gradient(135deg,hsl(var(--h,150) 75% 32%),hsl(calc(var(--h,150) + 70) 80% 22%))}
+.coverImg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.cover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,7,18,.05) 40%,rgba(3,7,18,.55));pointer-events:none}
+.coverFallback{display:none;position:absolute;inset:0;place-items:center}
+.cover.noImg .coverFallback{display:grid}
+.coverInitial{width:64px;height:64px;border-radius:20px;display:grid;place-items:center;font-size:30px;font-weight:950;color:#fff;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.4);box-shadow:0 14px 30px rgba(0,0,0,.35);backdrop-filter:blur(3px)}
+.catChip{position:absolute;z-index:2;top:10px;left:10px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:900;letter-spacing:.4px;text-transform:uppercase;color:#dbeafe;background:rgba(3,10,26,.68);border:1px solid rgba(148,184,255,.45);padding:5px 9px;border-radius:999px;backdrop-filter:blur(4px)}
+.rewardBadge{position:absolute;z-index:2;right:10px;bottom:10px;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#22c55e);padding:7px 13px;border-radius:999px;font-size:15px;box-shadow:0 10px 24px rgba(34,197,94,.45)}
+.obody{display:flex;flex-direction:column;gap:6px;padding:14px 15px 15px;flex:1}
+.oname{font-weight:900;font-size:15.5px;line-height:1.35;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.7em}
+.oreq{color:#9db0d6;font-size:13px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.oview{margin-top:auto;padding-top:8px;color:#4ade80;font-weight:900;font-size:13.5px}
+@media(max-width:400px){.offers{gap:10px}.obody{padding:11px 12px 12px}.oname{font-size:14px}.oreq{font-size:12px}.rewardBadge{font-size:13px;padding:6px 10px}}
 .note{text-align:center;color:#8fa5cc;font-size:13px;margin-top:20px;line-height:1.65}
+.warning{margin:30px auto 0;max-width:860px;background:linear-gradient(180deg,rgba(69,26,26,.55),rgba(40,16,20,.65));border:1px solid rgba(248,113,113,.55);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35)}
+.warnHead{font-weight:950;font-size:16px;color:#fca5a5;margin-bottom:10px}
+.warning ul{margin:0;padding-left:20px;color:#fecaca;font-size:14px;line-height:1.75}
+.warning b{color:#fff}
+.warning p{margin:11px 0 0;color:#fca5a5;font-size:13.5px;font-weight:700;line-height:1.6}
 .steps{margin-top:34px}
 .steps h2{text-align:center;font-size:19px;margin:0 0 14px}
 .stepGrid{display:grid;grid-template-columns:1fr;gap:10px}
@@ -420,6 +461,15 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .sheet{background:linear-gradient(180deg,#16264a,#0d1832);border:1px solid rgba(148,184,255,.3);border-radius:22px 22px 0 0;width:100%;max-width:560px;padding:24px 22px 28px;box-shadow:0 -18px 50px rgba(0,0,0,.5);animation:up .22s ease}
 @keyframes up{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
 @media(min-width:640px){.overlay{align-items:center;padding:20px}.sheet{border-radius:22px}}
+.popCover{position:relative;margin:-24px -22px 18px;aspect-ratio:16/8;overflow:hidden;border-radius:22px 22px 0 0;background:linear-gradient(135deg,hsl(var(--h,150) 75% 32%),hsl(calc(var(--h,150) + 70) 80% 22%))}
+@media(min-width:640px){.popCover{border-radius:22px 22px 0 0}}
+.popCover img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;display:block}
+.popCover .coverFallback{display:none}
+.popCover.noImg .coverFallback{display:grid}
+.popCover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,transparent 45%,rgba(10,18,38,.75))}
+.popChips{position:absolute;z-index:2;left:16px;bottom:14px;display:flex;gap:8px;flex-wrap:wrap}
+.popChips span{font-size:12px;font-weight:900;color:#ecfdf5;background:rgba(3,10,26,.7);border:1px solid rgba(74,222,128,.55);padding:6px 11px;border-radius:999px;backdrop-filter:blur(4px)}
+.sheet{max-height:92dvh;overflow-y:auto}
 .sheetTop{display:flex;align-items:flex-start;gap:12px}
 .sheet h3{margin:0;font-size:20px;line-height:1.3;flex:1;overflow-wrap:anywhere}
 .x{flex:0 0 auto;width:36px;height:36px;border-radius:50%;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#dbeafe;font-size:18px;cursor:pointer}
@@ -437,9 +487,18 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 ${chip}
 ${progressCard}
 </section>
+${tickerHtml}
 ${body}
+<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
+<ul>
+<li><b>No VPN or proxy</b> — turn them off before opening any offer.</li>
+<li><b>No bots or automation</b> — complete every step yourself, by hand.</li>
+<li><b>One account only</b> — multiple accounts will be detected and rejected.</li>
+<li><b>Each offer once</b> — do not complete the same offer multiple times.</li>
+</ul>
+<p>Breaking these rules can cancel your reward and block your promoter link.</p></section>
 <section class="steps"><h2>How it works</h2><div class="stepGrid">
-<div class="step"><div class="stepNum">1</div><b>Choose an offer</b><span>Pick any offer from the list above.</span></div>
+<div class="step"><div class="stepNum">1</div><b>Choose an offer</b><span>Pick any offer card above.</span></div>
 <div class="step"><div class="stepNum">2</div><b>Finish the steps</b><span>Complete the requirement exactly as shown.</span></div>
 <div class="step"><div class="stepNum">3</div><b>Get your reward</b><span>Your progress updates here automatically.</span></div>
 </div></section>
@@ -448,6 +507,7 @@ ${body}
 <div class="toast" id="toast" role="status"></div>
 <div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="popName">
 <div class="sheet">
+<div class="popCover noImg" id="popCover"><span class="coverFallback" aria-hidden="true"><span class="coverInitial" id="popInitial">G</span></span><div class="popChips"><span id="popCat">Offer</span><span id="popRewardChip"></span></div></div>
 <div class="sheetTop"><h3 id="popName"></h3><button type="button" class="x" id="popClose" aria-label="Close">×</button></div>
 <div class="reqLabel">Requirement</div>
 <div class="reqText" id="popReq"></div>
@@ -464,6 +524,14 @@ document.querySelectorAll('.offer').forEach(function(el){
     document.getElementById('popReq').textContent=el.dataset.req||'';
     document.getElementById('popReward').textContent=el.dataset.reward||'';
     document.getElementById('popStart').href=el.dataset.link||'#';
+    document.getElementById('popCat').textContent=el.dataset.cat||'Offer';
+    document.getElementById('popRewardChip').textContent=el.dataset.reward||'';
+    document.getElementById('popInitial').textContent=(el.dataset.name||'G').slice(0,1).toUpperCase();
+    var cov=document.getElementById('popCover');
+    cov.style.setProperty('--h',el.dataset.hue||150);
+    var old=cov.querySelector('img');if(old)old.remove();
+    cov.classList.add('noImg');
+    if(el.dataset.img){var im=document.createElement('img');im.alt=el.dataset.name||'';im.referrerPolicy='no-referrer';im.onload=function(){cov.classList.remove('noImg');};im.onerror=function(){im.remove();cov.classList.add('noImg');};im.src=el.dataset.img;cov.insertBefore(im,cov.firstChild);}
     overlay.classList.add('open');document.body.style.overflow='hidden';
   });
 });
@@ -965,7 +1033,16 @@ export default {
       }
       const offerUrl = feed.offers.length ? "" : buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
       const progress = await userProgress(db, /^[A-Za-z0-9_.-]{1,64}$/.test(s1) ? s1 : "");
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress }), { headers: htmlHeaders });
+      let ticker = [];
+      try {
+        const rows = await db.prepare(`SELECT l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout, u.cut_percent AS cut_percent FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1) ORDER BY l.created_at DESC LIMIT 12`).all();
+        ticker = (rows.results || []).map(r => ({
+          user: cap(r.s1 || "Someone", 32),
+          offer: cap(r.offer_name || "an offer", 60),
+          amount: displayPayout(r.payout || "0", r.cut_percent === null || r.cut_percent === undefined ? 0 : parseCutPercent(r.cut_percent)),
+        }));
+      } catch {}
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker }), { headers: htmlHeaders });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {
       return new Response(PAGE, { headers: htmlHeaders });

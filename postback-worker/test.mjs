@@ -42,6 +42,7 @@ function stmt(sql) {
       return null;
     },
     async all() {
+      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].reverse().slice(0,12).map(l=>({s1:l.s1,offer_name:l.offer_name,payout:l.payout,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null})) };
       if (sql.includes("FROM users")) return { results: [...users.values()] };
       if (sql.includes("GROUP BY lower(s1)")) {
         const by = {};
@@ -244,12 +245,22 @@ check("landing offer list: name + requirement + cut reward $0.50, popup present,
 check("offer name XSS escaped, javascript: offer dropped",
   !html.includes("<script>alert(2)</script>") && !html.includes("Bad Link Offer") &&
   !html.includes("javascript:alert(3)"));
+check("offer cards: grid card + cover image + reward badge + popup hero image",
+  html.includes('class="offers"') && html.includes('class="coverImg"') &&
+  html.includes('src="https://img.example.com/a.png"') && html.includes('class="rewardBadge"') &&
+  html.includes('id="popCover"') && html.includes('data-img="https://img.example.com/a.png"') &&
+  html.includes("View requirement"));
+check("offer without image gets fallback cover (never blank)",
+  html.includes("cover noImg") && html.includes("coverFallback"));
 check("second offer reward cut $1.25 + requirement in popup data",
   html.includes("$1.25") && html.includes('data-req="Install and reach level 5"'));
 // unknown s1 -> global cut 0 = full payout shown
 r = await worker.fetch(req("/?s1=unknown99"), env, ctx);
 html = await r.text();
 check("unknown s1 sees full $1.00 reward", html.includes("$1.00"));
+check("warning box: VPN/proxy, bot, multiple account, repeat offer",
+  html.includes("No VPN or proxy") && html.includes("No bots or automation") &&
+  html.includes("One account only") && html.includes("Each offer once"));
 
 // progress: goal setting, landing card, live endpoint, admin stats
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", progress_goal: 0 }, cookie2), env, ctx);
@@ -275,6 +286,8 @@ check("landing progress card 3/3 + bar + toast + poll",
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
+check("live ticker shows who completed + cut amount",
+  html.includes('class="ticker"') && html.includes("LIVE") && html.includes("rahim") && html.includes("completed"));
 check("guest landing shows progress card 0/3 + steps, no poll s1", html.includes('id="progressCard"') && html.includes("0/3 offers completed") && html.includes("How it works"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
