@@ -4,7 +4,8 @@ Lead postback receive করে Telegram bot chat আর/বা channel-এ noti
 
 - Cloudflare Pages (`_worker.js` advanced mode) + D1 (`DB` binding)
 - Live: https://giftcash.fun (landing) · https://giftcash.fun/admin (admin) · https://postback-worker.pages.dev (same backend)
-- Landing: public GiftCash page; user link `https://giftcash.fun/?s1=username` (admin Users card → Copy link); optional Offer link setting with `{s1}` placeholder — landing button carries the username onward, lead returns under that name in Telegram
+- Landing: public GiftCash page, NO admin option on it; user link `https://giftcash.fun/?s1=username` (admin Users card → Copy link)
+- Offer list: admin-এ AdBlue User ID + Offers API key বসালে landing-এ live offer list (feed server-side, s1/ip/user_agent সহ); offer-এ click দিলে popup-এ requirement + reward (user-এর cut অনুযায়ী) + Start Offer। Keys না থাকলে optional Offer link button (`{s1}` placeholder), তাও না থাকলে “Offers are being set up”
 - প্রথমবার password setup, তারপর login
 - Bot token + Chat ID + Channel ID (optional) বসালে postback link তৈরি হয়
 - Chat / channel আলাদা on-off করা যায়; test button দুটোতেই পাঠায়
@@ -15,3 +16,5 @@ Lead postback receive করে Telegram bot chat আর/বা channel-এ noti
 
 Postback variables: `{source}` `{offer_id}` `{offer_name}` `{payout}` `{payout_cents}`
 `{ip}` `{status}` `{unix}` `{s1}` `{s2}` `{lead_id}` `{click_id}` `{country_code}`
+- Progress: user link-এর উপরে progress card (`0/1 offers completed`, goal admin থেকে বদলানো যায়); lead complete হলে live update + উপরে floating celebration toast (`/api/progress?s1=` poll)
+- Admin Users table: প্রত্যেক user-এর leads সংখ্যা + earned (cut অনুযায়ী) দেখায়

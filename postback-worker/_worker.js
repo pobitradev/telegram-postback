@@ -43,6 +43,9 @@ function timingSafeEqual(a, b) {
 function escHtml(s) {
   return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
 }
+function escAttr(s) {
+  return escHtml(s).replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
 function cap(v, n = 200) {
   return String(v ?? "").slice(0, n);
 }
@@ -148,6 +151,34 @@ function leadMessage(l, cutPercent = 0, user = null) {
   return lines.join("\n");
 }
 
+function parseGoal(v) {
+  const n = Math.floor(Number(v));
+  return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
+}
+async function userProgress(db, s1) {
+  const goal = parseGoal(await getSetting(db, "progress_goal"));
+  if (!s1) return { completed: 0, goal, lastLeadId: "", lastLead: null };
+  const row = await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE lower(s1)=lower(?)`).bind(s1).first().catch(() => null);
+  const last = await db.prepare(
+    `SELECT lead_id, offer_name, payout, created_at FROM leads WHERE lower(s1)=lower(?) ORDER BY created_at DESC LIMIT 1`
+  ).bind(s1).first().catch(() => null);
+  let cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+  const user = await db.prepare(`SELECT cut_percent FROM users WHERE username_lower=?`)
+    .bind(s1.toLowerCase()).first().catch(() => null);
+  if (user) cutPercent = parseCutPercent(user.cut_percent);
+  return {
+    completed: row ? Number(row.c) || 0 : 0,
+    goal,
+    lastLeadId: last ? last.lead_id : "",
+    lastLead: last ? {
+      lead_id: last.lead_id,
+      offer_name: cap(last.offer_name || "", 120),
+      payout: Number(displayPayout(last.payout, cutPercent)).toFixed(2),
+      created_at: last.created_at,
+    } : null,
+  };
+}
+
 async function handlePostback(request, env, ctx, url) {
   const db = env.DB;
   const ip = request.headers.get("cf-connecting-ip") || "unknown";
@@ -217,6 +248,57 @@ async function handlePostback(request, env, ctx, url) {
 }
 
 
+
+// ---- AdBlue offer feed (keys entered by owner in /admin, server-side only) ----
+const ADBLUE_FEED = "https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php";
+function pickField(o, names) {
+  for (const n of names) if (o && o[n] !== undefined && o[n] !== null && o[n] !== "") return o[n];
+  return null;
+}
+function normalizeOffers(raw) {
+  let list = Array.isArray(raw) ? raw : null;
+  if (!list && raw && typeof raw === "object") {
+    for (const k of ["offers", "data", "results", "items", "campaigns"])
+      if (Array.isArray(raw[k])) { list = raw[k]; break; }
+  }
+  if (!list) return [];
+  const out = [];
+  for (const o of list.slice(0, 100)) {
+    if (!o || typeof o !== "object") continue;
+    const name = cap(pickField(o, ["anchor", "name", "title", "offer_name"]), 200);
+    const link = cap(pickField(o, ["url", "link", "tracking_url", "click_url"]), 1000);
+    if (!name || !/^https:\/\//i.test(link)) continue;
+    const img = cap(pickField(o, ["image", "picture", "icon", "image_url", "icon_url"]), 500);
+    out.push({
+      name, link,
+      payout: Math.max(0, Math.min(10000, parseFloat(pickField(o, ["payout", "amount", "reward", "price"])) || 0)),
+      image: /^https:\/\//i.test(img) ? img : "",
+      requirement: cap(pickField(o, ["conversion", "description", "requirements", "requirement"]), 500),
+      category: cap(pickField(o, ["category", "type"]) || "Offer", 40),
+    });
+  }
+  return out;
+}
+async function fetchAdblueOffers(db, { s1 = "", s2 = "", ip = "", ua = "" } = {}) {
+  const userId = ((await getSetting(db, "adblue_user_id")) || "").trim();
+  const apiKey = ((await getSetting(db, "adblue_api_key")) || "").trim();
+  if (!userId || !apiKey) return { configured: false, offers: [] };
+  const params = new URLSearchParams({ user_id: userId, api_key: apiKey, s1, s2, ip, user_agent: ua });
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 8000);
+    const res = await fetch(`${ADBLUE_FEED}?${params}`, {
+      headers: { accept: "application/json", "user-agent": ua || "GiftCash/1.0" }, signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (!res.ok) return { configured: true, offers: [] };
+    let text = await res.text();
+    const j = text.match(/^[\w$.]+\((.*)\)\s*;?\s*$/s);
+    if (j) text = j[1];
+    return { configured: true, offers: normalizeOffers(JSON.parse(text)).slice(0, 50) };
+  } catch { return { configured: true, offers: [] }; }
+}
+
 function validOfferLink(v) {
   const t = String(v || "").trim();
   if (!t) return "";
@@ -242,12 +324,44 @@ function buildOfferUrl(template, s1, s2) {
   }
   return out;
 }
-function landingPage(s1, s2, offerUrl) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null } = {}) {
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
-  const cta = offerUrl
-    ? `<a class="cta" href="${escHtml(offerUrl)}" rel="noopener">View Offers <span aria-hidden="true">→</span></a>`
-    : `<div class="soon">Offers are being set up — please check back soon.</div>`;
   const chip = safeUser ? `<div class="chip"><span class="dot"></span> Your link: <b>${escHtml(safeUser)}</b></div>` : "";
+  let progressCard = "";
+  if (safeUser && progress) {
+    const done = Math.max(0, Number(progress.completed) || 0);
+    const goal = Math.max(1, Number(progress.goal) || 1);
+    const pct = Math.min(100, Math.round(done / goal * 100));
+    progressCard = `<section class="progressCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}">
+<div class="progressTop"><span>🎯 Your progress</span><b id="progressText">${done}/${goal} offers completed</b></div>
+<div class="bar"><div class="barFill" id="barFill" style="width:${pct}%"></div></div>
+<div class="progressSub" id="progressSub">${done >= goal ? "✅ Goal complete — great job!" : "Complete " + (goal - done) + " more offer" + (goal - done === 1 ? "" : "s") + " to finish."}</div>
+</section>`;
+  }
+  let body;
+  if (offers.length) {
+    const rows = offers.map((o, i) => {
+      const reward = o.payout > 0 ? "$" + Number(displayPayout(String(o.payout), cutPercent)).toFixed(2) : "Reward";
+      const icon = o.image
+        ? `<img class="oic" src="${escAttr(o.image)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
+        : `<div class="oic oicFallback">${escHtml(o.name.slice(0, 1).toUpperCase())}</div>`;
+      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(o.requirement || "Complete the offer steps to earn your reward.")}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.link)}">
+${icon}
+<span class="omain"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(o.requirement || "Tap to see the requirement")}</span></span>
+<span class="oreward">${escHtml(reward)}</span>
+<span class="ochev" aria-hidden="true">›</span>
+</button>`;
+    }).join("\n");
+    body = `<div class="listHead"><h2>Available offers</h2><span class="count">${offers.length} offers</span></div>
+<div class="offers">${rows}</div>
+<p class="note">Tap an offer to see its requirement. Rewards are credited after advertiser confirmation — completing an offer more than once, or using a VPN/proxy, can stop a reward.</p>`;
+  } else if (offerUrl) {
+    body = `<a class="cta" href="${escAttr(offerUrl)}" rel="noopener">View Offers <span aria-hidden="true">→</span></a>`;
+  } else if (configured) {
+    body = `<div class="soon">No offers available right now for your country/device — please check back soon.</div>`;
+  } else {
+    body = `<div class="soon">Offers are being set up — please check back soon.</div>`;
+  }
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -256,47 +370,122 @@ function landingPage(s1, s2, offerUrl) {
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh;overflow-x:hidden}
 .bg{position:fixed;inset:0;background:radial-gradient(700px 420px at 15% -5%,rgba(34,197,94,.35),transparent 60%),radial-gradient(700px 460px at 90% 0%,rgba(59,130,246,.38),transparent 60%),radial-gradient(600px 500px at 50% 115%,rgba(168,85,247,.28),transparent 60%),linear-gradient(180deg,#0a1430,#070d1d 55%)}
-.wrap{position:relative;max-width:980px;margin:0 auto;padding:22px 18px 56px}
-nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
-.logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:22px;letter-spacing:.2px}
+.wrap{position:relative;max-width:760px;margin:0 auto;padding:20px 16px 48px}
+nav{display:flex;align-items:center;justify-content:center}
+.logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
 .logo span{color:#4ade80}
-.adminLink{color:#bcd0f5;text-decoration:none;font-size:14px;font-weight:700;border:1px solid rgba(148,184,255,.35);padding:9px 14px;border-radius:999px;background:rgba(15,28,56,.55)}
-.hero{text-align:center;padding:54px 8px 30px}
-.badge{display:inline-block;padding:7px 14px;border-radius:999px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);color:#86efac;font-weight:800;font-size:13px;letter-spacing:.4px}
-h1{font-size:clamp(38px,7vw,64px);line-height:1.04;margin:20px 0 14px;font-weight:950}
+.hero{text-align:center;padding:30px 6px 8px}
+h1{font-size:clamp(30px,6vw,44px);line-height:1.08;margin:0 0 10px;font-weight:950}
 h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent}
-.lead{max-width:640px;margin:0 auto;color:#b9c9ea;font-size:clamp(16px,2.6vw,19px);line-height:1.65}
-.chip{margin:22px auto 0;width:fit-content;max-width:100%;padding:9px 16px;border-radius:999px;background:rgba(15,28,56,.72);border:1px solid rgba(148,184,255,.35);color:#dbeafe;font-size:14px;overflow-wrap:anywhere}
+.lead{max-width:560px;margin:0 auto;color:#b9c9ea;font-size:16px;line-height:1.6}
+.chip{margin:16px auto 0;width:fit-content;max-width:100%;padding:8px 15px;border-radius:999px;background:rgba(15,28,56,.72);border:1px solid rgba(148,184,255,.35);color:#dbeafe;font-size:14px;overflow-wrap:anywhere}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 5px rgba(34,197,94,.18);margin-right:8px}
-.cta{display:inline-block;margin-top:30px;padding:17px 38px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5);transition:transform .15s,box-shadow .15s}
-.cta:hover{transform:translateY(-2px);box-shadow:0 20px 42px rgba(34,197,94,.45)}
-.soon{margin:30px auto 0;width:fit-content;max-width:100%;padding:15px 22px;border-radius:14px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700}
-.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:44px}
-.step{background:linear-gradient(180deg,rgba(24,40,74,.88),rgba(13,24,48,.88));border:1px solid rgba(148,184,255,.22);border-radius:20px;padding:24px 20px;box-shadow:0 18px 38px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.08)}
-.step .ic{width:50px;height:50px;border-radius:15px;display:grid;place-items:center;margin-bottom:15px}
-.step h3{margin:0 0 8px;font-size:17px}.step p{margin:0;color:#a9bde0;font-size:14.5px;line-height:1.6}
-.note{text-align:center;color:#8fa5cc;font-size:13.5px;margin-top:34px;line-height:1.7}
-footer{text-align:center;color:#647aa3;font-size:13px;margin-top:26px}
-@media(max-width:700px){.steps{grid-template-columns:1fr}.hero{padding-top:38px}.cta{width:100%;text-align:center}}
+.cta{display:inline-block;margin-top:26px;padding:16px 36px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35)}
+.soon{margin:26px auto 0;width:fit-content;max-width:100%;padding:15px 22px;border-radius:14px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700;text-align:center}
+.progressCard{margin:24px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);text-align:left}
+.progressTop{display:flex;justify-content:space-between;gap:12px;font-size:15px;font-weight:800}
+.progressTop b{color:#4ade80;white-space:nowrap}
+.bar{height:14px;border-radius:999px;background:rgba(10,20,44,.8);border:1px solid rgba(148,184,255,.25);margin-top:13px;overflow:hidden}
+.barFill{height:100%;border-radius:999px;background:linear-gradient(90deg,#22c55e,#38bdf8);box-shadow:0 0 18px rgba(34,197,94,.55);transition:width .8s ease}
+.progressSub{margin-top:10px;color:#b9c9ea;font-size:13.5px}
+.toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-140%);z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2);pointer-events:none}
+.toast.show{transform:translate(-50%,0)}
+.toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
+.listHead{display:flex;align-items:center;justify-content:space-between;margin:28px 2px 12px}
+.listHead h2{margin:0;font-size:19px}
+.count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px}
+.offers{display:flex;flex-direction:column;gap:10px}
+.offer{display:flex;align-items:center;gap:13px;width:100%;text-align:left;cursor:pointer;color:#eef4ff;font:inherit;background:linear-gradient(180deg,rgba(24,40,74,.9),rgba(13,24,48,.9));border:1px solid rgba(148,184,255,.22);border-radius:16px;padding:13px 15px;box-shadow:0 12px 28px rgba(0,0,0,.3),inset 0 1px 0 rgba(255,255,255,.07);transition:transform .12s,border-color .12s}
+.offer:hover{transform:translateY(-1px);border-color:rgba(74,222,128,.55)}
+.oic{width:50px;height:50px;border-radius:13px;object-fit:cover;flex:0 0 50px;background:#16264a}
+.oicFallback{display:grid;place-items:center;font-weight:950;font-size:21px;color:#4ade80;background:linear-gradient(135deg,rgba(34,197,94,.25),rgba(14,165,233,.25))}
+.omain{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
+.oname{font-weight:850;font-size:15.5px;line-height:1.3;overflow-wrap:anywhere}
+.oreq{color:#9db0d6;font-size:13px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.oreward{flex:0 0 auto;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#22c55e);padding:7px 12px;border-radius:999px;font-size:14px;box-shadow:0 8px 20px rgba(34,197,94,.3)}
+.ochev{flex:0 0 auto;color:#8fa5cc;font-size:24px;line-height:1}
+.note{text-align:center;color:#8fa5cc;font-size:13px;margin-top:20px;line-height:1.65}
+footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
+.overlay{position:fixed;inset:0;background:rgba(3,7,18,.72);backdrop-filter:blur(4px);display:none;align-items:flex-end;justify-content:center;z-index:50;padding:0}
+.overlay.open{display:flex}
+.sheet{background:linear-gradient(180deg,#16264a,#0d1832);border:1px solid rgba(148,184,255,.3);border-radius:22px 22px 0 0;width:100%;max-width:560px;padding:24px 22px 28px;box-shadow:0 -18px 50px rgba(0,0,0,.5);animation:up .22s ease}
+@keyframes up{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
+@media(min-width:640px){.overlay{align-items:center;padding:20px}.sheet{border-radius:22px}}
+.sheetTop{display:flex;align-items:flex-start;gap:12px}
+.sheet h3{margin:0;font-size:20px;line-height:1.3;flex:1;overflow-wrap:anywhere}
+.x{flex:0 0 auto;width:36px;height:36px;border-radius:50%;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#dbeafe;font-size:18px;cursor:pointer}
+.reqLabel{margin:18px 0 7px;font-size:12px;font-weight:900;letter-spacing:.7px;color:#86efac;text-transform:uppercase}
+.reqText{color:#d7e3fa;font-size:15.5px;line-height:1.65;background:rgba(10,20,44,.65);border:1px solid rgba(148,184,255,.2);border-radius:14px;padding:14px 16px;overflow-wrap:anywhere}
+.sheetReward{display:flex;align-items:center;justify-content:space-between;margin-top:16px;color:#b9c9ea;font-size:14px;font-weight:700}
+.sheetReward b{font-size:21px;color:#4ade80}
+.start{display:block;margin-top:18px;text-align:center;padding:16px;border-radius:15px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:17px;text-decoration:none;box-shadow:0 14px 32px rgba(34,197,94,.35)}
+.sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
 </style></head><body><div class="bg"></div><div class="wrap">
-<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div>
-<a class="adminLink" href="/admin">Admin</a></nav>
+<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div></nav>
 <section class="hero">
-<div class="badge">REWARDS FOR SIMPLE OFFERS</div>
 <h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
-<p class="lead">Pick an offer, finish the simple steps, and your reward is tracked automatically — no account needed to get started.</p>
+<p class="lead">Pick an offer below, check its requirement, and finish the steps — your reward is tracked automatically.</p>
 ${chip}
-${cta}
+${progressCard}
 </section>
-<section class="steps">
-<div class="step"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div><h3>1. Choose an offer</h3><p>Browse the available offers and pick one that fits your device and country.</p></div>
-<div class="step"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div><h3>2. Finish the steps</h3><p>Complete the offer exactly as described so your conversion can be verified.</p></div>
-<div class="step"><div class="ic" style="background:rgba(192,132,252,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/></svg></div><h3>3. Get your reward</h3><p>Once the advertiser confirms, the reward is recorded under your link automatically.</p></div>
-</section>
-<p class="note">Rewards depend on advertiser confirmation. Completing an offer more than once, or using a VPN/proxy, can stop a reward from being credited.</p>
+${body}
 <footer>© GiftCash</footer>
-</div></body></html>`;
+</div>
+<div class="toast" id="toast" role="status"></div>
+<div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="popName">
+<div class="sheet">
+<div class="sheetTop"><h3 id="popName"></h3><button type="button" class="x" id="popClose" aria-label="Close">×</button></div>
+<div class="reqLabel">Requirement</div>
+<div class="reqText" id="popReq"></div>
+<div class="sheetReward"><span>Your reward</span><b id="popReward"></b></div>
+<a class="start" id="popStart" href="#" target="_blank" rel="noopener">Start Offer →</a>
+<div class="sheetNote">Complete the steps exactly as described so your reward can be verified.</div>
+</div></div>
+<script>
+var overlay=document.getElementById('overlay');
+function closePop(){overlay.classList.remove('open');document.body.style.overflow='';}
+document.querySelectorAll('.offer').forEach(function(el){
+  el.addEventListener('click',function(){
+    document.getElementById('popName').textContent=el.dataset.name||'';
+    document.getElementById('popReq').textContent=el.dataset.req||'';
+    document.getElementById('popReward').textContent=el.dataset.reward||'';
+    document.getElementById('popStart').href=el.dataset.link||'#';
+    overlay.classList.add('open');document.body.style.overflow='hidden';
+  });
+});
+document.getElementById('popClose').addEventListener('click',closePop);
+overlay.addEventListener('click',function(e){if(e.target===overlay)closePop();});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closePop();});
+var pc=document.getElementById('progressCard');
+if(pc){
+  var shownDone=Number(pc.dataset.completed||0), lastId=pc.dataset.last||'';
+  var toast=document.getElementById('toast'), toastTimer=null;
+  function showToast(title,sub){
+    toast.innerHTML='';
+    toast.appendChild(document.createTextNode(title));
+    if(sub){var sm=document.createElement('small');sm.textContent=sub;toast.appendChild(sm);}
+    toast.classList.add('show');
+    clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.classList.remove('show');},6000);
+  }
+  function poll(){
+    fetch('/api/progress?s1='+encodeURIComponent(new URLSearchParams(location.search).get('s1')||''),{headers:{accept:'application/json'}})
+    .then(function(r){return r.json();}).then(function(d){
+      if(!d||typeof d.completed!=='number')return;
+      var goal=Math.max(1,d.goal||1);
+      document.getElementById('progressText').textContent=d.completed+'/'+goal+' offers completed';
+      document.getElementById('barFill').style.width=Math.min(100,Math.round(d.completed/goal*100))+'%';
+      document.getElementById('progressSub').textContent=d.completed>=goal?'✅ Goal complete — great job!':'Complete '+(goal-d.completed)+' more offer'+(goal-d.completed===1?'':'s')+' to finish.';
+      if(d.completed>shownDone&&d.last_lead&&d.last_lead.lead_id!==lastId){
+        showToast('🎉 Offer completed! +$'+d.last_lead.payout,(d.last_lead.offer_name||'Reward')+' • '+d.completed+'/'+goal+' done');
+      }
+      shownDone=d.completed;if(d.last_lead)lastId=d.last_lead.lead_id;
+    }).catch(function(){});
+  }
+  setInterval(poll,5000);
+}
+</script>
+</body></html>`;
 }
 
 function maskToken(t){if(!t)return "";const a=t.slice(0,4),b=t.slice(-4);return a+"…"+"•".repeat(6)+"…"+b}
@@ -359,9 +548,17 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
     <label>Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
     <div class="sub">0 = show the full payout. Example: cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
+    <label>Progress goal — offers to complete <span class="badge" id="goalBadge">1</span></label>
+    <input id="progressGoal" type="number" min="1" max="100" step="1" placeholder="1" autocomplete="off">
+    <div class="sub">Shown at the top of each user link, like <code>0/1 offers completed</code>. When a lead completes, the progress updates live and a celebration floats up at the top.</div>
     <label>Offer link for the landing page button <span class="badge" id="offerBadge">not set</span></label>
     <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
-    <div class="sub">Optional. Put <code>{s1}</code> where the username should go — a visitor from <code>giftcash.fun/?s1=rahim</code> is sent on with <code>s1=rahim</code>, so the lead comes back under that name. Leave empty and the landing page shows “Offers are being set up”.</div>
+    <div class="sub">Optional fallback button. Put <code>{s1}</code> where the username should go — a visitor from <code>giftcash.fun/?s1=rahim</code> is sent on with <code>s1=rahim</code>, so the lead comes back under that name.</div>
+    <label>AdBlue User ID (Profile ID) <span class="badge" id="adblueIdBadge">not set</span></label>
+    <input id="adblueUserId" placeholder="811786" autocomplete="off">
+    <label>AdBlue Offers API key <span class="badge" id="adblueKeyBadge">not set</span></label>
+    <input id="adblueApiKey" type="password" placeholder="Paste the purple Offers key (leave empty to keep the saved key)" autocomplete="off">
+    <div class="sub">With both set, the landing page shows the live AdBlue offer list — tap an offer to see its requirement. The username travels as <code>s1</code>, so leads come back under that name. The key is never shown again after saving.</div>
     <div class="row">
       <button id="saveBtn">Save</button>
       <button id="testBtn" class="secondary">Send test message</button>
@@ -429,9 +626,17 @@ async function load(){
   $('offerLink').value=s.offer_link||'';
   $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
   $('offerBadge').style.background=s.offer_link?'#14532d':'#243356';
+  $('adblueUserId').value=s.adblue_user_id||'';
+  $('adblueIdBadge').textContent=s.adblue_user_id?('User ID saved ✓ '+s.adblue_user_id):'not set';
+  $('adblueIdBadge').style.background=s.adblue_user_id?'#14532d':'#243356';
+  $('adblueKeyBadge').textContent=s.adblue_key_set?('Offers key saved ✓ '+s.adblue_key_masked):'not set';
+  $('adblueKeyBadge').style.background=s.adblue_key_set?'#14532d':'#243356';
+  $('progressGoal').value=s.progress_goal||1;
+  $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
+  $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>User link</th><th></th></tr>'+
-      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" onclick="copyUserLink(\''+esc(u.username)+'\')">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\''+esc(u.username)+'\')">Delete</button></td></tr>'}).join('')+'</table>';
+    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>User link</th><th></th></tr>'+
+      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout;return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" onclick="copyUserLink(\''+esc(u.username)+'\')">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\''+esc(u.username)+'\')">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No users yet.</span>';
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
@@ -447,8 +652,8 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim()})});
-  $('botToken').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1)})});
+  $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
   const d=await api('/api/test',{method:'POST',body:'{}'});$('saveMsg').innerHTML='<span class="ok">Test sent ✓ '+esc(JSON.stringify(d.results||{}))+'</span>';
@@ -481,6 +686,14 @@ export default {
     if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
 
+    if (url.pathname === "/api/progress" && request.method === "GET") {
+      if (!(await rateLimit(db, `progress:${ip}`, 120))) return json({ error: "rate limited" }, 429);
+      const s1 = cap(url.searchParams.get("s1") || "", 64);
+      if (!/^[A-Za-z0-9_.-]{1,64}$/.test(s1)) return json({ completed: 0, goal: parseGoal(await getSetting(db, "progress_goal")), last_lead: null });
+      const prog = await userProgress(db, s1);
+      return json({ completed: prog.completed, goal: prog.goal, last_lead: prog.lastLead });
+    }
+
     if (url.pathname === "/api/state" && request.method === "GET") {
       const pwHash = await getSetting(db, "pw_hash");
       if (!pwHash) return json({ setup_done: false, authed: false });
@@ -493,6 +706,16 @@ export default {
       const usersRes = await db.prepare(
         `SELECT username, cut_percent FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
+      const statsRes = await db.prepare(
+        `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' GROUP BY lower(s1)`
+      ).all().catch(() => ({ results: [] }));
+      const stats = {};
+      for (const r of statsRes.results || []) stats[r.u] = { leads: Number(r.c) || 0, total_payout: Number(r.total) || 0 };
+      const users = (usersRes.results || []).map((u) => ({
+        ...u,
+        leads: stats[String(u.username).toLowerCase()]?.leads || 0,
+        total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
+      }));
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
@@ -503,8 +726,12 @@ export default {
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
         cut_percent: parseCutPercent(await getSetting(db, "cut_percent")),
         offer_link: (await getSetting(db, "offer_link")) || "",
+        adblue_user_id: (await getSetting(db, "adblue_user_id")) || "",
+        adblue_key_set: !!(await getSetting(db, "adblue_api_key")),
+        adblue_key_masked: maskToken(await getSetting(db, "adblue_api_key")),
+        progress_goal: parseGoal(await getSetting(db, "progress_goal")),
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
-        users: usersRes.results || [],
+        users,
         leads: results || [],
       });
     }
@@ -559,12 +786,28 @@ export default {
           offerLink = validOfferLink(cap(body.offer_link || "", 1000));
           if (offerLink === null) return json({ error: "Offer link must be a valid https:// link (you may use {s1} / {s2})" }, 400);
         }
+        let adblueUserId = null;
+        if (body.adblue_user_id !== undefined) {
+          adblueUserId = cap(body.adblue_user_id || "", 32).trim();
+          if (adblueUserId && !/^[A-Za-z0-9_-]{1,32}$/.test(adblueUserId))
+            return json({ error: "AdBlue User ID format is not valid" }, 400);
+        }
+        const adblueApiKey = cap(body.adblue_api_key || "", 500).trim();
+        let progressGoal = null;
+        if (body.progress_goal !== undefined && body.progress_goal !== null && body.progress_goal !== "") {
+          progressGoal = Number(body.progress_goal);
+          if (!Number.isInteger(progressGoal) || progressGoal < 1 || progressGoal > 100)
+            return json({ error: "Progress goal must be a whole number between 1 and 100" }, 400);
+        }
         await setSetting(db, "chat_id", chatId);
         await setSetting(db, "channel_id", channelId);
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
         if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
         if (offerLink !== null) await setSetting(db, "offer_link", offerLink);
+        if (adblueUserId !== null) await setSetting(db, "adblue_user_id", adblueUserId);
+        if (adblueApiKey) await setSetting(db, "adblue_api_key", adblueApiKey);
+        if (progressGoal !== null) await setSetting(db, "progress_goal", String(progressGoal));
         return json({ ok: true });
       }
       if (url.pathname === "/api/users" && request.method === "POST") {
@@ -621,13 +864,30 @@ export default {
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "no-referrer",
-      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'self'",
     };
     if (url.pathname === "/" || url.pathname === "/index.html") {
       const s1 = cap(url.searchParams.get("s1") || "", 64);
       const s2 = cap(url.searchParams.get("s2") || "", 64);
-      const offerUrl = buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
-      return new Response(landingPage(s1, s2, offerUrl), { headers: htmlHeaders });
+      let cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+      if (s1) {
+        const user = await db.prepare(`SELECT cut_percent FROM users WHERE username_lower=?`)
+          .bind(s1.toLowerCase()).first().catch(() => null);
+        if (user) cutPercent = parseCutPercent(user.cut_percent);
+      }
+      let feed = { configured: false, offers: [] };
+      if (await rateLimit(db, `feed:${ip}`, 60)) {
+        feed = await fetchAdblueOffers(db, {
+          s1, s2,
+          ip: request.headers.get("cf-connecting-ip") || "",
+          ua: cap(request.headers.get("user-agent") || "", 300),
+        });
+      } else {
+        feed.configured = !!((await getSetting(db, "adblue_user_id")) && (await getSetting(db, "adblue_api_key")));
+      }
+      const offerUrl = feed.offers.length ? "" : buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
+      const progress = /^[A-Za-z0-9_.-]{1,64}$/.test(s1) ? await userProgress(db, s1) : null;
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress }), { headers: htmlHeaders });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {
       return new Response(PAGE, { headers: htmlHeaders });

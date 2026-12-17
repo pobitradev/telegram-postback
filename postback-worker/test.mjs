@@ -6,8 +6,19 @@ const leads = new Map();
 const rate = new Map();
 const users = new Map();
 let telegramCalls = [];
+let feedCalls = [];
 
 globalThis.fetch = async (url, opts) => {
+  if (String(url).includes("feed.php")) {
+    feedCalls.push(String(url));
+    return { ok: true, text: async () => JSON.stringify({ offers: [
+      { anchor: "Cool Survey", url: "https://offers.example.com/click?s1=rahim", payout: "1.00",
+        conversion: "Complete the survey to the end", image: "https://img.example.com/a.png" },
+      { anchor: "<script>alert(2)</script> Game", url: "https://offers.example.com/game", payout: 2.5,
+        conversion: "Install and reach level 5" },
+      { anchor: "Bad Link Offer", url: "javascript:alert(3)", payout: 9, conversion: "x" },
+    ] }) };
+  }
   telegramCalls.push({ url: String(url), body: JSON.parse(opts.body) });
   return { ok: true, json: async () => ({ ok: true, result: {} }) };
 };
@@ -20,10 +31,22 @@ function stmt(sql) {
       if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
       if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
       if (sql.includes("FROM users")) return users.get(this._args[0]) || null;
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads"))
+        return { c: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()).length };
+      if (sql.includes("FROM leads") && sql.includes("lower(s1)")) {
+        const mine = [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase());
+        return mine.length ? mine[mine.length - 1] : null;
+      }
       return null;
     },
     async all() {
       if (sql.includes("FROM users")) return { results: [...users.values()] };
+      if (sql.includes("GROUP BY lower(s1)")) {
+        const by = {};
+        for (const l of leads.values()) { if (!l.s1) continue; const u = l.s1.toLowerCase();
+          by[u] = by[u] || { u, c: 0, total: 0 }; by[u].c++; by[u].total += Number(l.payout) || 0; }
+        return { results: Object.values(by) };
+      }
       return { results: [...leads.values()].reverse() };
     },
     async run() {
@@ -167,8 +190,9 @@ r = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx
 const cookie2 = (r.headers.get("set-cookie") || "").split(";")[0];
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 let html = await r.text();
-check("landing shows GiftCash + user chip, offers-setup (no offer link yet)",
-  r.status === 200 && html.includes("GiftCash") && html.includes("rahim") && html.includes("Offers are being set up"));
+check("landing shows GiftCash + user chip, offers-setup (no keys yet), no Admin option",
+  r.status === 200 && html.includes("GiftCash") && html.includes("rahim") && html.includes("Offers are being set up") &&
+  !html.includes('href="/admin"') && !html.includes(">Admin<"));
 r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
 check("admin page at /admin with user-link copy", r.status === 200 && html.includes("GiftCash Admin") && html.includes("https://giftcash.fun/?s1="));
@@ -191,6 +215,67 @@ check("landing appends s1 when no placeholder", html.includes("https://offers.ex
 r = await worker.fetch(req("/?s1=" + encodeURIComponent("<script>alert(1)</script>")), env, ctx);
 html = await r.text();
 check("s1 XSS not reflected", !html.includes("<script>alert(1)</script>"));
+
+// AdBlue keys: save, masked in state, landing shows offer list + requirement popup
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", adblue_user_id: "bad id!", adblue_api_key: "TESTKEY123456" }, cookie2), env, ctx);
+check("bad AdBlue user id rejected", r.status === 400);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", adblue_user_id: "811786", adblue_api_key: "TESTKEY123456" }, cookie2), env, ctx);
+check("AdBlue keys saved", r.status === 200);
+r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
+state = await r.json();
+check("state: user id shown, key masked never leaked",
+  state.adblue_user_id === "811786" && state.adblue_key_set === true && !JSON.stringify(state).includes("TESTKEY123456"));
+await worker.fetch(post("/api/users", { username: "rahim", cut_percent: 50 }, cookie2), env, ctx);
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+check("feed called with user_id+key+s1", feedCalls.length >= 1 &&
+  feedCalls.at(-1).includes("user_id=811786") && feedCalls.at(-1).includes("api_key=TESTKEY123456") &&
+  feedCalls.at(-1).includes("s1=rahim"));
+check("landing offer list: name + requirement + cut reward $0.50, popup present, no Admin",
+  html.includes("Available offers") && html.includes("Cool Survey") &&
+  html.includes("Complete the survey to the end") && html.includes("$0.50") &&
+  html.includes('id="overlay"') && html.includes("Start Offer") &&
+  !html.includes('href="/admin"'));
+check("offer name XSS escaped, javascript: offer dropped",
+  !html.includes("<script>alert(2)</script>") && !html.includes("Bad Link Offer") &&
+  !html.includes("javascript:alert(3)"));
+check("second offer reward cut $1.25 + requirement in popup data",
+  html.includes("$1.25") && html.includes('data-req="Install and reach level 5"'));
+// unknown s1 -> global cut 0 = full payout shown
+r = await worker.fetch(req("/?s1=unknown99"), env, ctx);
+html = await r.text();
+check("unknown s1 sees full $1.00 reward", html.includes("$1.00"));
+
+// progress: goal setting, landing card, live endpoint, admin stats
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", progress_goal: 0 }, cookie2), env, ctx);
+check("goal 0 rejected", r.status === 400);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", progress_goal: 3 }, cookie2), env, ctx);
+check("goal 3 saved", r.status === 200);
+// rahim leads so far: none with s1=rahim yet in this run order after re-add; add one $1.00 lead
+r = await worker.fetch(pb(secret, "100000200", "1.00", "rahim"), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("rahim lead telegram cut $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
+  telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
+r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+let prog = await r.json();
+check("progress endpoint 3/3 + last lead cut payout", prog.completed === 3 && prog.goal === 3 &&
+  prog.last_lead.lead_id === "100000200" && prog.last_lead.payout === "0.50");
+r = await worker.fetch(req("/api/progress?s1=" + encodeURIComponent("<script>")), env, ctx);
+prog = await r.json();
+check("progress bad s1 safe", prog.completed === 0 && prog.last_lead === null);
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+check("landing progress card 3/3 + bar + toast + poll",
+  html.includes("3/3 offers completed") && html.includes('id="barFill"') &&
+  html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
+r = await worker.fetch(req("/"), env, ctx);
+html = await r.text();
+check("guest landing has no progress card", !html.includes('id="progressCard"'));
+r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
+state = await r.json();
+const rahimRow = state.users.find(u => u.username === "rahim");
+check("admin state goal 3 + rahim leads/earned stats",
+  state.progress_goal === 3 && rahimRow.leads === 3 && rahimRow.total_payout === 3);
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
