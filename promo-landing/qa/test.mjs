@@ -14,17 +14,25 @@ function stmt(sql, params=[]) {
 }
 const env = { DB: { prepare: s=>stmt(s), async batch(ss){const o=[];for(const s of ss)o.push(await s.run());return o} } };
 
-// Mock AdBlue feed
+// Mock AdBlue feed — real format: GET feed.php?user_id=&api_key=&s1=&s2=&ip=&user_agent=
+let feedParams=null;
 const feed = http.createServer((req,res)=>{
-  if (req.headers.authorization !== 'Bearer TESTKEY123') { res.writeHead(401); return res.end('{}'); }
+  feedParams=new URL(req.url,'http://x').searchParams;
+  if (feedParams.get('user_id')!=='123456' || feedParams.get('api_key')!=='TESTKEY123456') { res.writeHead(401); return res.end('[]'); }
   res.writeHead(200, {'content-type':'application/json'});
-  res.end(JSON.stringify({ offers: [
-    { id:'f0J6oYa2', name:'Cool Survey — US', payout:1.25, link:'https://example.com/offer1?s1=SUBID1HERE', description:'Answer a short survey and confirm your email.', category:'Survey', countries:['US','GB'] },
-    { id:'x2', name:'Play & Earn Game', payout:2.40, link:'https://example.com/offer2', description:'Install the game and reach level 5.', category:'Games', countries:['US'] },
-    { id:'x3', name:'BD Only Offer', payout:0.30, link:'https://example.com/offer3', category:'CPA', countries:['BD'] },
-    { id:'bad', name:'<script>alert(1)</script>', payout:9, link:'javascript:alert(1)' },
-  ]}));
+  res.end(JSON.stringify([
+    { url:'https://example.com/offer1?s1=someoneelse&s2=', anchor:'Cool Survey — US', conversion:'Answer a short survey and confirm your email.', payout:1.25 },
+    { url:'https://example.com/offer2', anchor:'Play & Earn Game', conversion:'Install the game and reach level 5.', payout:2.40 },
+    { url:'javascript:alert(1)', anchor:'<script>alert(1)</script>', conversion:'bad', payout:9 },
+  ]));
 });
+const realFetch=globalThis.fetch;
+globalThis.fetch=(url,opts)=>{
+  const u=String(url);
+  if (u.startsWith('https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php'))
+    return realFetch('http://127.0.0.1:8797/feed'+new URL(u).search, opts);
+  return realFetch(url,opts);
+};
 await new Promise(r=>feed.listen(8797,r));
 
 let pass=0, fail=0;
@@ -52,24 +60,31 @@ check('save without login blocked', !(await r.text()).includes('Settings saved')
 r=await call('/admin/login',{method:'POST',body:new URLSearchParams({password:'wrongpass'})});
 check('wrong password rejected', (await r.text()).includes('Wrong password'));
 
-// 3. Save feed + key, key never returned
+// 3. Save AdBlue User ID + Offers API key, masked status, key never returned
 r=await call('/admin/save',{method:'POST',headers:{cookie:session},body:new URLSearchParams({
-  feed_url:'http://127.0.0.1:8797/feed?country={country}&device={device}',
-  api_key:'TESTKEY123', auth_mode:'bearer', reward_share:'50'})});
+  adblue_user_id:'abc', api_key:'', reward_share:'50'})});
 t=await r.text();
-check('http feed rejected (https only)', t.includes('must start with https')) ;
-check('api key not in admin page', !t.includes('TESTKEY123'));
+check('non-numeric user id rejected', t.includes('numbers only'));
+r=await call('/admin/save',{method:'POST',headers:{cookie:session},body:new URLSearchParams({
+  adblue_user_id:'123456', api_key:'TESTKEY123456', reward_share:'50'})});
+t=await r.text();
+check('settings saved', t.includes('Settings saved'));
+check('user id saved badge', t.includes('saved ✓ 123456'));
+check('api key masked badge', t.includes('saved ✓ TEST…••••••…3456'));
+check('api key not in admin page', !t.includes('TESTKEY123456'));
+check('feed url auto-built masked', t.includes('feed.php?user_id=123456') && t.includes('api_key=••••••••'));
 const pbMatch=t.match(/\/postback\?secret=([A-Za-z0-9_-]+)/);
 check('postback link created', !!pbMatch);
 const secret=pbMatch[1];
 
-// http feed URL rejected by https check? Our mock is http — save should have rejected.
-// Re-save with https check bypass: directly set via db for test only.
-if (!t.includes('Settings saved')) console.log('NOTE feed save rejected (https rule) — seeding directly for mock');
-db.prepare("INSERT INTO settings(k,v) VALUES('feed_url',?) ON CONFLICT(k) DO UPDATE SET v=excluded.v")
-  .run('http://127.0.0.1:8797/feed?country={country}&device={device}');
-db.prepare("INSERT INTO settings(k,v) VALUES('api_key','TESTKEY123') ON CONFLICT(k) DO UPDATE SET v=excluded.v").run();
-db.prepare("DELETE FROM offer_cache").run();
+// 3a. Test feed button shows offer count, sends ip/user_agent/s1
+r=await call('/admin/test-feed',{method:'POST',headers:{...usHeaders,cookie:session+'; '+vidCookie},body:new URLSearchParams({
+  adblue_user_id:'123456', api_key:'', reward_share:'50'})});
+t=await r.text();
+check('test feed shows 2 offers', t.includes('Feed works') && t.includes('2 offer(s)'));
+check('feed got user_agent', (feedParams.get('user_agent')||'').includes('Android'));
+check('feed got s1=visitor id', feedParams.get('s1')===vidCookie.slice(4));
+check('feed got ip param', feedParams.has('ip'));
 
 // 3b. Visitor start: name only, no password; /offers guard
 r=await call('/offers',{headers:{...usHeaders,cookie:vidCookie}});
@@ -89,10 +104,10 @@ check('progress 0/1 shown', t.includes('0 / 1'));
 check('available now + start now', t.includes('Available Now') && t.includes('Start Now'));
 check('US offer shown', t.includes('Cool Survey'));
 check('game offer shown', t.includes('Play &amp; Earn Game'));
-check('BD offer filtered for US', !t.includes('BD Only Offer'));
+check('conversion text shown', t.includes('Answer a short survey'));
 check('reward 50% of 1.25 = 0.63', t.includes('$0.63'));
 check('javascript link dropped', !t.includes('javascript:'));
-check('api key not in offers page', !t.includes('TESTKEY123'));
+check('api key not in offers page', !t.includes('TESTKEY123456'));
 const goMatch=t.match(/\/go\/([a-f0-9]{24})/);
 check('click token present', !!goMatch);
 
@@ -100,7 +115,7 @@ check('click token present', !!goMatch);
 r=await call('/go/'+goMatch[1],{headers:{cookie:vidCookie}});
 const loc=r.headers.get('location')||'';
 check('redirect 302 to offer', r.status===302 && loc.startsWith('https://example.com/offer1'));
-check('s1 is visitor id', loc.includes('s1='+vidCookie.slice(4)));
+check('s1 rewritten to visitor id', loc.includes('s1='+vidCookie.slice(4)) && !loc.includes('someoneelse'));
 check('no SUBID1HERE left', !loc.includes('SUBID1HERE'));
 r=await call('/go/deadbeefdeadbeefdeadbeef');
 check('unknown click 404', r.status===404);

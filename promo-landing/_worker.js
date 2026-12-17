@@ -1,9 +1,13 @@
 // Santa's Gift Rewards — Promo Landing (offers via AdBlue feed)
 // Standalone incentivized offer landing. Cloudflare Pages advanced mode worker.
 // Code lives in GitHub; Cloudflare deploys from there. Bindings: DB (D1)
-// Offers come from the AdBlue offer feed configured in /admin (feed URL + API key
-// entered by the owner, server-side only). No feed configured = honest setup state,
-// never fake offers.
+// Offers come from the AdBlue offer feed (docs in owner dashboard):
+// GET https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php
+//   ?user_id=<AdBlue user id>&api_key=<Offers API key>&s1=<visitor id>&s2=
+//   &ip=<visitor ip>&user_agent=<visitor ua>  -> 10 offers JSON
+//   (offer.url, offer.anchor, offer.conversion, ...)
+// User ID + Offers API key are entered by the owner in /admin, server-side only.
+// Not configured = honest setup state, never fake offers.
 
 const enc = new TextEncoder();
 
@@ -96,7 +100,13 @@ function json(data, status = 200) {
   return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...SEC_HEADERS } });
 }
 
-// ---------- Offer feed parsing (flexible: AdBlue has no public feed docs) ----------
+// ---------- AdBlue offer feed ----------
+const ADBLUE_FEED_BASE = "https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php";
+function maskKey(k) {
+  k = String(k || "");
+  if (!k) return "";
+  return k.length > 8 ? `${k.slice(0, 4)}…••••••…${k.slice(-4)}` : "••••••••";
+}
 function pick(obj, names) {
   for (const n of names) if (obj && obj[n] !== undefined && obj[n] !== null && obj[n] !== "") return obj[n];
   return null;
@@ -118,22 +128,22 @@ function normalizeOffers(raw) {
   const out = [];
   for (const o of list.slice(0, 200)) {
     if (!o || typeof o !== "object") continue;
-    const name = cap(pick(o, ["name", "title", "offer_name", "campaign_name"]), 120);
+    const name = cap(pick(o, ["anchor", "name", "title", "offer_name", "campaign_name"]), 200);
     const link = cap(pick(o, ["link", "url", "tracking_url", "trackingUrl", "click_url", "offer_url", "redirect_url"]), 1000);
     if (!name || !link || !/^https:\/\//i.test(link)) continue;
-    const payoutRaw = pick(o, ["payout", "amount", "reward", "price", "payout_amount", "value"]);
+    const payoutRaw = pick(o, ["payout", "amount", "reward", "price", "payout_amount", "earnings", "value"]);
     const payout = Math.max(0, Math.min(10000, parseFloat(payoutRaw) || 0));
     const countriesRaw = pick(o, ["countries", "country", "geo", "geos", "country_code", "allowed_countries"]);
     const countries = Array.isArray(countriesRaw)
       ? countriesRaw.map((c) => cap(c, 3).toUpperCase())
       : String(countriesRaw || "").split(/[,\s|]+/).map((c) => c.toUpperCase()).filter((c) => /^[A-Z]{2}$/.test(c));
     out.push({
-      id: cap(pick(o, ["id", "offer_id", "campaign_id"]) ?? name, 80),
+      id: cap(pick(o, ["id", "offer_id", "offerid", "campaign_id"]) ?? name, 80),
       name,
       link,
       payout,
-      image: (() => { const i = cap(pick(o, ["image", "icon", "image_url", "icon_url", "thumbnail", "creative"]), 500); return /^https:\/\//i.test(i) ? i : ""; })(),
-      desc: cap(pick(o, ["description", "desc", "requirements", "requirement", "instructions", "details"]), 300),
+      image: (() => { const i = cap(pick(o, ["image", "picture", "icon", "image_url", "icon_url", "thumbnail", "creative"]), 500); return /^https:\/\//i.test(i) ? i : ""; })(),
+      desc: cap(pick(o, ["conversion", "description", "desc", "requirements", "requirement", "instructions", "details"]), 300),
       category: cap(pick(o, ["category", "type", "vertical"]) || "Offer", 40),
       device: cap(pick(o, ["device", "devices", "platform"]) || "", 60).toLowerCase(),
       countries,
@@ -142,42 +152,39 @@ function normalizeOffers(raw) {
   return out;
 }
 
-async function fetchOffers(db, country, device, ip) {
-  const feedUrl = await getSetting(db, "feed_url");
-  if (!feedUrl) return { configured: false, offers: [] };
+async function fetchOffers(db, { country = "", device = "desktop", ip = "", ua = "", vid = "" } = {}) {
+  const userId = ((await getSetting(db, "adblue_user_id")) || "").trim();
+  const apiKey = ((await getSetting(db, "api_key")) || "").trim();
+  if (!userId || !apiKey) return { configured: false, offers: [], missing: [!userId && "User ID", !apiKey && "Offers API key"].filter(Boolean) };
   const cacheKey = `${country}:${device}`;
   const cached = await db.prepare(`SELECT offers_json, fetched_at FROM offer_cache WHERE cache_key=?`).bind(cacheKey).first();
   if (cached && Date.now() - cached.fetched_at < 5 * 60 * 1000) {
     return { configured: true, offers: JSON.parse(cached.offers_json), cached: true };
   }
-  const apiKey = (await getSetting(db, "api_key")) || "";
-  const authMode = (await getSetting(db, "auth_mode")) || "bearer";
-  let url = feedUrl
-    .replaceAll("{country}", encodeURIComponent(country))
-    .replaceAll("{device}", encodeURIComponent(device))
-    .replaceAll("{ip}", encodeURIComponent(ip || ""))
-    .replaceAll("{api_key}", encodeURIComponent(apiKey));
-  const headers = { "accept": "application/json", "user-agent": "AdBlueMedia-Promo/1.0" };
-  if (apiKey && authMode === "bearer") headers["authorization"] = `Bearer ${apiKey}`;
-  if (apiKey && authMode === "x-api-key") headers["x-api-key"] = apiKey;
+  // Real AdBlue feed: geo-target by visitor ip, device-target by user_agent,
+  // s1 = visitor tracking id (also rewritten at click time, see /go).
+  const params = new URLSearchParams({
+    user_id: userId, api_key: apiKey, s1: vid || "", s2: "",
+    ip: ip || "", user_agent: ua || "",
+  });
+  const url = `${ADBLUE_FEED_BASE}?${params.toString()}`;
   let offers = [];
   try {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(url, { headers, signal: ctrl.signal });
+    const res = await fetch(url, { headers: { "accept": "application/json", "user-agent": ua || "SantaGiftRewards/1.0" }, signal: ctrl.signal });
     clearTimeout(t);
-    if (res.ok) offers = normalizeOffers(await res.json().catch(() => null));
+    if (res.ok) {
+      let text = await res.text();
+      const jsonp = text.match(/^[\w$.]+\((.*)\)\s*;?\s*$/s); // just in case a callback wrapper comes back
+      if (jsonp) text = jsonp[1];
+      offers = normalizeOffers(JSON.parse(text));
+    }
   } catch (e) { /* fall through to stale cache / empty */ }
   if (!offers.length && cached) {
     return { configured: true, offers: JSON.parse(cached.offers_json), cached: true, stale: true };
   }
-  // Country/device filter when the feed carries that data
-  const filtered = offers.filter((o) => {
-    if (o.countries.length && country && !o.countries.includes(country)) return false;
-    if (o.device && device !== "desktop" && !o.device.includes(device) && !o.device.includes("all") && !o.device.includes("mobile")) return false;
-    return true;
-  });
-  const finalOffers = (filtered.length ? filtered : offers).slice(0, 60);
+  const finalOffers = offers.slice(0, 10);
   await db.prepare(`INSERT INTO offer_cache(cache_key,offers_json,fetched_at) VALUES(?,?,?) ON CONFLICT(cache_key) DO UPDATE SET offers_json=excluded.offers_json, fetched_at=excluded.fetched_at`)
     .bind(cacheKey, JSON.stringify(finalOffers), Date.now()).run();
   return { configured: true, offers: finalOffers };
@@ -401,7 +408,7 @@ async function offersPage(request, env) {
   const country = cap(request.cf?.country || request.headers.get("cf-ipcountry") || "", 2).toUpperCase();
   const device = deviceOf(request);
   const ip = request.headers.get("cf-connecting-ip") || "";
-  const { configured, offers } = await fetchOffers(db, country, device, ip);
+  const { configured, offers } = await fetchOffers(db, { country, device, ip, ua: request.headers.get("user-agent") || "", vid });
   const prog = await visitorProgress(db, vid);
 
   const cards = [];
@@ -495,7 +502,8 @@ async function goRedirect(request, env, clickId) {
   }
   let link = row.link;
   if (link.includes("SUBID1HERE")) link = link.replaceAll("SUBID1HERE", encodeURIComponent(vid));
-  else link += (link.includes("?") ? "&" : "?") + "s1=" + encodeURIComponent(vid);
+  try { const u = new URL(link); u.searchParams.set("s1", vid); link = u.toString(); }
+  catch { link += (link.includes("?") ? "&" : "?") + "s1=" + encodeURIComponent(vid); }
   headers.location = link;
   return new Response(null, { status: 302, headers: { ...SEC_HEADERS, ...headers } });
 }
@@ -554,9 +562,12 @@ async function adminPage(request, env, msg = "", isErr = false) {
         <p style="margin-top:18px"><button class="btn" type="submit">Log in</button></p>
       </form></div>`));
   }
-  const feedUrl = (await getSetting(db, "feed_url")) || "";
-  const hasKey = !!(await getSetting(db, "api_key"));
-  const authMode = (await getSetting(db, "auth_mode")) || "bearer";
+  const adblueUserId = (await getSetting(db, "adblue_user_id")) || "";
+  const savedKey = (await getSetting(db, "api_key")) || "";
+  const hasKey = !!savedKey;
+  const feedPreview = adblueUserId
+    ? `${ADBLUE_FEED_BASE}?user_id=${encodeURIComponent(adblueUserId)}&api_key=${hasKey ? "••••••••" : "(not set)"}&s1=(visitor id)&s2=&ip=(visitor ip)&user_agent=(visitor device)`
+    : "";
   const share = (await getSetting(db, "reward_share")) || "50";
   let secret = await getSetting(db, "postback_secret");
   if (!secret) { secret = randToken(24); await setSetting(db, "postback_secret", secret); }
@@ -569,19 +580,14 @@ async function adminPage(request, env, msg = "", isErr = false) {
     <h1>Santa's Gift Rewards admin</h1><p>Connect your AdBlue offer feed, set the reward share, and copy the postback link into your AdBlue dashboard (API → Postback).</p>
     ${msg ? `<div class="msg ${isErr ? "err" : ""}">${esc(msg)}</div>` : ""}
     <form method="post" action="/admin/save">
-      <label>Offer feed URL</label>
-      <input type="url" name="feed_url" value="${esc(feedUrl)}" placeholder="https://…/offers?country={country}&device={device}">
-      <div class="hint">From your AdBlue dashboard API section. Placeholders you can use: {country} {device} {ip} {api_key}. Leave empty to show the setup state.</div>
-      <label>API key ${hasKey ? "(saved — leave empty to keep)" : ""}</label>
-      <input type="password" name="api_key" autocomplete="off" placeholder="${hasKey ? "••••••••" : "Paste your API key"}">
-      <div class="hint">Stored server-side only. It is never sent to visitors' browsers.</div>
-      <label>How the key is sent</label>
-      <select name="auth_mode">
-        <option value="bearer" ${authMode === "bearer" ? "selected" : ""}>Authorization: Bearer header</option>
-        <option value="x-api-key" ${authMode === "x-api-key" ? "selected" : ""}>X-API-Key header</option>
-        <option value="query" ${authMode === "query" ? "selected" : ""}>In the URL as {api_key}</option>
-        <option value="none" ${authMode === "none" ? "selected" : ""}>No key needed</option>
-      </select>
+      <label>AdBlue User ID ${adblueUserId ? `<span style="color:#4ade80">saved ✓ ${esc(adblueUserId)}</span>` : `<span style="color:#f2c14e">not set</span>`}</label>
+      <input type="text" name="adblue_user_id" inputmode="numeric" value="${esc(adblueUserId)}" placeholder="e.g. 123456">
+      <div class="hint">From your AdBlue dashboard API section (the user_id in the offer feed example).</div>
+      <label>AdBlue Offers API key ${hasKey ? `<span style="color:#4ade80">saved ✓ ${esc(maskKey(savedKey))}</span>` : `<span style="color:#f2c14e">not set</span>`}</label>
+      <input type="password" name="api_key" autocomplete="off" placeholder="${hasKey ? "•••••••• (leave empty to keep)" : "Paste the Offers API key"}">
+      <div class="hint">The purple “Offers” key from AdBlue dashboard → API. Stored server-side only, never sent to visitors' browsers. Leave empty to keep the saved key.</div>
+      ${feedPreview ? `<label>Offer feed URL (built automatically)</label><div class="msg">${esc(feedPreview)}</div>
+      <div class="hint">The server calls this for every visitor with their own IP, device and tracking ID (s1), so offers match their country and device.</div>` : ""}
       <label>Reward share for users (%)</label>
       <input type="number" name="reward_share" value="${esc(share)}" min="1" max="100" step="1">
       <div class="hint">Example: offer payout $1.00 and share 50% → the user sees a $0.50 reward.</div>
@@ -675,23 +681,25 @@ export default {
         return adminPage(request, env, "New postback secret created. Update the postback link in AdBlue.");
       }
       const form = await request.formData();
-      const feedUrl = cap(form.get("feed_url"), 1000).trim();
-      if (feedUrl && !/^https:\/\//i.test(feedUrl)) return adminPage(request, env, "Feed URL must start with https://", true);
-      await setSetting(db, "feed_url", feedUrl);
+      const adblueUserId = cap(form.get("adblue_user_id"), 20).trim();
+      if (adblueUserId && !/^\d{1,20}$/.test(adblueUserId)) return adminPage(request, env, "AdBlue User ID must be numbers only.", true);
+      await setSetting(db, "adblue_user_id", adblueUserId);
       const apiKey = cap(form.get("api_key"), 500).trim();
       if (apiKey) await setSetting(db, "api_key", apiKey);
-      const authMode = ["bearer", "x-api-key", "query", "none"].includes(form.get("auth_mode")) ? form.get("auth_mode") : "bearer";
-      await setSetting(db, "auth_mode", authMode);
       const share = Math.max(1, Math.min(100, parseFloat(form.get("reward_share")) || 50));
       await setSetting(db, "reward_share", String(share));
       await db.prepare(`DELETE FROM offer_cache`).run();
       if (path === "/admin/test-feed") {
-        if (!feedUrl) return adminPage(request, env, "No feed URL saved yet. Paste the feed URL from your AdBlue dashboard first.", true);
         const country = cap(request.cf?.country || "US", 2).toUpperCase();
-        const { offers } = await fetchOffers(db, country, deviceOf(request), ip);
+        const result = await fetchOffers(db, { country, device: deviceOf(request), ip,
+          ua: request.headers.get("user-agent") || "", vid: visitorId(request) || "test" });
+        if (!result.configured) {
+          return adminPage(request, env, `Feed is not connected yet — missing: ${result.missing.join(" and ")}. Save them above, then test again.`, true);
+        }
+        const offers = result.offers;
         return adminPage(request, env, offers.length
-          ? `Feed works: ${offers.length} offer(s) loaded for ${country}. First: ${offers.slice(0, 3).map((o) => o.name).join(", ")}`
-          : "Feed returned no usable offers. Check the URL, API key and auth mode — or send me a sample of the feed response and I will adjust the parser.", !offers.length);
+          ? `Feed works ✅ ${offers.length} offer(s) loaded for ${country}. First: ${offers.slice(0, 3).map((o) => o.name).join(" | ")}`
+          : "Feed returned 0 offers for your country/device right now. Check the User ID and Offers API key — if both are right, AdBlue may simply have no offers for this country at the moment.", !offers.length);
       }
       return adminPage(request, env, "Settings saved.");
     }

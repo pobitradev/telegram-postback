@@ -6,9 +6,13 @@ complete an offer, and the reward is confirmed via postback.
 
 - Cloudflare Pages (`_worker.js` advanced mode) + D1 database (`DB` binding)
 - Code lives in GitHub; Cloudflare deploys from there
-- `/admin` — first visit creates the admin password; then paste the AdBlue
-  offer feed URL + API key (stored server-side only, never sent to browsers)
-- Feed URL placeholders: `{country}` `{device}` `{ip}` `{api_key}`
+- `/admin` — first visit creates the admin password; then enter the AdBlue
+  User ID + Offers API key (stored server-side only, never sent to browsers,
+  shown masked after saving)
+- Feed URL is built automatically:
+  `https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php?user_id=…&api_key=…&s1=<visitor id>&s2=&ip=<visitor ip>&user_agent=<visitor ua>`
+  → 10 offers JSON (`offer.url`, `offer.anchor`, `offer.conversion`), so
+  offers match each visitor's country and device
 - Clicks go through `/go/<token>`; visitor tracking id is sent as `s1`
   (replaces `SUBID1HERE` when present in the offer link)
 - Postback link (shown in admin) goes into AdBlue dashboard API → Postback;
