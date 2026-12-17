@@ -106,6 +106,14 @@ check('one completion recorded', count===1);
 r=await call('/',{headers:{...usHeaders,cookie:vidCookie}}); t=await r.text();
 check('own completion shown', t.includes('Your completed offers'));
 
+// 7b. Test postback button
+r=await call('/admin/test-postback',{method:'POST',headers:{cookie:session}});
+t=await r.text();
+check('test postback button works', t.includes('Test postback OK'));
+check('test lead recorded once', db.prepare("SELECT COUNT(*) c FROM completions WHERE offer_name='TEST Offer'").get().c===1);
+r=await call('/admin',{headers:{cookie:session}}); t=await r.text();
+check('test button visible in admin', t.includes('Send test postback'));
+
 // 8. Screenshot mobile + pc (mock server)
 const server=http.createServer(async(req,res)=>{
   const chunks=[];for await(const c of req)chunks.push(c);const body=Buffer.concat(chunks);

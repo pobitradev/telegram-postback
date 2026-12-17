@@ -424,7 +424,9 @@ async function adminPage(request, env, msg = "", isErr = false) {
     </form>
     <label>Postback link for AdBlue (API → Postback)</label>
     <div class="msg">${esc(pbLink)}</div>
-    <form method="post" action="/admin/regen-secret"><button class="btn" type="submit" style="background:#1c2a47">Regenerate postback secret</button></form>
+    <form method="post" action="/admin/regen-secret" style="display:inline"><button class="btn" type="submit" style="background:#1c2a47">Regenerate postback secret</button></form>
+    <form method="post" action="/admin/test-postback" style="display:inline;margin-left:8px"><button class="btn" type="submit">Send test postback</button></form>
+    <div class="hint">Fires a test conversion through the same postback system (secret check + duplicate check + record). It appears below as “TEST Offer” and does not affect real users.</div>
     <h2>Recent completions</h2>
     ${rows ? `<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Time (UTC)</th></tr>${rows}</table>` : `<p>No completions yet.</p>`}
     <form method="post" action="/admin/logout" style="margin-top:20px"><button class="btn" type="submit" style="background:#1c2a47">Log out</button></form>
@@ -474,6 +476,28 @@ export default {
       if (path === "/admin/logout") {
         await setSetting(db, "session", JSON.stringify({ hash: "", exp: 0 }));
         return new Response(null, { status: 303, headers: { location: "/admin", "set-cookie": "session=; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=0", ...SEC_HEADERS } });
+      }
+      if (path === "/admin/test-postback") {
+        const secret = await getSetting(db, "postback_secret");
+        if (!secret) return adminPage(request, env, "Postback secret is not ready yet. Reload the admin page first.", true);
+        const testLead = "test-" + Date.now();
+        const testUrl = new URL(request.url);
+        testUrl.pathname = "/postback";
+        testUrl.search = new URLSearchParams({
+          secret, lead_id: testLead, offer_id: "test", offer_name: "TEST Offer",
+          payout: "1.00", payout_cents: "100", country_code: cap(request.cf?.country || "US", 2),
+          s1: "test", s2: "", click_id: "test-click", status: "1",
+          unix: String(Math.floor(Date.now() / 1000)),
+        }).toString();
+        const res = await postback(new Request(testUrl.toString(), { headers: request.headers }), env);
+        const data = await res.json().catch(() => ({}));
+        // Fire the same lead again to prove duplicate protection
+        const res2 = await postback(new Request(testUrl.toString(), { headers: request.headers }), env);
+        const data2 = await res2.json().catch(() => ({}));
+        if (res.ok && data.ok && data2.duplicate) {
+          return adminPage(request, env, `Test postback OK ✅ Lead ${testLead} recorded, and sending it again was correctly ignored as duplicate. Postback system is working.`);
+        }
+        return adminPage(request, env, `Test postback problem: first=${res.status} ${JSON.stringify(data)} second=${res2.status} ${JSON.stringify(data2)}`, true);
       }
       if (path === "/admin/regen-secret") {
         await setSetting(db, "postback_secret", randToken(24));
