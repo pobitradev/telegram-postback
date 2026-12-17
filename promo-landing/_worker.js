@@ -215,7 +215,7 @@ function deviceOf(request) {
 const CSS = `
 *{box-sizing:border-box;margin:0;padding:0}
 body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 50% -120px,#5c1216 0%,#071a12 58%),radial-gradient(2px 2px at 20px 30px,rgba(255,255,255,.7) 50%,transparent 51%),radial-gradient(2px 2px at 130px 90px,rgba(255,255,255,.55) 50%,transparent 51%),radial-gradient(1.5px 1.5px at 70px 160px,rgba(255,255,255,.6) 50%,transparent 51%);background-size:auto,180px 220px,240px 280px,150px 190px;color:#eef2fb;min-height:100vh}
-.wrap{max-width:760px;margin:0 auto;padding:0 16px 50px;position:relative;z-index:1}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px 50px;position:relative;z-index:1;min-height:100dvh;display:flex;flex-direction:column}
 body::before{content:"";position:fixed;inset:-220px 0 0;pointer-events:none;z-index:0;opacity:.85;background-image:radial-gradient(3px 3px at 24px 40px,rgba(255,255,255,.95) 50%,transparent 52%),radial-gradient(2px 2px at 110px 120px,rgba(255,255,255,.8) 50%,transparent 52%),radial-gradient(4px 4px at 190px 70px,rgba(255,255,255,.65) 50%,transparent 52%),radial-gradient(2px 2px at 60px 190px,rgba(255,255,255,.9) 50%,transparent 52%);background-size:220px 220px,170px 260px,300px 340px,140px 200px;animation:snowfall 16s linear infinite}
 @keyframes snowfall{from{background-position:0 -220px,0 -260px,0 -340px,0 -200px}to{background-position:36px 220px,-28px 260px,48px 340px,-20px 200px}}
 @media(prefers-reduced-motion:reduce){body::before{animation:none}}
@@ -279,7 +279,10 @@ select{border-color:#2c5c40}
 .done{background:#0c2417;border:1px solid #166534;border-radius:18px;padding:18px;margin-top:18px;font-size:16px;line-height:1.55}
 .done b{color:#4ade80}
 footer{color:#7d9a87;font-size:12px;line-height:1.65;text-align:center;padding:30px 10px 0}
-.panel{background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0) 45%),#0d2418;border:1px solid #2c5c40;border-top:4px solid rgba(255,255,255,.85);border-radius:22px;box-shadow:inset 0 2px 0 rgba(255,255,255,.45),0 20px 50px rgba(0,0,0,.45)};padding:24px;max-width:560px;margin:30px auto}
+.panel{background:linear-gradient(180deg,rgba(255,255,255,.14),rgba(255,255,255,0) 45%),#0d2418;border:1px solid #2c5c40;border-top:4px solid rgba(255,255,255,.85);border-radius:22px;box-shadow:inset 0 2px 0 rgba(255,255,255,.45),0 20px 50px rgba(0,0,0,.45);padding:24px;max-width:560px;width:100%;margin:auto}
+@media(max-width:560px){.panel{padding:20px 18px;margin:auto;border-radius:20px}.panel h1{font-size:21px;line-height:1.25}.wrap{padding:0 14px 28px}header{margin:0 -14px;padding-left:18px;padding-right:18px}.steps{margin:22px auto 18px}.stepitem{width:auto;flex:0 1 96px}.steplabel{font-size:12px}.stepline{min-width:14px}.offer{padding:18px}.offer-top{gap:14px}.offer .name{font-size:18px;overflow-wrap:anywhere}.welcome-row{gap:14px}}
+html,body{overflow-x:hidden;max-width:100%}
+img{max-width:100%}
 .panel h1{font-size:23px}.panel p{color:#b7cbbd;font-size:14px;line-height:1.55;margin-bottom:12px}
 .panel label{letter-spacing:0;text-transform:none;font-size:13px;color:#d8e6dc;margin:14px 0 6px}
 .panel input{border-color:#2c5c40;padding:12px;font-size:15px;border-radius:12px}
