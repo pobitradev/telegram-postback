@@ -1,0 +1,8 @@
+name = "bulletwall"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "."
+
+[[d1_databases]]
+binding = "DB"
+database_name = "bulletwall-db"
+database_id = "a6d0eb28-a087-48d3-9587-8d31f38e1f9d"
