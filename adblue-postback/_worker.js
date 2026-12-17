@@ -184,6 +184,7 @@ async function handlePostback(request, env, ctx, url) {
   return new Response("OK", { status: 200 });
 }
 
+function maskToken(t){if(!t)return "";const a=t.slice(0,4),b=t.slice(-4);return a+"…"+"•".repeat(6)+"…"+b}
 const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -209,57 +210,57 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:8px 6px;b
 code{background:#0d1628;padding:2px 6px;border-radius:6px}
 </style></head><body><div class="wrap">
 <h1>🔔 AdBlue Postback → Telegram</h1>
-<div class="sub">AdBlue-তে conversion হলেই Telegram-এ notification যাবে।</div>
+<div class="sub">Get a Telegram notification on every AdBlue conversion.</div>
 
 <div class="card hidden" id="setupCard">
-  <h2>প্রথম setup — password বসাও</h2>
-  <div class="sub">এই password দিয়ে পরে এই page-এ ঢুকবে। কমপক্ষে ৮ অক্ষর।</div>
+  <h2>First setup — set your password</h2>
+  <div class="sub">You will use this password to open this page later. Minimum 8 characters.</div>
   <label>New password</label><input id="setupPw" type="password" autocomplete="new-password">
-  <label>আবার password</label><input id="setupPw2" type="password" autocomplete="new-password">
-  <button id="setupBtn">Password সেট করো</button>
+  <label>Repeat password</label><input id="setupPw2" type="password" autocomplete="new-password">
+  <button id="setupBtn">Set password</button>
   <div class="msg" id="setupMsg"></div>
 </div>
 
 <div class="card hidden" id="loginCard">
   <h2>Login</h2>
   <label>Password</label><input id="loginPw" type="password" autocomplete="current-password">
-  <button id="loginBtn">ঢুকো</button>
+  <button id="loginBtn">Log in</button>
   <div class="msg" id="loginMsg"></div>
 </div>
 
 <div class="hidden" id="dash">
   <div class="card">
-    <h2>১) Telegram bot সেট করো</h2>
-    <div class="sub">BotFather থেকে bot token নাও, bot-কে তোমার channel/group-এ admin করো অথবা নিজের chat ID দাও। Token এখানে বসালে আর দেখা যাবে না।</div>
+    <h2>1) Set up your Telegram bot</h2>
+    <div class="sub">Get a bot token from BotFather, make the bot an admin of your channel/group, or enter your own chat ID. The full token is never shown again after saving.</div>
     <label>Bot token <span class="badge" id="tokenBadge">not set</span></label>
-    <input id="botToken" type="password" placeholder="123456:ABC... (খালি রাখলে আগেরটাই থাকবে)" autocomplete="off">
-    <label>Chat ID / Channel ID</label>
-    <input id="chatId" placeholder="-1001234567890 অথবা @channelname" autocomplete="off">
+    <input id="botToken" type="password" placeholder="123456:ABC... (leave empty to keep the saved token)" autocomplete="off">
+    <label>Chat ID / Channel ID <span class="badge" id="chatBadge">not set</span></label>
+    <input id="chatId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <div class="row">
-      <button id="saveBtn">Save করো</button>
-      <button id="testBtn" class="secondary">Test message পাঠাও</button>
+      <button id="saveBtn">Save</button>
+      <button id="testBtn" class="secondary">Send test message</button>
     </div>
     <div class="msg" id="saveMsg"></div>
   </div>
 
   <div class="card">
-    <h2>২) এই postback link AdBlue-তে বসাও</h2>
+    <h2>2) Put this postback link in AdBlue</h2>
     <div class="linkbox" id="postbackLink">…</div>
     <div class="row">
-      <button id="copyBtn">Link copy করো</button>
-      <button id="regenBtn" class="secondary">নতুন secret বানাও</button>
+      <button id="copyBtn">Copy link</button>
+      <button id="regenBtn" class="secondary">Generate new secret</button>
     </div>
     <div class="msg" id="copyMsg"></div>
     <ol class="steps">
-      <li>AdBlue dashboard → Postback settings-এ যাও</li>
-      <li>উপরের পুরো link-টা বসিয়ে Save করো</li>
-      <li>Offer link-এ <code>s1</code> / <code>s2</code> দিলে সেগুলো notification-এ আসবে</li>
+      <li>Go to AdBlue dashboard → Postback settings</li>
+      <li>Paste the full link above and Save</li>
+      <li>Put <code>s1</code> / <code>s2</code> on your offer link and they will show in the notification</li>
     </ol>
   </div>
 
   <div class="card">
-    <h2>সাম্প্রতিক lead</h2>
-    <div id="leads"><span class="sub">এখনো কোনো lead আসেনি।</span></div>
+    <h2>Recent leads</h2>
+    <div id="leads"><span class="sub">No leads yet.</span></div>
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
   </div>
 </div>
@@ -273,7 +274,10 @@ async function load(){
   if(!s.setup_done){show('setupCard');return}
   if(!s.authed){show('loginCard');return}
   show('dash');
-  $('tokenBadge').textContent=s.bot_token_set?'saved ✓':'not set';
+  $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
+  $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
+  $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
+  $('chatBadge').style.background=s.chat_id?'#14532d':'#243356';
   $('chatId').value=s.chat_id||'';
   $('postbackLink').textContent=s.postback_url;
   if(s.leads&&s.leads.length){
@@ -283,7 +287,7 @@ async function load(){
 }
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
 $('setupBtn').onclick=async()=>{try{
-  if($('setupPw').value!==$('setupPw2').value)throw new Error('দুটো password মিলছে না');
+  if($('setupPw').value!==$('setupPw2').value)throw new Error('Passwords do not match');
   await api('/api/setup',{method:'POST',body:JSON.stringify({password:$('setupPw').value})});load();
 }catch(e){$('setupMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('loginBtn').onclick=async()=>{try{
@@ -291,15 +295,15 @@ $('loginBtn').onclick=async()=>{try{
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
   await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim()})});
-  $('botToken').value='';$('saveMsg').innerHTML='<span class="ok">Save হয়েছে ✓</span>';load();
+  $('botToken').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
   await api('/api/test',{method:'POST',body:'{}'});
-  $('saveMsg').innerHTML='<span class="ok">Test message গেছে ✓ Telegram দেখো</span>';
+  $('saveMsg').innerHTML='<span class="ok">Test message sent ✓ Check Telegram</span>';
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
-  $('copyMsg').innerHTML='<span class="ok">Copy হয়েছে ✓</span>'};
-$('regenBtn').onclick=async()=>{if(!confirm('নতুন secret বানালে পুরনো link কাজ করবে না। নিশ্চিত?'))return;
+  $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
+$('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
   await api('/api/regen',{method:'POST',body:'{}'});load()};
 $('logoutBtn').onclick=async()=>{await api('/api/logout',{method:'POST',body:'{}'});load()};
 load().catch(e=>{document.body.innerHTML+='<p style="color:#f87171;padding:16px">'+esc(e.message)+'</p>'});
@@ -328,6 +332,7 @@ export default {
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
+        bot_token_masked: maskToken(await getSetting(db, "bot_token")),
         chat_id: (await getSetting(db, "chat_id")) || "",
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
         leads: results || [],
@@ -338,7 +343,7 @@ export default {
       if (await getSetting(db, "pw_hash")) return json({ error: "already setup" }, 409);
       const body = await request.json().catch(() => ({}));
       const pw = String(body.password || "");
-      if (pw.length < 8) return json({ error: "password কমপক্ষে ৮ অক্ষর হতে হবে" }, 400);
+      if (pw.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       await setSetting(db, "pw_salt", salt);
       await setSetting(db, "pw_hash", await pbkdf2(pw, salt));
@@ -348,38 +353,38 @@ export default {
     }
 
     if (url.pathname === "/api/login" && request.method === "POST") {
-      if (!(await rateLimit(db, `login:${ip}`, 10))) return json({ error: "অনেকবার চেষ্টা হয়েছে, একটু পরে আবার" }, 429);
+      if (!(await rateLimit(db, `login:${ip}`, 10))) return json({ error: "Too many attempts, try again later" }, 429);
       const body = await request.json().catch(() => ({}));
       const salt = await getSetting(db, "pw_salt");
       const hash = await getSetting(db, "pw_hash");
-      if (!salt || !hash) return json({ error: "setup হয়নি" }, 409);
+      if (!salt || !hash) return json({ error: "Not set up yet" }, 409);
       const calc = await pbkdf2(String(body.password || ""), salt);
-      if (!timingSafeEqual(calc, hash)) return json({ error: "password ভুল" }, 401);
+      if (!timingSafeEqual(calc, hash)) return json({ error: "Wrong password" }, 401);
       const cookie = await makeSession(db);
       return json({ ok: true }, 200, { "set-cookie": cookie });
     }
 
     if (url.pathname.startsWith("/api/")) {
-      if (!(await isAuthed(request, db))) return json({ error: "login দরকার" }, 401);
+      if (!(await isAuthed(request, db))) return json({ error: "Login required" }, 401);
       const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
 
       if (url.pathname === "/api/settings" && request.method === "POST") {
         const token = cap(body.bot_token || "", 200).trim();
         const chatId = cap(body.chat_id || "", 64).trim();
         if (token) {
-          if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return json({ error: "bot token-এর format ঠিক নেই" }, 400);
+          if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return json({ error: "Bot token format is not valid" }, 400);
           await setSetting(db, "bot_token", token);
         }
-        if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return json({ error: "chat ID-র format ঠিক নেই" }, 400);
+        if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return json({ error: "Chat ID format is not valid" }, 400);
         await setSetting(db, "chat_id", chatId);
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
-        if (!botToken || !chatId) return json({ error: "আগে bot token আর chat ID Save করো" }, 400);
+        if (!botToken || !chatId) return json({ error: "Save the bot token and chat ID first" }, 400);
         try {
-          await sendTelegram(botToken, chatId, "✅ <b>AdBlue Postback test</b>\nসব ঠিক আছে — conversion হলে এখানেই notification আসবে।");
+          await sendTelegram(botToken, chatId, "✅ <b>AdBlue Postback test</b>\nAll good — conversion notifications will arrive here.");
           return json({ ok: true });
         } catch (e) {
           return json({ error: "Telegram error: " + cap(e.message, 160) }, 502);
