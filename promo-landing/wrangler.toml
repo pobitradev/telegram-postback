@@ -5,3 +5,4 @@ pages_build_output_dir = "."
 [[d1_databases]]
 binding = "DB"
 database_name = "adblue-media-promo-db"
+database_id = "aa65b772-6307-4bf0-a565-2c5c0b9d1257"
