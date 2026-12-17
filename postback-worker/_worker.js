@@ -328,11 +328,11 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = safeUser ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
   let progressCard = "";
-  if (safeUser && progress) {
+  if (progress) {
     const done = Math.max(0, Number(progress.completed) || 0);
     const goal = Math.max(1, Number(progress.goal) || 1);
     const pct = Math.min(100, Math.round(done / goal * 100));
-    progressCard = `<section class="progressCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}">
+    progressCard = `<section class="progressCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(safeUser)}">
 <div class="progressTop"><span>🎯 Your progress</span><b id="progressText">${done}/${goal} offers completed</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${pct}%"></div></div>
 <div class="progressSub" id="progressSub">${done >= goal ? "✅ Goal complete — great job!" : "Complete " + (goal - done) + " more offer" + (goal - done === 1 ? "" : "s") + " to finish."}</div>
@@ -368,29 +368,29 @@ ${icon}
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh;overflow-x:hidden}
-.bg{position:fixed;inset:0;background:radial-gradient(700px 420px at 15% -5%,rgba(34,197,94,.35),transparent 60%),radial-gradient(700px 460px at 90% 0%,rgba(59,130,246,.38),transparent 60%),radial-gradient(600px 500px at 50% 115%,rgba(168,85,247,.28),transparent 60%),linear-gradient(180deg,#0a1430,#070d1d 55%)}
-.wrap{position:relative;max-width:760px;margin:0 auto;padding:20px 16px 48px}
+*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
+.wrap{position:relative;max-width:760px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
+.wrap>footer{margin-top:auto;padding-top:30px}
 nav{display:flex;align-items:center;justify-content:center}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
 .logo span{color:#4ade80}
-.hero{text-align:center;padding:30px 6px 8px}
+.hero{text-align:center;padding:26px 6px 4px}
 h1{font-size:clamp(30px,6vw,44px);line-height:1.08;margin:0 0 10px;font-weight:950}
 h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent}
 .lead{max-width:560px;margin:0 auto;color:#b9c9ea;font-size:16px;line-height:1.6}
 .chip{margin:16px auto 0;width:fit-content;max-width:100%;padding:8px 15px;border-radius:999px;background:rgba(15,28,56,.72);border:1px solid rgba(148,184,255,.35);color:#dbeafe;font-size:14px;overflow-wrap:anywhere}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 5px rgba(34,197,94,.18);margin-right:8px}
 .cta{display:inline-block;margin-top:26px;padding:16px 36px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35)}
-.soon{margin:26px auto 0;width:fit-content;max-width:100%;padding:15px 22px;border-radius:14px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700;text-align:center}
+.soon{margin:24px auto 0;width:100%;max-width:560px;padding:20px 22px;border-radius:16px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700;text-align:center;line-height:1.55}
 .progressCard{margin:24px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);text-align:left}
-.progressTop{display:flex;justify-content:space-between;gap:12px;font-size:15px;font-weight:800}
+.progressTop{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;font-weight:800;white-space:nowrap}
 .progressTop b{color:#4ade80;white-space:nowrap}
 .bar{height:14px;border-radius:999px;background:rgba(10,20,44,.8);border:1px solid rgba(148,184,255,.25);margin-top:13px;overflow:hidden}
 .barFill{height:100%;border-radius:999px;background:repeating-linear-gradient(45deg,rgba(255,255,255,.22) 0 10px,transparent 10px 20px),linear-gradient(90deg,#22c55e,#38bdf8);box-shadow:0 0 18px rgba(34,197,94,.55);transition:width .8s ease}
 .progressSub{margin-top:10px;color:#b9c9ea;font-size:13.5px}
-.toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-140%);z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2);pointer-events:none}
-.toast.show{transform:translate(-50%,0)}
+.toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
+.toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
 .listHead{display:flex;align-items:center;justify-content:space-between;margin:28px 2px 12px}
 .listHead h2{margin:0;font-size:19px}
@@ -406,6 +406,14 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .oreward{flex:0 0 auto;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#22c55e);padding:7px 12px;border-radius:999px;font-size:14px;box-shadow:0 8px 20px rgba(34,197,94,.3)}
 .ochev{flex:0 0 auto;color:#8fa5cc;font-size:24px;line-height:1}
 .note{text-align:center;color:#8fa5cc;font-size:13px;margin-top:20px;line-height:1.65}
+.steps{margin-top:34px}
+.steps h2{text-align:center;font-size:19px;margin:0 0 14px}
+.stepGrid{display:grid;grid-template-columns:1fr;gap:10px}
+@media(min-width:640px){.stepGrid{grid-template-columns:repeat(3,1fr)}}
+.step{background:linear-gradient(180deg,rgba(24,40,74,.88),rgba(13,24,48,.88));border:1px solid rgba(148,184,255,.2);border-radius:16px;padding:18px 16px;text-align:center}
+.stepNum{width:38px;height:38px;margin:0 auto 10px;border-radius:50%;display:grid;place-items:center;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#0ea5e9)}
+.step b{display:block;font-size:15px;margin-bottom:5px}
+.step span{color:#9db0d6;font-size:13.5px;line-height:1.55}
 footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .overlay{position:fixed;inset:0;background:rgba(3,7,18,.72);backdrop-filter:blur(4px);display:none;align-items:flex-end;justify-content:center;z-index:50;padding:0}
 .overlay.open{display:flex}
@@ -421,7 +429,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .sheetReward b{font-size:21px;color:#4ade80}
 .start{display:block;margin-top:18px;text-align:center;padding:16px;border-radius:15px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:17px;text-decoration:none;box-shadow:0 14px 32px rgba(34,197,94,.35)}
 .sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
-</style></head><body><div class="bg"></div><div class="wrap">
+</style></head><body><div class="wrap">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div></nav>
 <section class="hero">
 <h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
@@ -430,6 +438,11 @@ ${chip}
 ${progressCard}
 </section>
 ${body}
+<section class="steps"><h2>How it works</h2><div class="stepGrid">
+<div class="step"><div class="stepNum">1</div><b>Choose an offer</b><span>Pick any offer from the list above.</span></div>
+<div class="step"><div class="stepNum">2</div><b>Finish the steps</b><span>Complete the requirement exactly as shown.</span></div>
+<div class="step"><div class="stepNum">3</div><b>Get your reward</b><span>Your progress updates here automatically.</span></div>
+</div></section>
 <footer>© GiftCash</footer>
 </div>
 <div class="toast" id="toast" role="status"></div>
@@ -458,7 +471,7 @@ document.getElementById('popClose').addEventListener('click',closePop);
 overlay.addEventListener('click',function(e){if(e.target===overlay)closePop();});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closePop();});
 var pc=document.getElementById('progressCard');
-if(pc){
+if(pc&&pc.dataset.s1){
   var shownDone=Number(pc.dataset.completed||0), lastId=pc.dataset.last||'';
   var toast=document.getElementById('toast'), toastTimer=null;
   function showToast(title,sub){
@@ -926,7 +939,7 @@ export default {
         feed.configured = !!((await getSetting(db, "adblue_user_id")) && (await getSetting(db, "adblue_api_key")));
       }
       const offerUrl = feed.offers.length ? "" : buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
-      const progress = /^[A-Za-z0-9_.-]{1,64}$/.test(s1) ? await userProgress(db, s1) : null;
+      const progress = await userProgress(db, /^[A-Za-z0-9_.-]{1,64}$/.test(s1) ? s1 : "");
       return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress }), { headers: htmlHeaders });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {

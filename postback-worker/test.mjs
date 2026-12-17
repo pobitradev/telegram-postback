@@ -272,7 +272,7 @@ check("landing progress card 3/3 + bar + toast + poll",
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
-check("guest landing has no progress card", !html.includes('id="progressCard"'));
+check("guest landing shows progress card 0/3 + steps, no poll s1", html.includes('id="progressCard"') && html.includes("0/3 offers completed") && html.includes("How it works"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
 const rahimRow = state.users.find(u => u.username === "rahim");
