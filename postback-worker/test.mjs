@@ -31,6 +31,8 @@ function stmt(sql) {
       if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
       if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
       if (sql.includes("FROM users")) return users.get(this._args[0]) || null;
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && !sql.includes("lower(s1)"))
+        return { c: leads.size, total: [...leads.values()].reduce((a,l)=>a+(Number(l.payout)||0),0) };
       if (sql.includes("COUNT(*)") && sql.includes("FROM leads"))
         return { c: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()).length };
       if (sql.includes("FROM leads") && sql.includes("lower(s1)")) {
@@ -195,7 +197,7 @@ check("landing shows GiftCash + user chip, offers-setup (no keys yet), no Admin 
   !html.includes('href="/admin"') && !html.includes(">Admin<"));
 r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
-check("admin page at /admin with user-link copy", r.status === 200 && html.includes("GiftCash Admin") && html.includes("https://giftcash.fun/?s1="));
+check("admin page at /admin promoter design + link copy", r.status === 200 && html.includes("Gift") && html.includes("Promoters &amp; their links") && html.includes("statPromoters") && html.includes("https://giftcash.fun/?s1="));
 r = await worker.fetch(req("/nope"), env, ctx);
 check("unknown path 404", r.status === 404);
 // offer link: invalid rejected, https with {s1} saved, landing button carries s1
@@ -276,6 +278,8 @@ state = await r.json();
 const rahimRow = state.users.find(u => u.username === "rahim");
 check("admin state goal 3 + rahim leads/earned stats",
   state.progress_goal === 3 && rahimRow.leads === 3 && rahimRow.total_payout === 3);
+check("admin state totals", state.total_leads === leads.size && state.total_payout > 0);
+check("recent leads carry promoter s1", state.leads.some(l => l.s1 === "rahim"));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

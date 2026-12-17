@@ -326,7 +326,7 @@ function buildOfferUrl(template, s1, s2) {
 }
 function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null } = {}) {
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
-  const chip = safeUser ? `<div class="chip"><span class="dot"></span> Your link: <b>${escHtml(safeUser)}</b></div>` : "";
+  const chip = safeUser ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
   let progressCard = "";
   if (safeUser && progress) {
     const done = Math.max(0, Number(progress.completed) || 0);
@@ -387,7 +387,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .progressTop{display:flex;justify-content:space-between;gap:12px;font-size:15px;font-weight:800}
 .progressTop b{color:#4ade80;white-space:nowrap}
 .bar{height:14px;border-radius:999px;background:rgba(10,20,44,.8);border:1px solid rgba(148,184,255,.25);margin-top:13px;overflow:hidden}
-.barFill{height:100%;border-radius:999px;background:linear-gradient(90deg,#22c55e,#38bdf8);box-shadow:0 0 18px rgba(34,197,94,.55);transition:width .8s ease}
+.barFill{height:100%;border-radius:999px;background:repeating-linear-gradient(45deg,rgba(255,255,255,.22) 0 10px,transparent 10px 20px),linear-gradient(90deg,#22c55e,#38bdf8);box-shadow:0 0 18px rgba(34,197,94,.55);transition:width .8s ease}
 .progressSub{margin-top:10px;color:#b9c9ea;font-size:13.5px}
 .toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-140%);z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2);pointer-events:none}
 .toast.show{transform:translate(-50%,0)}
@@ -425,7 +425,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div></nav>
 <section class="hero">
 <h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
-<p class="lead">Pick an offer below, check its requirement, and finish the steps — your reward is tracked automatically.</p>
+<p class="lead">Pick an offer below, check its requirement, and finish the steps — rewards are tracked automatically under the promoter link.</p>
 ${chip}
 ${progressCard}
 </section>
@@ -492,29 +492,49 @@ function maskToken(t){if(!t)return "";const a=t.slice(0,4),b=t.slice(-4);return 
 const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>GiftCash Admin — Postback → Telegram</title>
+<title>GiftCash Admin — Promoters & Postback</title>
 <style>
-*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e8eefc}
-.wrap{max-width:760px;margin:0 auto;padding:20px 16px 48px}
-.card{background:#131c30;border:1px solid #243356;border-radius:16px;padding:20px;margin:16px 0;box-shadow:0 10px 30px rgba(0,0,0,.35)}
-h1{font-size:24px;margin:8px 0 4px}h2{font-size:17px;margin:0 0 12px}
-.sub{color:#9db0d6;font-size:14px;line-height:1.5}
-label{display:block;font-size:13px;color:#9db0d6;margin:14px 0 6px}
-input{width:100%;padding:12px;border-radius:10px;border:1px solid #2c3d66;background:#0d1628;color:#fff;font-size:15px}
-button{background:#22c55e;color:#06240f;border:0;border-radius:10px;padding:12px 18px;font-weight:700;font-size:15px;cursor:pointer;margin-top:16px}
-button.secondary{background:#243356;color:#e8eefc}
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh}
+.bg{position:fixed;inset:0;background:radial-gradient(720px 420px at 12% -5%,rgba(34,197,94,.32),transparent 60%),radial-gradient(720px 460px at 92% 0%,rgba(59,130,246,.36),transparent 60%),radial-gradient(620px 520px at 50% 115%,rgba(168,85,247,.26),transparent 60%),linear-gradient(180deg,#0a1430,#070d1d 55%)}
+.wrap{position:relative;max-width:860px;margin:0 auto;padding:22px 16px 52px}
+header{display:flex;align-items:center;gap:13px;margin:6px 0 4px}
+.logoMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45);flex:0 0 48px}
+h1{font-size:25px;margin:0;line-height:1.15}h1 span{color:#4ade80}
+.sub{color:#9db0d6;font-size:14px;line-height:1.55}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0 4px}
+.stat{background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(148,184,255,.22);border-radius:17px;padding:16px;box-shadow:0 14px 32px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.07)}
+.stat small{display:block;color:#8fa5cc;font-size:11px;font-weight:900;letter-spacing:.6px;text-transform:uppercase;margin-bottom:7px}
+.stat b{font-size:25px;line-height:1}.stat b.g{color:#4ade80}.stat b.b{color:#38bdf8}.stat b.p{color:#c084fc}
+.card{background:linear-gradient(180deg,rgba(24,40,74,.9),rgba(13,24,48,.9));border:1px solid rgba(148,184,255,.22);border-radius:19px;padding:21px;margin:16px 0;box-shadow:0 18px 40px rgba(0,0,0,.34),inset 0 1px 0 rgba(255,255,255,.07)}
+.cardHead{display:flex;align-items:center;gap:11px;margin-bottom:6px}
+.cardHead .ic{width:38px;height:38px;border-radius:12px;display:grid;place-items:center;flex:0 0 38px}
+h2{font-size:17.5px;margin:0}
+label{display:block;font-size:13px;color:#9db0d6;margin:15px 0 6px;font-weight:650}
+input{width:100%;padding:12px 13px;border-radius:11px;border:1px solid #2c3d66;background:rgba(9,17,36,.85);color:#fff;font-size:15px;outline:none}
+input:focus{border-color:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+button{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;border:0;border-radius:11px;padding:12px 18px;font-weight:850;font-size:15px;cursor:pointer;margin-top:16px;box-shadow:0 10px 24px rgba(34,197,94,.28)}
+button.secondary{background:rgba(36,51,86,.9);color:#e8eefc;box-shadow:none;border:1px solid rgba(148,184,255,.25)}
 button:active{transform:scale(.98)}
 .row{display:flex;gap:10px;flex-wrap:wrap}.row button{flex:1}
-.linkbox{background:#0d1628;border:1px dashed #2c3d66;border-radius:10px;padding:12px;word-break:break-all;font-size:13px;line-height:1.6}
+.linkbox{background:rgba(9,17,36,.85);border:1px dashed #2c3d66;border-radius:12px;padding:13px;word-break:break-all;font-size:13px;line-height:1.65}
 .msg{margin-top:12px;font-size:14px;min-height:20px}.ok{color:#4ade80}.err{color:#f87171}
-table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:8px 6px;border-bottom:1px solid #243356;text-align:left;vertical-align:top}
-.badge{display:inline-block;padding:2px 8px;border-radius:999px;background:#243356;font-size:12px}
+.tableWrap{overflow-x:auto;margin-top:6px}
+table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
+td,th{padding:10px 7px;border-bottom:1px solid rgba(148,184,255,.16);text-align:left;vertical-align:top}
+th{color:#8fa5cc;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
+.badge{display:inline-block;padding:2px 9px;border-radius:999px;background:#243356;font-size:12px;font-weight:700}
 .hidden{display:none}
 .steps{font-size:14px;line-height:1.9;color:#c7d4f2;padding-left:20px}
-code{background:#0d1628;padding:2px 6px;border-radius:6px}
-</style></head><body><div class="wrap">
-<h1>🎁 GiftCash Admin</h1>
-<div class="sub">GiftCash landing + postback backend. Set the cut %, create user links, and get a Telegram notification on every lead.</div>
+code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:break-all}
+.check{display:flex;gap:9px;align-items:center}
+.check input{width:auto;accent-color:#22c55e}
+@media(max-width:680px){.stats{grid-template-columns:repeat(2,1fr)}}
+</style></head><body><div class="bg"></div><div class="wrap">
+<header>
+<div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
+<div><h1>Gift<span>Cash</span> Admin</h1>
+<div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
+</header>
 
 <div class="card hidden" id="setupCard">
   <h2>First setup — set your password</h2>
@@ -526,60 +546,71 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
 </div>
 
 <div class="card hidden" id="loginCard">
-  <h2>Login</h2>
+  <h2>Welcome back</h2>
   <label>Password</label><input id="loginPw" type="password" autocomplete="current-password">
   <button id="loginBtn">Log in</button>
   <div class="msg" id="loginMsg"></div>
 </div>
 
 <div class="hidden" id="dash">
+  <div class="stats">
+    <div class="stat"><small>Promoters</small><b class="g" id="statPromoters">0</b></div>
+    <div class="stat"><small>Total leads</small><b class="b" id="statLeads">0</b></div>
+    <div class="stat"><small>Total payout</small><b class="p" id="statPayout">$0.00</b></div>
+    <div class="stat"><small>Progress goal</small><b id="statGoal">1</b></div>
+  </div>
+
   <div class="card">
-    <h2>1) Set up your Telegram bot</h2>
-    <div class="sub">Get a bot token from BotFather, make the bot an admin of your channel/group, or enter your own chat ID. The full token is never shown again after saving.</div>
+    <div class="cardHead"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div><h2>Promoters &amp; their links</h2></div>
+    <div class="sub">Add a promoter with their own cut % — their link is generated instantly. They share it, offers complete under their name, and Telegram shows the amount after their cut. Example: promoter <code>rahim</code>, cut 50, link <code>giftcash.fun/?s1=rahim</code> — a $1.00 lead shows User: rahim, Payout: $0.50. Anyone not in this list uses the general Cut %.</div>
+    <label>Promoter username / code</label>
+    <input id="newUsername" placeholder="rahim" autocomplete="off">
+    <label>Their cut %</label>
+    <input id="newUserCut" type="number" min="0" max="100" step="any" placeholder="50" autocomplete="off">
+    <div class="row"><button id="addUserBtn">Add / update promoter</button></div>
+    <div class="msg" id="userMsg"></div>
+    <div id="users" class="tableWrap"><span class="sub">No promoters yet.</span></div>
+  </div>
+
+  <div class="card">
+    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></svg></div><h2>Telegram &amp; rewards</h2></div>
+    <div class="sub">Get a bot token from BotFather, make the bot an admin of your channel/group, or enter your own chat ID. Secrets are never shown again after saving.</div>
     <label>Bot token <span class="badge" id="tokenBadge">not set</span></label>
     <input id="botToken" type="password" placeholder="123456:ABC... (leave empty to keep the saved token)" autocomplete="off">
     <label>Chat ID (your bot chat / group) <span class="badge" id="chatBadge">not set</span></label>
     <input id="chatId" placeholder="123456789 or -1001234567890" autocomplete="off">
-    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendChat" checked style="width:auto"> Send leads to chat</label>
+    <label class="check"><input type="checkbox" id="sendChat" checked> Send leads to chat</label>
     <label>Channel ID (optional) <span class="badge" id="channelBadge">not set</span></label>
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
-    <label style="display:flex;gap:8px;align-items:center"><input type="checkbox" id="sendChannel" checked style="width:auto"> Send leads to channel</label>
+    <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
-    <label>Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
+    <label>General Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
-    <div class="sub">0 = show the full payout. Example: cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
+    <div class="sub">0 = show the full payout. Cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
     <label>Progress goal — offers to complete <span class="badge" id="goalBadge">1</span></label>
     <input id="progressGoal" type="number" min="1" max="100" step="1" placeholder="1" autocomplete="off">
-    <div class="sub">Shown at the top of each user link, like <code>0/1 offers completed</code>. When a lead completes, the progress updates live and a celebration floats up at the top.</div>
-    <label>Offer link for the landing page button <span class="badge" id="offerBadge">not set</span></label>
-    <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
-    <div class="sub">Optional fallback button. Put <code>{s1}</code> where the username should go — a visitor from <code>giftcash.fun/?s1=rahim</code> is sent on with <code>s1=rahim</code>, so the lead comes back under that name.</div>
+    <div class="sub">Shown at the top of each promoter link, like <code>0/1 offers completed</code>. When a lead completes, progress updates live and a celebration floats up at the top.</div>
+  </div>
+
+  <div class="card">
+    <div class="cardHead"><div class="ic" style="background:rgba(192,132,252,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/></svg></div><h2>Offers on the landing page</h2></div>
     <label>AdBlue User ID (Profile ID) <span class="badge" id="adblueIdBadge">not set</span></label>
     <input id="adblueUserId" placeholder="811786" autocomplete="off">
     <label>AdBlue Offers API key <span class="badge" id="adblueKeyBadge">not set</span></label>
     <input id="adblueApiKey" type="password" placeholder="Paste the purple Offers key (leave empty to keep the saved key)" autocomplete="off">
-    <div class="sub">With both set, the landing page shows the live AdBlue offer list — tap an offer to see its requirement. The username travels as <code>s1</code>, so leads come back under that name. The key is never shown again after saving.</div>
+    <div class="sub">With both set, promoter pages show the live AdBlue offer list — tap an offer to see its requirement. The promoter name travels as <code>s1</code>, so leads come back under that name.</div>
+    <label>Fallback offer link <span class="badge" id="offerBadge">not set</span></label>
+    <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
+    <div class="sub">Optional button shown only when the offer list is empty. Put <code>{s1}</code> where the promoter name should go.</div>
     <div class="row">
-      <button id="saveBtn">Save</button>
+      <button id="saveBtn">Save all settings</button>
       <button id="testBtn" class="secondary">Send test message</button>
     </div>
     <div class="msg" id="saveMsg"></div>
   </div>
 
   <div class="card">
-    <h2>Users &amp; their cut %</h2>
-    <div class="sub">Add a user with their own cut %. Each user gets their own GiftCash link below — copy it and give it to them. When their lead arrives, Telegram shows their name and the amount after their cut. Example: user <code>rahim</code> with cut 50, link <code>giftcash.fun/?s1=rahim</code>, a $1.00 lead shows User: rahim, Payout: $0.50. Users not in this list use the general Cut % above.</div>
-    <label>Username / code</label>
-    <input id="newUsername" placeholder="rahim" autocomplete="off">
-    <label>Their cut %</label>
-    <input id="newUserCut" type="number" min="0" max="100" step="any" placeholder="50" autocomplete="off">
-    <div class="row"><button id="addUserBtn">Add / update user</button></div>
-    <div class="msg" id="userMsg"></div>
-    <div id="users" style="margin-top:12px"><span class="sub">No users yet.</span></div>
-  </div>
-
-  <div class="card">
-    <h2>2) Put this postback link in your network</h2>
+    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg></div><h2>Postback link for your network</h2></div>
     <div class="linkbox" id="postbackLink">…</div>
     <div class="row">
       <button id="copyBtn">Copy link</button>
@@ -589,13 +620,13 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
     <ol class="steps">
       <li>Go to your network dashboard → Postback settings</li>
       <li>Paste the full link above and Save</li>
-      <li>Put <code>s1</code> / <code>s2</code> on your offer link and they will show in the notification</li>
+      <li>Promoter name arrives as <code>s1</code> and shows in the Telegram notification</li>
     </ol>
   </div>
 
   <div class="card">
-    <h2>Recent leads</h2>
-    <div id="leads"><span class="sub">No leads yet.</span></div>
+    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg></div><h2>Recent leads</h2></div>
+    <div id="leads" class="tableWrap"><span class="sub">No leads yet.</span></div>
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
   </div>
 </div>
@@ -609,6 +640,10 @@ async function load(){
   if(!s.setup_done){show('setupCard');return}
   if(!s.authed){show('loginCard');return}
   show('dash');
+  $('statPromoters').textContent=(s.users||[]).length;
+  $('statLeads').textContent=s.total_leads||0;
+  $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
+  $('statGoal').textContent=s.progress_goal||1;
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
   $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
@@ -635,12 +670,12 @@ async function load(){
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>User link</th><th></th></tr>'+
+    $('users').innerHTML='<table><tr><th>Promoter</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>Promoter link</th><th></th></tr>'+
       s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout;return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" onclick="copyUserLink(\''+esc(u.username)+'\')">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\''+esc(u.username)+'\')">Delete</button></td></tr>'}).join('')+'</table>';
-  } else $('users').innerHTML='<span class="sub">No users yet.</span>';
+  } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.leads&&s.leads.length){
-    $('leads').innerHTML='<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
-      s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
+    $('leads').innerHTML='<table><tr><th>Offer</th><th>Promoter</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
+      s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>'+esc(l.s1||'-')+'</td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
   }
 }
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')}
@@ -660,7 +695,7 @@ $('testBtn').onclick=async()=>{try{
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('addUserBtn').onclick=async()=>{try{
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
-  $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">User saved ✓</span>';load();
+  $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">Promoter saved ✓ link is ready below</span>';load();
 }catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 window.copyUserLink=async(username)=>{await navigator.clipboard.writeText('https://giftcash.fun/?s1='+encodeURIComponent(username));
   $('userMsg').innerHTML='<span class="ok">Link copied ✓ https://giftcash.fun/?s1='+esc(username)+'</span>'};
@@ -701,7 +736,7 @@ export default {
       const secret = await getSetting(db, "postback_secret");
       const tpl = "source={source}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
       const { results } = await db.prepare(
-        `SELECT lead_id,offer_id,offer_name,payout,country_code,telegram_status,created_at FROM leads ORDER BY created_at DESC LIMIT 20`
+        `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,telegram_status,created_at FROM leads ORDER BY created_at DESC LIMIT 20`
       ).all();
       const usersRes = await db.prepare(
         `SELECT username, cut_percent FROM users ORDER BY username_lower ASC`
@@ -709,6 +744,9 @@ export default {
       const statsRes = await db.prepare(
         `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' GROUP BY lower(s1)`
       ).all().catch(() => ({ results: [] }));
+      const totalsRow = await db.prepare(
+        `SELECT COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads`
+      ).first().catch(() => null);
       const stats = {};
       for (const r of statsRes.results || []) stats[r.u] = { leads: Number(r.c) || 0, total_payout: Number(r.total) || 0 };
       const users = (usersRes.results || []).map((u) => ({
@@ -730,6 +768,8 @@ export default {
         adblue_key_set: !!(await getSetting(db, "adblue_api_key")),
         adblue_key_masked: maskToken(await getSetting(db, "adblue_api_key")),
         progress_goal: parseGoal(await getSetting(db, "progress_goal")),
+        total_leads: totalsRow ? Number(totalsRow.c) || 0 : 0,
+        total_payout: totalsRow ? Number(totalsRow.total) || 0 : 0,
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
         users,
         leads: results || [],

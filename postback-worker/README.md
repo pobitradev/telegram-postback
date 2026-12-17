@@ -18,3 +18,5 @@ Postback variables: `{source}` `{offer_id}` `{offer_name}` `{payout}` `{payout_c
 `{ip}` `{status}` `{unix}` `{s1}` `{s2}` `{lead_id}` `{click_id}` `{country_code}`
 - Progress: user link-এর উপরে progress card (`0/1 offers completed`, goal admin থেকে বদলানো যায়); lead complete হলে live update + উপরে floating celebration toast (`/api/progress?s1=` poll)
 - Admin Users table: প্রত্যেক user-এর leads সংখ্যা + earned (cut অনুযায়ী) দেখায়
+- Promoter model: admin-এ promoter username + cut % দিলে link generate (`giftcash.fun/?s1=username`), landing-এ offer list + progress, lead Telegram-এ promoter নাম + cut amount; admin dashboard-এ stats (promoters/leads/payout/goal), promoter leads/earned, recent leads-এ promoter নাম
+- Deploy note: Pages advanced mode — deployment-এ `_worker.bundle` multipart part লাগে, শুধু manifest-এ `_worker.js` দিলে worker চলবে না (404)
