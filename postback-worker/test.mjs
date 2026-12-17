@@ -599,5 +599,14 @@ check("ticker first letter not masked + reduced-motion respected",
   html.includes("mask-image:linear-gradient(90deg,#000 0,#000 96%,transparent)") &&
   html.includes("@media(prefers-reduced-motion:reduce)"));
 
+// copy link in offer popup (2026-12-18): small Copy Link above Start Offer,
+// copies the absolute protected /p/<token> link (shield still runs on open)
+check("popup copy link: small button above Start Offer, copies absolute /p/ link",
+  html.includes('id="popCopy"') && html.includes("🔗 Copy Link") &&
+  html.indexOf('id="popCopy"') < html.indexOf('id="popStart"') &&
+  html.includes("location.origin+shieldLink") &&
+  html.includes("navigator.clipboard.writeText(link)") &&
+  html.includes("cb.style.display=shieldLink.indexOf('/p/')===0?'':'none'"));
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

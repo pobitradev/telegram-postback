@@ -1017,6 +1017,10 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .reqText{color:#d7e3fa;font-size:15.5px;line-height:1.65;background:rgba(10,20,44,.65);border:1px solid rgba(148,184,255,.2);border-radius:14px;padding:14px 16px;overflow-wrap:anywhere}
 .sheetReward{display:flex;align-items:center;justify-content:space-between;margin-top:16px;color:#b9c9ea;font-size:14px;font-weight:700}
 .sheetReward b{font-size:21px;color:#4ade80}
+.popCopyRow{display:flex;justify-content:flex-end;margin-top:12px}
+.popCopy{border:1px solid rgba(74,222,128,.55);background:rgba(20,83,45,.45);color:#bbf7d0;font:inherit;font-size:13px;font-weight:900;padding:8px 14px;border-radius:999px;cursor:pointer}
+.popCopy:active{transform:scale(.97)}
+.popCopy.copied{background:rgba(22,163,74,.85);color:#fff;border-color:#22c55e}
 .start{display:block;margin-top:18px;text-align:center;padding:16px;border-radius:15px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:17px;text-decoration:none;box-shadow:0 14px 32px rgba(34,197,94,.35)}
 .sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
 .shieldOverlay{position:fixed;inset:0;background:rgba(3,7,18,.82);backdrop-filter:blur(5px);display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
@@ -1110,6 +1114,7 @@ ${body}
 <div class="reqLabel">Requirement</div>
 <div class="reqText" id="popReq"></div>
 <div class="sheetReward"><span>Your reward</span><b id="popReward"></b></div>
+<div class="popCopyRow"><button type="button" class="popCopy" id="popCopy">🔗 Copy Link</button></div>
 <button type="button" class="start" id="popStart">Start Offer →</button>
 <div class="sheetNote">🛡️ Protected by <b>GiftCash Shield</b> — a quick device &amp; country check runs before the offer opens. Complete the steps exactly as described so your reward can be verified.</div>
 </div></div>
@@ -1148,6 +1153,7 @@ document.querySelectorAll('.offer').forEach(function(el){
     document.getElementById('popReq').textContent=el.dataset.req||'';
     document.getElementById('popReward').textContent=el.dataset.reward||'';
     shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
+    var cb=document.getElementById('popCopy');if(cb){cb.textContent='🔗 Copy Link';cb.classList.remove('copied');cb.style.display=shieldLink.indexOf('/p/')===0?'':'none';}
     document.getElementById('popCat').textContent=el.dataset.cat||'Offer';
     var pcEl=document.getElementById('popCountry');pcEl.textContent=el.dataset.country||'';pcEl.style.display=el.dataset.country?'':'none';
     document.getElementById('popRewardChip').textContent=el.dataset.reward||'';
@@ -1169,6 +1175,22 @@ document.getElementById('popStart').addEventListener('click',function(){
   if(!shieldLink)return;
   if(shieldLink.indexOf('/p/')===0){location.href=shieldLink;return;}
   closePop();runShield(shieldLink,shieldName);
+});
+document.getElementById('popCopy').addEventListener('click',function(){
+  if(!shieldLink)return;
+  var btn=this;
+  var link=shieldLink.indexOf('/p/')===0?location.origin+shieldLink:shieldLink;
+  function done(){btn.textContent='✅ Copied!';btn.classList.add('copied');
+    setTimeout(function(){btn.textContent='🔗 Copy Link';btn.classList.remove('copied');},2200);}
+  function fallback(){
+    var ta=document.createElement('textarea');ta.value=link;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.focus();ta.select();
+    try{document.execCommand('copy');done();}catch(e){btn.textContent='Copy failed — long-press link';}
+    ta.remove();
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(link).then(done).catch(fallback);
+  }else fallback();
 });
 var toastEl=document.getElementById('toast'), toastQueue=[], toastBusy=false;
 function showNextToast(){
