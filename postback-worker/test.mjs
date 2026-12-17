@@ -162,5 +162,35 @@ check("right login ok", r.status === 200);
 r = await worker.fetch(post("/api/settings", { chat_id: "1" }), env, ctx);
 check("unauth settings 401", r.status === 401);
 
+// GiftCash landing + admin routing (re-login: session rotated above)
+r = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+const cookie2 = (r.headers.get("set-cookie") || "").split(";")[0];
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+let html = await r.text();
+check("landing shows GiftCash + user chip, offers-setup (no offer link yet)",
+  r.status === 200 && html.includes("GiftCash") && html.includes("rahim") && html.includes("Offers are being set up"));
+r = await worker.fetch(req("/admin"), env, ctx);
+html = await r.text();
+check("admin page at /admin with user-link copy", r.status === 200 && html.includes("GiftCash Admin") && html.includes("https://giftcash.fun/?s1="));
+r = await worker.fetch(req("/nope"), env, ctx);
+check("unknown path 404", r.status === 404);
+// offer link: invalid rejected, https with {s1} saved, landing button carries s1
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", offer_link: "javascript:alert(1)" }, cookie2), env, ctx);
+check("non-https offer link rejected", r.status === 400);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", offer_link: "https://offers.example.com/wall?s1={s1}" }, cookie2), env, ctx);
+check("offer link saved", r.status === 200);
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+check("landing View Offers carries s1=rahim", html.includes("View Offers") && html.includes("https://offers.example.com/wall?s1=rahim"));
+// offer link without placeholder gets s1 appended
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", offer_link: "https://offers.example.com/wall" }, cookie2), env, ctx);
+r = await worker.fetch(req("/?s1=karim"), env, ctx);
+html = await r.text();
+check("landing appends s1 when no placeholder", html.includes("https://offers.example.com/wall?s1=karim"));
+// XSS in s1 is escaped / not reflected raw
+r = await worker.fetch(req("/?s1=" + encodeURIComponent("<script>alert(1)</script>")), env, ctx);
+html = await r.text();
+check("s1 XSS not reflected", !html.includes("<script>alert(1)</script>"));
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

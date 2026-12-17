@@ -1,9 +1,10 @@
-# Postback Worker → Telegram
+# GiftCash — landing + Postback Worker → Telegram
 
 Lead postback receive করে Telegram bot chat আর/বা channel-এ notification পাঠায়।
 
 - Cloudflare Pages (`_worker.js` advanced mode) + D1 (`DB` binding)
-- Live: https://postback-worker.pages.dev
+- Live: https://giftcash.fun (landing) · https://giftcash.fun/admin (admin) · https://postback-worker.pages.dev (same backend)
+- Landing: public GiftCash page; user link `https://giftcash.fun/?s1=username` (admin Users card → Copy link); optional Offer link setting with `{s1}` placeholder — landing button carries the username onward, lead returns under that name in Telegram
 - প্রথমবার password setup, তারপর login
 - Bot token + Chat ID + Channel ID (optional) বসালে postback link তৈরি হয়
 - Chat / channel আলাদা on-off করা যায়; test button দুটোতেই পাঠায়

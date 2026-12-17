@@ -216,11 +216,94 @@ async function handlePostback(request, env, ctx, url) {
   return new Response("OK", { status: 200 });
 }
 
+
+function validOfferLink(v) {
+  const t = String(v || "").trim();
+  if (!t) return "";
+  if (t.length > 1000) return null;
+  try {
+    const u = new URL(t.replaceAll("{s1}", "x").replaceAll("{s2}", "x"));
+    if (u.protocol !== "https:") return null;
+  } catch { return null; }
+  return t;
+}
+function buildOfferUrl(template, s1, s2) {
+  const t = validOfferLink(template);
+  if (!t) return "";
+  let out = t.replaceAll("{s1}", encodeURIComponent(s1 || ""))
+             .replaceAll("{s2}", encodeURIComponent(s2 || ""));
+  if (!t.includes("{s1}") && s1) {
+    try {
+      const u = new URL(out);
+      if (!u.searchParams.get("s1")) u.searchParams.set("s1", s1);
+      if (s2 && !u.searchParams.get("s2")) u.searchParams.set("s2", s2);
+      out = u.toString();
+    } catch {}
+  }
+  return out;
+}
+function landingPage(s1, s2, offerUrl) {
+  const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
+  const cta = offerUrl
+    ? `<a class="cta" href="${escHtml(offerUrl)}" rel="noopener">View Offers <span aria-hidden="true">→</span></a>`
+    : `<div class="soon">Offers are being set up — please check back soon.</div>`;
+  const chip = safeUser ? `<div class="chip"><span class="dot"></span> Your link: <b>${escHtml(safeUser)}</b></div>` : "";
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GiftCash — Earn Rewards</title>
+<meta name="description" content="GiftCash — complete simple offers and earn rewards.">
+<style>
+*{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh;overflow-x:hidden}
+.bg{position:fixed;inset:0;background:radial-gradient(700px 420px at 15% -5%,rgba(34,197,94,.35),transparent 60%),radial-gradient(700px 460px at 90% 0%,rgba(59,130,246,.38),transparent 60%),radial-gradient(600px 500px at 50% 115%,rgba(168,85,247,.28),transparent 60%),linear-gradient(180deg,#0a1430,#070d1d 55%)}
+.wrap{position:relative;max-width:980px;margin:0 auto;padding:22px 18px 56px}
+nav{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:22px;letter-spacing:.2px}
+.logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
+.logo span{color:#4ade80}
+.adminLink{color:#bcd0f5;text-decoration:none;font-size:14px;font-weight:700;border:1px solid rgba(148,184,255,.35);padding:9px 14px;border-radius:999px;background:rgba(15,28,56,.55)}
+.hero{text-align:center;padding:54px 8px 30px}
+.badge{display:inline-block;padding:7px 14px;border-radius:999px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);color:#86efac;font-weight:800;font-size:13px;letter-spacing:.4px}
+h1{font-size:clamp(38px,7vw,64px);line-height:1.04;margin:20px 0 14px;font-weight:950}
+h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent}
+.lead{max-width:640px;margin:0 auto;color:#b9c9ea;font-size:clamp(16px,2.6vw,19px);line-height:1.65}
+.chip{margin:22px auto 0;width:fit-content;max-width:100%;padding:9px 16px;border-radius:999px;background:rgba(15,28,56,.72);border:1px solid rgba(148,184,255,.35);color:#dbeafe;font-size:14px;overflow-wrap:anywhere}
+.dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 5px rgba(34,197,94,.18);margin-right:8px}
+.cta{display:inline-block;margin-top:30px;padding:17px 38px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5);transition:transform .15s,box-shadow .15s}
+.cta:hover{transform:translateY(-2px);box-shadow:0 20px 42px rgba(34,197,94,.45)}
+.soon{margin:30px auto 0;width:fit-content;max-width:100%;padding:15px 22px;border-radius:14px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700}
+.steps{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-top:44px}
+.step{background:linear-gradient(180deg,rgba(24,40,74,.88),rgba(13,24,48,.88));border:1px solid rgba(148,184,255,.22);border-radius:20px;padding:24px 20px;box-shadow:0 18px 38px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.08)}
+.step .ic{width:50px;height:50px;border-radius:15px;display:grid;place-items:center;margin-bottom:15px}
+.step h3{margin:0 0 8px;font-size:17px}.step p{margin:0;color:#a9bde0;font-size:14.5px;line-height:1.6}
+.note{text-align:center;color:#8fa5cc;font-size:13.5px;margin-top:34px;line-height:1.7}
+footer{text-align:center;color:#647aa3;font-size:13px;margin-top:26px}
+@media(max-width:700px){.steps{grid-template-columns:1fr}.hero{padding-top:38px}.cta{width:100%;text-align:center}}
+</style></head><body><div class="bg"></div><div class="wrap">
+<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div>
+<a class="adminLink" href="/admin">Admin</a></nav>
+<section class="hero">
+<div class="badge">REWARDS FOR SIMPLE OFFERS</div>
+<h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
+<p class="lead">Pick an offer, finish the simple steps, and your reward is tracked automatically — no account needed to get started.</p>
+${chip}
+${cta}
+</section>
+<section class="steps">
+<div class="step"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg></div><h3>1. Choose an offer</h3><p>Browse the available offers and pick one that fits your device and country.</p></div>
+<div class="step"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div><h3>2. Finish the steps</h3><p>Complete the offer exactly as described so your conversion can be verified.</p></div>
+<div class="step"><div class="ic" style="background:rgba(192,132,252,.16)"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/></svg></div><h3>3. Get your reward</h3><p>Once the advertiser confirms, the reward is recorded under your link automatically.</p></div>
+</section>
+<p class="note">Rewards depend on advertiser confirmation. Completing an offer more than once, or using a VPN/proxy, can stop a reward from being credited.</p>
+<footer>© GiftCash</footer>
+</div></body></html>`;
+}
+
 function maskToken(t){if(!t)return "";const a=t.slice(0,4),b=t.slice(-4);return a+"…"+"•".repeat(6)+"…"+b}
 const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Postback Worker → Telegram</title>
+<title>GiftCash Admin — Postback → Telegram</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b1220;color:#e8eefc}
 .wrap{max-width:760px;margin:0 auto;padding:20px 16px 48px}
@@ -241,8 +324,8 @@ table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:8px 6px;b
 .steps{font-size:14px;line-height:1.9;color:#c7d4f2;padding-left:20px}
 code{background:#0d1628;padding:2px 6px;border-radius:6px}
 </style></head><body><div class="wrap">
-<h1>🔔 Postback Worker → Telegram</h1>
-<div class="sub">Get a Telegram notification on every conversion — to your bot chat, your channel, or both.</div>
+<h1>🎁 GiftCash Admin</h1>
+<div class="sub">GiftCash landing + postback backend. Set the cut %, create user links, and get a Telegram notification on every lead.</div>
 
 <div class="card hidden" id="setupCard">
   <h2>First setup — set your password</h2>
@@ -276,6 +359,9 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
     <label>Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
     <div class="sub">0 = show the full payout. Example: cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
+    <label>Offer link for the landing page button <span class="badge" id="offerBadge">not set</span></label>
+    <input id="offerLink" placeholder="https://your-offer-link.example/?s1={s1}" autocomplete="off">
+    <div class="sub">Optional. Put <code>{s1}</code> where the username should go — a visitor from <code>giftcash.fun/?s1=rahim</code> is sent on with <code>s1=rahim</code>, so the lead comes back under that name. Leave empty and the landing page shows “Offers are being set up”.</div>
     <div class="row">
       <button id="saveBtn">Save</button>
       <button id="testBtn" class="secondary">Send test message</button>
@@ -285,7 +371,7 @@ code{background:#0d1628;padding:2px 6px;border-radius:6px}
 
   <div class="card">
     <h2>Users &amp; their cut %</h2>
-    <div class="sub">Add a user with their own cut %. Put <code>?s1=username</code> at the end of their locker/offer link — when their lead arrives, Telegram shows their name and the amount after their cut. Example: user <code>rahim</code> with cut 50, link ends <code>?s1=rahim</code>, a $1.00 lead shows User: rahim, Payout: $0.50. Users not in this list use the general Cut % above.</div>
+    <div class="sub">Add a user with their own cut %. Each user gets their own GiftCash link below — copy it and give it to them. When their lead arrives, Telegram shows their name and the amount after their cut. Example: user <code>rahim</code> with cut 50, link <code>giftcash.fun/?s1=rahim</code>, a $1.00 lead shows User: rahim, Payout: $0.50. Users not in this list use the general Cut % above.</div>
     <label>Username / code</label>
     <input id="newUsername" placeholder="rahim" autocomplete="off">
     <label>Their cut %</label>
@@ -340,9 +426,12 @@ async function load(){
   $('cutBadge').textContent=s.cut_percent?('Cut saved ✓ '+s.cut_percent+'%'):'full payout';
   $('cutBadge').style.background=s.cut_percent?'#14532d':'#243356';
   $('postbackLink').textContent=s.postback_url;
+  $('offerLink').value=s.offer_link||'';
+  $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
+  $('offerBadge').style.background=s.offer_link?'#14532d':'#243356';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>Link ending</th><th></th></tr>'+
-      s.users.map(u=>'<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td><code>?s1='+esc(u.username)+'</code></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\\''+esc(u.username)+'\\')">Delete</button></td></tr>').join('')+'</table>';
+    $('users').innerHTML='<table><tr><th>User</th><th>Cut %</th><th>User link</th><th></th></tr>'+
+      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" onclick="copyUserLink(\''+esc(u.username)+'\')">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" onclick="delUser(\''+esc(u.username)+'\')">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No users yet.</span>';
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
@@ -358,7 +447,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim()})});
   $('botToken').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -368,6 +457,8 @@ $('addUserBtn').onclick=async()=>{try{
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
   $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">User saved ✓</span>';load();
 }catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
+window.copyUserLink=async(username)=>{await navigator.clipboard.writeText('https://giftcash.fun/?s1='+encodeURIComponent(username));
+  $('userMsg').innerHTML='<span class="ok">Link copied ✓ https://giftcash.fun/?s1='+esc(username)+'</span>'};
 window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
@@ -388,7 +479,7 @@ export default {
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
     if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
-    if (url.pathname === "/health") return json({ ok: true, name: "postback-worker" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
 
     if (url.pathname === "/api/state" && request.method === "GET") {
       const pwHash = await getSetting(db, "pw_hash");
@@ -411,6 +502,7 @@ export default {
         send_to_chat: (await getSetting(db, "send_to_chat")) !== "0",
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
         cut_percent: parseCutPercent(await getSetting(db, "cut_percent")),
+        offer_link: (await getSetting(db, "offer_link")) || "",
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
         users: usersRes.results || [],
         leads: results || [],
@@ -462,11 +554,17 @@ export default {
           if (!Number.isFinite(cutPercent) || cutPercent < 0 || cutPercent > 100)
             return json({ error: "Cut % must be between 0 and 100" }, 400);
         }
+        let offerLink = null;
+        if (body.offer_link !== undefined) {
+          offerLink = validOfferLink(cap(body.offer_link || "", 1000));
+          if (offerLink === null) return json({ error: "Offer link must be a valid https:// link (you may use {s1} / {s2})" }, 400);
+        }
         await setSetting(db, "chat_id", chatId);
         await setSetting(db, "channel_id", channelId);
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
         if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
+        if (offerLink !== null) await setSetting(db, "offer_link", offerLink);
         return json({ ok: true });
       }
       if (url.pathname === "/api/users" && request.method === "POST") {
@@ -517,14 +615,23 @@ export default {
       return json({ error: "not found" }, 404);
     }
 
-    return new Response(PAGE, {
-      headers: {
-        "content-type": "text/html; charset=utf-8",
-        "cache-control": "no-store",
-        "x-content-type-options": "nosniff",
-        "x-frame-options": "DENY",
-        "referrer-policy": "no-referrer",
-      },
-    });
+    const htmlHeaders = {
+      "content-type": "text/html; charset=utf-8",
+      "cache-control": "no-store",
+      "x-content-type-options": "nosniff",
+      "x-frame-options": "DENY",
+      "referrer-policy": "no-referrer",
+      "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'self'",
+    };
+    if (url.pathname === "/" || url.pathname === "/index.html") {
+      const s1 = cap(url.searchParams.get("s1") || "", 64);
+      const s2 = cap(url.searchParams.get("s2") || "", 64);
+      const offerUrl = buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
+      return new Response(landingPage(s1, s2, offerUrl), { headers: htmlHeaders });
+    }
+    if (url.pathname === "/admin" || url.pathname === "/login") {
+      return new Response(PAGE, { headers: htmlHeaders });
+    }
+    return new Response("not found", { status: 404, headers: { "x-content-type-options": "nosniff" } });
   },
 };
