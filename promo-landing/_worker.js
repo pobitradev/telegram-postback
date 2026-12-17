@@ -66,6 +66,9 @@ async function initDb(db) {
       created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
   ]);
 }
+async function ensureColumns(db) {
+  try { await db.prepare(`ALTER TABLE completions ADD COLUMN telegram_status TEXT`).run(); } catch (e) { /* already exists */ }
+}
 async function getSetting(db, k) {
   const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind(k).first();
   return row ? row.v : null;
@@ -508,6 +511,28 @@ async function goRedirect(request, env, clickId) {
   return new Response(null, { status: 302, headers: { ...SEC_HEADERS, ...headers } });
 }
 
+// ---------- Telegram (same lead also goes to Telegram: one postback URL) ----------
+function escHtml(s) {
+  return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+}
+async function sendTelegram(botToken, chatId, text) {
+  const res = await fetch(`https://api.telegram.org/bot${botToken}/sendMessage`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
+  });
+  if (!res.ok) throw new Error("telegram " + res.status);
+}
+function leadMessage(l) {
+  const lines = ["🎉 <b>New AdBlue lead!</b>"];
+  if (l.offer_name) lines.push(`🎁 <b>Offer:</b> ${escHtml(l.offer_name)}`);
+  if (l.payout) lines.push(`💰 <b>Payout:</b> $${escHtml(l.payout)}`);
+  if (l.country_code) lines.push(`🌍 <b>Country:</b> ${escHtml(l.country_code)}`);
+  if (l.s1) lines.push(`👤 <b>Visitor (s1):</b> ${escHtml(l.s1)}`);
+  lines.push(`🧾 <b>Lead ID:</b> ${escHtml(l.lead_id)}`);
+  return lines.join("\n");
+}
+
 // ---------- Postback (AdBlue variables) ----------
 async function postback(request, env) {
   const db = env.DB;
@@ -522,18 +547,31 @@ async function postback(request, env) {
   if (!leadId) return json({ ok: false, error: "lead_id_required" }, 400);
   const existing = await db.prepare(`SELECT lead_id FROM completions WHERE lead_id=?`).bind(leadId).first();
   if (existing) return json({ ok: true, duplicate: true });
+  const lead = {
+    lead_id: leadId,
+    offer_id: cap(url.searchParams.get("offer_id"), 80),
+    offer_name: cap(url.searchParams.get("offer_name"), 200),
+    payout: cap(url.searchParams.get("payout"), 32),
+    country_code: cap(url.searchParams.get("country_code"), 8),
+    s1: cap(url.searchParams.get("s1"), 128),
+    s2: cap(url.searchParams.get("s2"), 128),
+    click_id: cap(url.searchParams.get("click_id"), 80),
+    status: cap(url.searchParams.get("status"), 16),
+  };
   await db.prepare(`INSERT INTO completions(lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)`)
-    .bind(leadId,
-      cap(url.searchParams.get("offer_id"), 80),
-      cap(url.searchParams.get("offer_name"), 200),
-      cap(url.searchParams.get("payout"), 32),
-      cap(url.searchParams.get("country_code"), 8),
-      cap(url.searchParams.get("s1"), 128),
-      cap(url.searchParams.get("s2"), 128),
-      cap(url.searchParams.get("click_id"), 80),
-      cap(url.searchParams.get("status"), 16),
-      Date.now()).run();
-  return json({ ok: true });
+    .bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.country_code,
+      lead.s1, lead.s2, lead.click_id, lead.status, Date.now()).run();
+  // Same lead to Telegram (bot token + chat ID in this admin) — one AdBlue
+  // postback URL drives both the promo progress and the Telegram alert.
+  let tgStatus = "not configured";
+  const botToken = await getSetting(db, "bot_token");
+  const chatId = await getSetting(db, "chat_id");
+  if (botToken && chatId) {
+    try { await sendTelegram(botToken, chatId, leadMessage(lead)); tgStatus = "sent"; }
+    catch (e) { tgStatus = "failed"; }
+  }
+  await db.prepare(`UPDATE completions SET telegram_status=? WHERE lead_id=?`).bind(tgStatus, leadId).run().catch(() => {});
+  return json({ ok: true, telegram: tgStatus });
 }
 
 // ---------- Admin ----------
@@ -569,6 +607,8 @@ async function adminPage(request, env, msg = "", isErr = false) {
     ? `${ADBLUE_FEED_BASE}?user_id=${encodeURIComponent(adblueUserId)}&api_key=${hasKey ? "••••••••" : "(not set)"}&s1=(visitor id)&s2=&ip=(visitor ip)&user_agent=(visitor device)`
     : "";
   const share = (await getSetting(db, "reward_share")) || "50";
+  const savedBotToken = (await getSetting(db, "bot_token")) || "";
+  const savedChatId = (await getSetting(db, "chat_id")) || "";
   let secret = await getSetting(db, "postback_secret");
   if (!secret) { secret = randToken(24); await setSetting(db, "postback_secret", secret); }
   const origin = new URL(request.url).origin;
@@ -588,6 +628,11 @@ async function adminPage(request, env, msg = "", isErr = false) {
       <div class="hint">The purple “Offers” key from AdBlue dashboard → API. Stored server-side only, never sent to visitors' browsers. Leave empty to keep the saved key.</div>
       ${feedPreview ? `<label>Offer feed URL (built automatically)</label><div class="msg">${esc(feedPreview)}</div>
       <div class="hint">The server calls this for every visitor with their own IP, device and tracking ID (s1), so offers match their country and device.</div>` : ""}
+      <label>Telegram bot token ${savedBotToken ? `<span style="color:#4ade80">saved ✓ ${esc(maskKey(savedBotToken))}</span>` : `<span style="color:#f2c14e">not set</span>`}</label>
+      <input type="password" name="bot_token" autocomplete="off" placeholder="${savedBotToken ? "•••••••• (leave empty to keep)" : "Paste bot token from BotFather"}">
+      <label>Telegram chat ID / channel ID ${savedChatId ? `<span style="color:#4ade80">saved ✓ ${esc(savedChatId)}</span>` : `<span style="color:#f2c14e">not set</span>`}</label>
+      <input type="text" name="chat_id" value="${esc(savedChatId)}" placeholder="-1001234567890 or @channelname" autocomplete="off">
+      <div class="hint">One postback link does both jobs: put the postback link below in AdBlue, and every lead will complete the visitor's progress here <b>and</b> arrive on Telegram. No second postback box needed.</div>
       <label>Reward share for users (%)</label>
       <input type="number" name="reward_share" value="${esc(share)}" min="1" max="100" step="1">
       <div class="hint">Example: offer payout $1.00 and share 50% → the user sees a $0.50 reward.</div>
@@ -600,6 +645,7 @@ async function adminPage(request, env, msg = "", isErr = false) {
     <div class="msg">${esc(pbLink)}</div>
     <form method="post" action="/admin/regen-secret" style="display:inline"><button class="btn" type="submit" style="background:#1c2a47">Regenerate postback secret</button></form>
     <form method="post" action="/admin/test-postback" style="display:inline;margin-left:8px"><button class="btn" type="submit">Send test postback</button></form>
+    <form method="post" action="/admin/test-telegram" style="display:inline;margin-left:8px"><button class="btn" type="submit" style="background:#1c2a47">Send Telegram test</button></form>
     <div class="hint">Fires a test conversion through the same postback system (secret check + duplicate check + record). It appears below as “TEST Offer” and does not affect real users.</div>
     <h2>Recent completions</h2>
     ${rows ? `<table><tr><th>Offer</th><th>Payout</th><th>Country</th><th>Time (UTC)</th></tr>${rows}</table>` : `<p>No completions yet.</p>`}
@@ -611,11 +657,12 @@ export default {
   async fetch(request, env) {
     const db = env.DB;
     await initDb(db);
+    await ensureColumns(db);
     const url = new URL(request.url);
     const path = url.pathname;
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
-    if (path === "/health") return json({ ok: true, service: "adblue-media-promo" });
+    if (path === "/health") return json({ ok: true, service: "santas-gift-rewards" });
     if (path === "/") return landingPage(request, env);
     if (path === "/offers") return offersPage(request, env);
     if (path === "/api/progress") return progressApi(request, env);
@@ -676,6 +723,17 @@ export default {
         }
         return adminPage(request, env, `Test postback problem: first=${res.status} ${JSON.stringify(data)} second=${res2.status} ${JSON.stringify(data2)}`, true);
       }
+      if (path === "/admin/test-telegram") {
+        const botToken = await getSetting(db, "bot_token");
+        const chatId = await getSetting(db, "chat_id");
+        if (!botToken || !chatId) return adminPage(request, env, "Save the bot token and chat ID first, then test.", true);
+        try {
+          await sendTelegram(botToken, chatId, "✅ <b>Santa's Gift Rewards test</b>\nAll good — AdBlue lead notifications will arrive here from the same postback link.");
+          return adminPage(request, env, "Telegram test sent ✅ Check your Telegram.");
+        } catch (e) {
+          return adminPage(request, env, "Telegram test failed. Check the bot token, chat ID, and that the bot is admin of the channel/group.", true);
+        }
+      }
       if (path === "/admin/regen-secret") {
         await setSetting(db, "postback_secret", randToken(24));
         return adminPage(request, env, "New postback secret created. Update the postback link in AdBlue.");
@@ -683,9 +741,14 @@ export default {
       const form = await request.formData();
       const adblueUserId = cap(form.get("adblue_user_id"), 20).trim();
       if (adblueUserId && !/^\d{1,20}$/.test(adblueUserId)) return adminPage(request, env, "AdBlue User ID must be numbers only.", true);
-      await setSetting(db, "adblue_user_id", adblueUserId);
+      if (form.has("adblue_user_id")) await setSetting(db, "adblue_user_id", adblueUserId);
       const apiKey = cap(form.get("api_key"), 500).trim();
       if (apiKey) await setSetting(db, "api_key", apiKey);
+      const botToken = cap(form.get("bot_token"), 200).trim();
+      if (botToken) await setSetting(db, "bot_token", botToken);
+      const chatId = cap(form.get("chat_id"), 64).trim();
+      if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return adminPage(request, env, "Chat ID format is not valid.", true);
+      if (form.has("chat_id")) await setSetting(db, "chat_id", chatId);
       const share = Math.max(1, Math.min(100, parseFloat(form.get("reward_share")) || 50));
       await setSetting(db, "reward_share", String(share));
       await db.prepare(`DELETE FROM offer_cache`).run();

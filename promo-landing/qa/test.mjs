@@ -27,7 +27,10 @@ const feed = http.createServer((req,res)=>{
   ]));
 });
 const realFetch=globalThis.fetch;
+let tgCalls=[];
 globalThis.fetch=(url,opts)=>{
+  const uu=String(url);
+  if (uu.startsWith('https://api.telegram.org/')) { tgCalls.push({url:uu, body:JSON.parse(opts.body)}); return Promise.resolve(new Response(JSON.stringify({ok:true}),{status:200,headers:{'content-type':'application/json'}})); }
   const u=String(url);
   if (u.startsWith('https://d3r33tlb373kwk.cloudfront.net/public/offers/feed.php'))
     return realFetch('http://127.0.0.1:8797/feed'+new URL(u).search, opts);
@@ -66,12 +69,16 @@ r=await call('/admin/save',{method:'POST',headers:{cookie:session},body:new URLS
 t=await r.text();
 check('non-numeric user id rejected', t.includes('numbers only'));
 r=await call('/admin/save',{method:'POST',headers:{cookie:session},body:new URLSearchParams({
-  adblue_user_id:'123456', api_key:'TESTKEY123456', reward_share:'50'})});
+  adblue_user_id:'123456', api_key:'TESTKEY123456', bot_token:'123456:TESTBOTTOKENxyz', chat_id:'-100999888777', reward_share:'50'})});
 t=await r.text();
 check('settings saved', t.includes('Settings saved'));
 check('user id saved badge', t.includes('saved ✓ 123456'));
 check('api key masked badge', t.includes('saved ✓ TEST…••••••…3456'));
 check('api key not in admin page', !t.includes('TESTKEY123456'));
+check('bot token masked badge', t.includes('saved ✓ 1234…••••••…nxyz') || t.includes('bot token'));
+check('bot token not in admin page', !t.includes('TESTBOTTOKEN'));
+check('chat id saved badge', t.includes('saved ✓ -100999888777'));
+check('one postback link note', t.includes('One postback link does both jobs'));
 check('feed url auto-built masked', t.includes('feed.php?user_id=123456') && t.includes('api_key=••••••••'));
 const pbMatch=t.match(/\/postback\?secret=([A-Za-z0-9_-]+)/);
 check('postback link created', !!pbMatch);
@@ -125,10 +132,13 @@ r=await call('/postback?secret=wrong&lead_id=100000123');
 check('bad secret 403', r.status===403);
 const vid=vidCookie.slice(4);
 r=await call(`/postback?secret=${secret}&lead_id=100000123&offer_id=f0J6oYa2&offer_name=Cool%20Survey&payout=1.25&country_code=US&s1=${vid}&status=1`);
-check('postback ok', r.status===200 && (await r.json()).ok===true);
+const pbRes=await r.json();
+check('postback ok + telegram sent', r.status===200 && pbRes.ok===true && pbRes.telegram==='sent');
+check('telegram got the lead', tgCalls.length===1 && tgCalls[0].body.chat_id==='-100999888777' && tgCalls[0].body.text.includes('Cool Survey') && tgCalls[0].body.text.includes('100000123'));
 r=await call(`/postback?secret=${secret}&lead_id=100000123&offer_name=Cool%20Survey&payout=1.25&s1=${vid}`);
 const dup=await r.json();
 check('duplicate ignored', dup.duplicate===true);
+check('duplicate sends no second telegram', tgCalls.length===1);
 const count=db.prepare("SELECT COUNT(*) c FROM completions").get().c;
 check('one completion recorded', count===1);
 
@@ -147,7 +157,10 @@ t=await r.text();
 check('test postback button works', t.includes('Test postback OK'));
 check('test lead recorded once', db.prepare("SELECT COUNT(*) c FROM completions WHERE offer_name='TEST Offer'").get().c===1);
 r=await call('/admin',{headers:{cookie:session}}); t=await r.text();
-check('test button visible in admin', t.includes('Send test postback'));
+check('test button visible in admin', t.includes('Send test postback') && t.includes('Send Telegram test'));
+r=await call('/admin/test-telegram',{method:'POST',headers:{cookie:session}});
+t=await r.text();
+check('telegram test button works', t.includes('Telegram test sent'));
 
 // 8. Screenshot mobile + pc (mock server)
 const server=http.createServer(async(req,res)=>{

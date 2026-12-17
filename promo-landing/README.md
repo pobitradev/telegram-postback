@@ -22,3 +22,6 @@ complete an offer, and the reward is confirmed via postback.
 - Visitor flow: enter name/e-mail (no password) → activity page with
   verification progress 0/1 → postback completion flips it to 1/1 and
   shows the credited reward (auto-checks every 15s)
+- One postback URL for everything: bot token + chat ID live in this same
+  admin, so the single AdBlue postback link completes the visitor's promo
+  progress AND sends the lead to Telegram (duplicate lead_id sends nothing twice)
