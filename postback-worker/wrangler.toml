@@ -5,3 +5,5 @@ pages_build_output_dir = "."
 [[d1_databases]]
 binding = "DB"
 database_name = "postback-worker-db"
+
+database_id = "81596054-442a-4c33-9afb-e3770a1f6be4"
