@@ -61,7 +61,41 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS users (
       username_lower TEXT PRIMARY KEY, username TEXT NOT NULL,
       cut_percent REAL NOT NULL DEFAULT 0, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS clicks (
+      token TEXT PRIMARY KEY, link TEXT NOT NULL, offer_name TEXT,
+      s1 TEXT, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS withdrawals (
+      id TEXT PRIMARY KEY, username_lower TEXT NOT NULL, username TEXT NOT NULL,
+      amount REAL NOT NULL, ltc_address TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+      created_at INTEGER NOT NULL, decided_at INTEGER)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS promoter_sessions (
+      token_hash TEXT PRIMARY KEY, username_lower TEXT NOT NULL, exp INTEGER NOT NULL)`),
   ]);
+}
+async function ensureAccountColumns(db) {
+  for (const col of ["pw_salt TEXT", "pw_hash TEXT"]) {
+    try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
+  }
+}
+async function promoterFromCookie(request, db) {
+  const cookie = request.headers.get("cookie") || "";
+  const m = cookie.match(/(?:^|;\s*)gc_promoter=([^;]+)/);
+  if (!m) return null;
+  const hash = await sha256hex(m[1]);
+  const row = await db.prepare(`SELECT username_lower, exp FROM promoter_sessions WHERE token_hash=?`)
+    .bind(hash).first().catch(() => null);
+  if (!row || Date.now() > Number(row.exp)) return null;
+  const user = await db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
+    .bind(row.username_lower).first().catch(() => null);
+  return user ? { username: user.username, username_lower: row.username_lower, cut_percent: user.cut_percent } : null;
+}
+async function makePromoterSession(db, usernameLower) {
+  const token = randToken(32);
+  const hash = await sha256hex(token);
+  const exp = Date.now() + 30 * 24 * 3600 * 1000;
+  await db.prepare(`INSERT INTO promoter_sessions(token_hash,username_lower,exp) VALUES(?,?,?)`)
+    .bind(hash, usernameLower, exp).run();
+  return `gc_promoter=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}`;
 }
 async function getSetting(db, k) {
   const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind(k).first();
@@ -139,12 +173,11 @@ function leadMessage(l, cutPercent = 0, user = null) {
     ``,
     `💰 <b>Payout:</b> $${escHtml(displayPayout(l.payout, cutPercent))}`,
   ];
-  if (user) lines.push(`👤 <b>User:</b> ${escHtml(user.username)}`);
+  lines.push(`👤 <b>User:</b> ${escHtml(user ? user.username : (l.s1 || "Admin"))}`);
   lines.push(
     `🎯 <b>Offer:</b> ${escHtml(l.offer_name || l.offer_id || "-")}`,
     `🌍 <b>Country:</b> ${escHtml(l.country_code || "-")}`,
   );
-  if (l.s1 && !user) lines.push(`🏷️ <b>s1:</b> ${escHtml(l.s1)}`);
   if (l.s2) lines.push(`🏷️ <b>s2:</b> ${escHtml(l.s2)}`);
   lines.push(`🧾 <b>Lead ID:</b> ${escHtml(l.lead_id)}`);
   lines.push(`🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`);
@@ -155,9 +188,42 @@ function parseGoal(v) {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
 }
+function money(n) { return Math.round((Number(n) || 0) * 100) / 100; }
+async function promoterBalance(db, s1) {
+  const empty = { balance: 0, earned: 0, pending: 0, paid: 0, registered: false, username: "" };
+  if (!s1) return empty;
+  const user = await db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
+    .bind(s1.toLowerCase()).first().catch(() => null);
+  let cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+  if (user) cutPercent = parseCutPercent(user.cut_percent);
+  const tot = await db.prepare(
+    `SELECT COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE lower(s1)=lower(?)`
+  ).bind(s1).first().catch(() => null);
+  const gross = tot ? Number(tot.total) || 0 : 0;
+  const earned = money(cutPercent ? gross * cutPercent / 100 : gross);
+  let pending = 0, paid = 0;
+  const wres = await db.prepare(
+    `SELECT amount, status FROM withdrawals WHERE username_lower=?`
+  ).bind(s1.toLowerCase()).all().catch(() => ({ results: [] }));
+  for (const w of wres.results || []) {
+    if (w.status === "pending") pending += Number(w.amount) || 0;
+    else if (w.status === "paid") paid += Number(w.amount) || 0;
+  }
+  pending = money(pending); paid = money(paid);
+  return {
+    balance: Math.max(0, money(earned - pending - paid)),
+    earned, pending, paid,
+    registered: !!user,
+    username: user ? user.username : s1,
+  };
+}
+function validLtcAddress(a) {
+  a = String(a || "").trim();
+  return /^[LM][1-9A-HJ-NP-Za-km-z]{25,34}$/.test(a) || /^ltc1[qpzry9x8gf2tvdw0s3jn54khce6mua7l]{38,59}$/.test(a);
+}
 async function userProgress(db, s1) {
   const goal = parseGoal(await getSetting(db, "progress_goal"));
-  if (!s1) return { completed: 0, goal, lastLeadId: "", lastLead: null };
+  if (!s1) return { completed: 0, goal, lastLeadId: "", lastLead: null, balance: 0, earned: 0, pending: 0, registered: false };
   const row = await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE lower(s1)=lower(?)`).bind(s1).first().catch(() => null);
   const last = await db.prepare(
     `SELECT lead_id, offer_name, payout, created_at FROM leads WHERE lower(s1)=lower(?) ORDER BY created_at DESC LIMIT 1`
@@ -166,9 +232,11 @@ async function userProgress(db, s1) {
   const user = await db.prepare(`SELECT cut_percent FROM users WHERE username_lower=?`)
     .bind(s1.toLowerCase()).first().catch(() => null);
   if (user) cutPercent = parseCutPercent(user.cut_percent);
+  const bal = await promoterBalance(db, s1);
   return {
     completed: row ? Number(row.c) || 0 : 0,
     goal,
+    balance: bal.balance, earned: bal.earned, pending: bal.pending, registered: bal.registered,
     lastLeadId: last ? last.lead_id : "",
     lastLead: last ? {
       lead_id: last.lead_id,
@@ -177,6 +245,28 @@ async function userProgress(db, s1) {
       created_at: last.created_at,
     } : null,
   };
+}
+
+async function liveLeads(db) {
+  const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
+  try {
+    const rows = await db.prepare(
+      `SELECT l.lead_id AS lead_id, l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout,
+              l.country_code AS country_code, l.created_at AS created_at,
+              u.username AS username, u.cut_percent AS cut_percent
+       FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
+       ORDER BY l.created_at DESC LIMIT 12`
+    ).all();
+    return (rows.results || []).map(r => ({
+      id: cap(r.lead_id || "", 64),
+      user: cap(r.username || r.s1 || "Admin", 32),
+      offer: cap(r.offer_name || "an offer", 60),
+      amount: Number(displayPayout(r.payout || "0",
+        r.cut_percent === null || r.cut_percent === undefined ? generalCut : parseCutPercent(r.cut_percent))).toFixed(2),
+      country: cap(r.country_code || "", 8),
+      created_at: Number(r.created_at) || 0,
+    }));
+  } catch { return []; }
 }
 
 async function handlePostback(request, env, ctx, url) {
@@ -268,12 +358,12 @@ function normalizeOffers(raw) {
     const name = cap(pickField(o, ["anchor", "name", "title", "offer_name"]), 200);
     const link = cap(pickField(o, ["url", "link", "tracking_url", "click_url"]), 1000);
     if (!name || !/^https:\/\//i.test(link)) continue;
-    let imgRaw = pickField(o, ["image","picture","icon","image_url","icon_url","creative","creative_url","thumbnail","thumb","logo","banner","imageUrl","iconUrl","picture_url","img","photo","cover"]);
+    let imgRaw = pickField(o, ["network_icon","image","picture","icon","image_url","icon_url","creative","creative_url","thumbnail","thumb","logo","banner","imageUrl","iconUrl","picture_url","img","photo","cover","offer_image","offer_picture","creative_image","image_link","pic","thumbnail_url","preview","screenshot","offer_icon","app_icon","media","asset","visual"]);
     if (Array.isArray(imgRaw)) imgRaw = imgRaw[0];
     if (imgRaw && typeof imgRaw === "object") imgRaw = pickField(imgRaw, ["url","src","href","image"]);
     if (!imgRaw) { const arr = pickField(o, ["creatives","images","banners"]); const first = Array.isArray(arr) ? arr[0] : null;
       imgRaw = first && typeof first === "object" ? pickField(first, ["url","src","href","image"]) : first; }
-    const img = cap(imgRaw, 800);
+    let img = cap(imgRaw, 800); if (img.startsWith("//")) img = "https:" + img; if (/^http:\/\//i.test(img)) img = "https://" + img.slice(7);
     out.push({
       name, link,
       payout: Math.max(0, Math.min(10000, parseFloat(pickField(o, ["payout", "amount", "reward", "price"])) || 0)),
@@ -329,7 +419,270 @@ function buildOfferUrl(template, s1, s2) {
   }
   return out;
 }
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [] } = {}) {
+function countryInfo(code) {
+  const cc = String(code || "").trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(cc) || cc === "XX" || cc === "T1") return null;
+  const flag = String.fromCodePoint(...[...cc].map(ch => 0x1F1E6 + ch.charCodeAt(0) - 65));
+  let name = cc;
+  try { name = new Intl.DisplayNames(["en"], { type: "region" }).of(cc) || cc; } catch {}
+  return { code: cc, flag, name };
+}
+
+// ---- GiftCash Shield: honest device/browser checks before an offer opens ----
+// Direct protected link /p/<token>: the real offer link is stored server-side in
+// D1 (clicks table), the visitor only sees the token. Checks run in the browser
+// on real signals (webdriver, timezone vs IP country, emulator UA, WebGL, ...).
+function shieldScript() {
+  return `var shieldLink='',shieldName='';
+function shieldEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+function webglInfo(){try{var c=document.createElement('canvas');var gl=c.getContext('webgl')||c.getContext('experimental-webgl');if(!gl)return null;var ext=gl.getExtension('WEBGL_debug_renderer_info');var r=ext?String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)||''):'';return{renderer:r};}catch(e){return null;}}
+function canvasHash(){try{var c=document.createElement('canvas');c.width=220;c.height=60;var x=c.getContext('2d');x.fillStyle='#123';x.fillRect(0,0,220,60);x.font='16px Arial';x.fillStyle='#4ade80';x.fillText('GiftCash Shield ✓',8,28);x.fillStyle='rgba(56,189,248,.7)';x.beginPath();x.arc(180,30,16,0,7);x.fill();var d=c.toDataURL();var h=0;for(var i=0;i<d.length;i++){h=((h<<5)-h+d.charCodeAt(i))|0;}return ('0000000'+(h>>>0).toString(16)).slice(-8);}catch(e){return '';}}
+var TZMAP={BD:['Asia/Dhaka'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
+function shieldChecks(){
+ var ua=navigator.userAgent||'';
+ var ov=document.getElementById('shieldOverlay');
+ var cc=(ov&&ov.dataset.cc)||'';
+ var country=(ov&&ov.dataset.country)||'';
+ var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
+ var gl=webglInfo();
+ return [
+ {title:'Offer device compatibility',desc:'Checking that this device and browser can open the offer…',run:function(){
+   var plat=/Android/i.test(ua)?'Android':/iPhone|iPad|iPod/i.test(ua)?'iOS':/Windows/i.test(ua)?'Windows':/Macintosh|Mac OS/i.test(ua)?'macOS':/Linux/i.test(ua)?'Linux':'Unknown device';
+   var mob=/Mobile|Android|iPhone/i.test(ua)?'Mobile':'Desktop / tablet';
+   if(plat==='Unknown device')return{st:'warn',detail:'Device type could not be identified from the browser. You can continue, but the offer may not credit.'};
+   return{st:'pass',detail:plat+' • '+mob+' • touch points: '+(navigator.maxTouchPoints||0)};
+ }},
+ {title:'Automated browser detection',desc:'Checking the browser signature for automated traffic…',run:function(){
+   if(navigator.webdriver===true)return{st:'fail',detail:'Automated browser (webdriver) detected. Bots and automation are not allowed.'};
+   if(/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))return{st:'fail',detail:'Headless / automated browser signature detected. Open the offer in a normal browser.'};
+   if(!navigator.languages||!navigator.languages.length)return{st:'warn',detail:'Browser language list is empty — unusual, but not blocked.'};
+   return{st:'pass',detail:'Normal browser signature, language: '+navigator.languages[0]};
+ }},
+ {title:'Country, IP & timezone check',desc:'Checking that your country, IP, and timezone match…',run:function(){
+   if(!cc)return{st:'warn',detail:'Country could not be detected. Timezone: '+(tz||'unknown')+'. If you use a VPN/proxy, turn it off.'};
+   var zones=TZMAP[cc];
+   if(zones&&tz){var ok=zones.some(function(z){return tz.indexOf(z)===0;});
+     if(!ok)return{st:'warn',detail:'IP country is '+(country||cc)+' but device timezone is '+tz+'. This can happen with VPN/proxy — turn them off or the reward may be rejected.'};
+     return{st:'pass',detail:(country||cc)+' • timezone '+tz+' matches.'};}
+   return{st:'pass',detail:(country||cc)+' detected • timezone '+(tz||'unknown')+'.'};
+ }},
+ {title:'Emulator detection',desc:'Checking for BlueStacks, Nox, MuMu, and similar emulators…',run:function(){
+   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))return{st:'fail',detail:'Emulator signature detected. Use a real phone or computer.'};
+   var r=gl?gl.renderer:'';
+   if(/SwiftShader|llvmpipe|Software Rasterizer/i.test(r))return{st:'warn',detail:'Software graphics renderer ('+r+') — often a virtual machine. Rewards may be rejected.'};
+   return{st:'pass',detail:'No emulator signature found.'+(r?' Graphics: '+r.slice(0,70):'')};
+ }},
+ {title:'Device and screen signals',desc:'Checking screen resolution, touch, architecture, and display…',run:function(){
+   var w=screen.width||0,h=screen.height||0;
+   if(!w||!h)return{st:'fail',detail:'Screen size could not be read.'};
+   return{st:'pass',detail:w+'×'+h+' • pixel ratio '+(window.devicePixelRatio||1)+' • '+(screen.colorDepth||24)+'-bit colour • CPU threads '+(navigator.hardwareConcurrency||'unknown')};
+ }},
+ {title:'Deep browser fingerprint',desc:'Checking Canvas, WebGL, memory, plugins, and browser features…',run:function(){
+   var hash=canvasHash();
+   if(!hash&&!gl)return{st:'warn',detail:'Canvas and WebGL are blocked. The offer may not verify correctly.'};
+   if(!hash)return{st:'warn',detail:'Canvas fingerprint blocked by the browser. The offer may not verify correctly.'};
+   return{st:'pass',detail:'Fingerprint ID '+hash+(gl?' • WebGL available':' • WebGL unavailable')+(navigator.deviceMemory?' • memory ~'+navigator.deviceMemory+' GB':'')};
+ }},
+ {title:'Network & connection check',desc:'Checking that the connection is live and stable…',run:function(){
+   if(navigator.onLine===false)return{st:'fail',detail:'You appear to be offline. Reconnect and try again.'};
+   var c=navigator.connection;
+   if(c&&c.effectiveType)return{st:'pass',detail:'Online • connection type '+c.effectiveType+(c.downlink?' • ~'+c.downlink+' Mbps':'')};
+   return{st:'pass',detail:'Online.'};
+ }},
+ {title:'Cookies & storage check',desc:'Checking that tracking cookies and storage can work…',run:function(){
+   var store=false;try{localStorage.setItem('gc_shield_test','1');store=localStorage.getItem('gc_shield_test')==='1';localStorage.removeItem('gc_shield_test');}catch(e){}
+   if(!navigator.cookieEnabled&&!store)return{st:'warn',detail:'Cookies and storage are blocked — the advertiser may not be able to credit your reward.'};
+   if(!navigator.cookieEnabled)return{st:'warn',detail:'Cookies are disabled — the advertiser may not be able to credit your reward.'};
+   return{st:'pass',detail:'Cookies enabled'+(store?' • storage working':'')+'.'};
+ }}
+ ];
+}
+var shieldRunning=false,shieldTimer=null;
+function cancelShieldRedirect(){if(shieldTimer){clearInterval(shieldTimer);shieldTimer=null;}}
+function runShield(link,name){
+ if(!link||shieldRunning)return;
+ shieldRunning=true;
+ var ov=document.getElementById('shieldOverlay'),card=document.getElementById('shieldCard'),
+ badge=document.getElementById('shieldBadge'),title=document.getElementById('shieldTitle'),
+ sub=document.getElementById('shieldSub'),list=document.getElementById('shieldList'),
+ count=document.getElementById('shieldCount'),pct=document.getElementById('shieldPct'),
+ fill=document.getElementById('shieldFill'),cont=document.getElementById('shieldContinue'),
+ icon=document.getElementById('shieldIcon');
+ card.classList.remove('ok');badge.className='shieldBadge run';badge.textContent='● Checking';
+ title.textContent='Checking your device…';
+ sub.textContent='Offer: '+(name||'Offer')+' — real checks on this device and browser before it opens.';
+ cont.disabled=true;cont.textContent='Checking…';
+ var checks=shieldChecks();
+ list.innerHTML=checks.map(function(c,i){return '<div class="chk" id="chk'+i+'"><span class="chkIco"></span><div class="chkBody"><div class="chkTitle">'+shieldEsc(c.title)+'<span class="chkTag">Pending</span></div><div class="chkDetail">'+shieldEsc(c.desc)+'</div></div></div>';}).join('');
+ ov.classList.add('open');document.body.style.overflow='hidden';
+ var i=0,passed=0,warned=0,failed=0;
+ function finish(){
+   shieldRunning=false;
+   count.textContent=passed+' of '+checks.length+' checks passed';
+   pct.textContent='100%';fill.style.width='100%';
+   if(failed>0){
+     badge.className='shieldBadge block';badge.textContent='● Blocked';
+     title.textContent='Offer blocked on this device';
+     sub.textContent='A protection check failed (see below). Fix it and try again — opening the offer now would not credit your reward.';
+     cont.disabled=true;cont.textContent='Blocked';
+     icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>';
+   }else{
+     card.classList.add('ok');card.classList.add('redirecting');
+     badge.className='shieldBadge pass';badge.textContent='● Verified';
+     title.textContent=warned>0?'Checks passed with warnings':'✅ All checks passed';
+     cont.disabled=false;
+     icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4"/></svg>';
+     var left=warned>0?5:3;
+     function tick(){
+       sub.textContent=(warned>0?'⚠️ Read the yellow warnings — they can affect your reward. ':'Your device looks genuine. ')+'Redirecting to '+(name||'the offer')+' in '+left+'… tap Back to cancel.';
+       cont.textContent='Open Offer Now ('+left+') →';
+       if(left<=0){cancelShieldRedirect();location.href=link;return;}
+       left--;
+     }
+     tick();
+     shieldTimer=setInterval(tick,1000);
+   }
+ }
+ function step(){
+   if(i>=checks.length){finish();return;}
+   var row=document.getElementById('chk'+i);
+   row.classList.add('run');
+   setTimeout(function(){
+     var res;try{res=checks[i].run();}catch(e){res={st:'warn',detail:'This check could not finish on your browser.'};}
+     row.classList.remove('run');row.classList.add(res.st);
+     row.querySelector('.chkIco').textContent=res.st==='pass'?'✓':res.st==='warn'?'!':'✕';
+     row.querySelector('.chkTag').textContent=res.st==='pass'?'Passed':res.st==='warn'?'Warning':'Failed';
+     row.querySelector('.chkDetail').textContent=res.detail;
+     if(res.st==='pass')passed++;else if(res.st==='warn')warned++;else failed++;
+     i++;
+     count.textContent=passed+' of '+checks.length+' checks passed';
+     var p=Math.round(i/checks.length*100);pct.textContent=p+'%';fill.style.width=p+'%';
+     step();
+   },360);
+ }
+ cont.onclick=function(){
+   if(cont.disabled)return;
+   cancelShieldRedirect();
+   location.href=link;
+ };
+ step();
+}
+function closeShield(){
+ cancelShieldRedirect();
+ var ov=document.getElementById('shieldOverlay');
+ if(ov.dataset.mode==='page'){location.href='/';return;}
+ ov.classList.remove('open');document.body.style.overflow='';
+}
+`;
+}
+function shieldOverlayHtml(country, mode = "overlay", open = false) {
+  const vc = countryInfo(country);
+  return `<div class="shieldOverlay${open ? " open" : ""}" id="shieldOverlay" role="dialog" aria-modal="true" aria-labelledby="shieldTitle" data-mode="${mode}" data-cc="${escAttr(vc ? vc.code : "")}" data-country="${escAttr(vc ? vc.flag + " " + vc.name : "")}">
+<div class="shieldCard" id="shieldCard">
+<div class="shieldTop"><div class="shieldMark"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4"/></svg></div>
+<div class="shieldBrand"><small>GIFTCASH SHIELD</small><b>Protected Offer Link</b></div>
+<span class="shieldBadge run" id="shieldBadge">● Checking</span></div>
+<div class="shieldHero">
+<div class="shieldIcon" id="shieldIcon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M12 8v5"/><circle cx="12" cy="16.4" r=".6" fill="#fca5a5"/></svg></div>
+<h3 id="shieldTitle">Checking your device…</h3>
+<p id="shieldSub">Real checks on this device and browser before the offer opens. Nothing is faked — if a check fails, the offer stays blocked.</p>
+</div>
+<div class="shieldProg"><span id="shieldCount">0 of 8 checks passed</span><b id="shieldPct">0%</b></div>
+<div class="shieldBar"><div class="shieldFill" id="shieldFill"></div></div>
+<div class="checks"><div class="checksHead"><span>SECURITY CHECKS</span><span>8 layers</span></div><div id="shieldList"></div></div>
+<div class="shieldBtns"><button type="button" id="shieldBack">← Back</button><button type="button" id="shieldContinue" disabled>Checking…</button></div>
+<div class="shieldNote">No VPN/proxy, no bots, no emulator, one account only — breaking these rules can cancel your reward.</div>
+</div></div>`;
+}
+const SHIELD_CSS = `
+*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.18),transparent 65%),linear-gradient(180deg,#0b1734,#070d1d 420px)}
+.shieldOverlay{position:fixed;inset:0;display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
+.shieldOverlay.open{display:flex}
+.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.35);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6)}
+.shieldCard.ok{border-color:rgba(74,222,128,.55)}
+.shieldCard.redirecting{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.35),0 0 44px rgba(34,197,94,.35);animation:shieldGlow 1.2s ease-in-out infinite}
+@keyframes shieldGlow{0%,100%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.3),0 0 30px rgba(34,197,94,.25)}50%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.55),0 0 54px rgba(34,197,94,.45)}}
+.shieldTop{display:flex;align-items:center;gap:12px}
+.shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
+.shieldBrand{flex:1;min-width:0}.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}.shieldBrand b{font-size:16px;white-space:nowrap}
+.shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
+.shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
+.shieldBadge.pass{color:#bbf7d0;border-color:rgba(74,222,128,.6);background:rgba(20,83,45,.55)}
+.shieldBadge.block{color:#fecaca;border-color:rgba(248,113,113,.65);background:rgba(69,26,26,.6)}
+.shieldHero{text-align:center;padding:20px 4px 4px}
+.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(69,26,26,.45);border:1px solid rgba(248,113,113,.5)}
+.shieldCard.ok .shieldIcon{background:rgba(20,83,45,.5);border-color:rgba(74,222,128,.6)}
+.shieldHero h3{margin:0;font-size:22px;line-height:1.25}
+.shieldHero p{margin:9px auto 0;max-width:430px;color:#a9bde0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.shieldProg{display:flex;justify-content:space-between;gap:12px;margin-top:20px;font-size:13px;color:#a9bde0;font-weight:700}
+.shieldProg b{color:#fca5a5}.shieldCard.ok .shieldProg b{color:#4ade80}
+.shieldBar{height:9px;border-radius:999px;background:rgba(10,20,44,.85);border:1px solid rgba(148,184,255,.25);margin-top:8px;overflow:hidden}
+.shieldFill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .4s ease}
+.checks{margin-top:16px;background:rgba(9,17,36,.6);border:1px solid rgba(148,184,255,.18);border-radius:17px;padding:8px 14px}
+.checksHead{display:flex;justify-content:space-between;padding:9px 2px 7px;font-size:11.5px;font-weight:950;letter-spacing:1px;color:#8fa5cc}
+.chk{display:flex;gap:11px;padding:11px 2px;border-top:1px solid rgba(148,184,255,.12);align-items:flex-start}
+.chkIco{flex:0 0 26px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:950;border:2px solid rgba(148,184,255,.4);color:#8fa5cc;margin-top:1px}
+.chk.run .chkIco{border-color:rgba(251,191,36,.8);border-top-color:transparent;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.chk.pass .chkIco{background:#16a34a;border-color:#22c55e;color:#fff}
+.chk.warn .chkIco{background:#b45309;border-color:#f59e0b;color:#fff}
+.chk.fail .chkIco{background:#b91c1c;border-color:#ef4444;color:#fff}
+.chkBody{flex:1;min-width:0}
+.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:850;font-size:14.5px}
+.chkTag{font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
+.chk.pass .chkTag{background:rgba(20,83,45,.8);color:#bbf7d0}
+.chk.warn .chkTag{background:rgba(120,53,15,.85);color:#fde68a}
+.chk.fail .chkTag{background:rgba(127,29,29,.85);color:#fecaca}
+.chkDetail{color:#8fa5cc;font-size:12.5px;line-height:1.55;margin-top:2px;overflow-wrap:anywhere}
+.shieldBtns{display:flex;gap:10px;margin-top:18px}
+.shieldBtns button{flex:1;padding:15px 12px;border-radius:14px;font:inherit;font-weight:950;font-size:15.5px;cursor:pointer;border:0}
+#shieldContinue{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 14px 30px rgba(34,197,94,.32)}
+#shieldContinue:disabled{opacity:.38;cursor:not-allowed;box-shadow:none}
+#shieldBack{background:rgba(36,51,86,.9);color:#e8eefc;border:1px solid rgba(148,184,255,.3)}
+.shieldNote{text-align:center;color:#647aa3;font-size:12px;line-height:1.6;margin-top:13px}
+`;
+function shieldPage({ link, name, country }) {
+  const safeLink = JSON.stringify(String(link || ""));
+  const safeName = JSON.stringify(cap(name || "Offer", 160));
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GiftCash Shield — Protected Offer Link</title>
+<meta name="robots" content="noindex,nofollow">
+<style>${SHIELD_CSS}</style></head><body>
+${shieldOverlayHtml(country, "page", true)}
+<script>
+${shieldScript()}
+document.getElementById('shieldBack').addEventListener('click',closeShield);
+runShield(${safeLink},${safeName});
+</script>
+</body></html>`;
+}
+function shieldExpiredPage() {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GiftCash Shield — Link Expired</title>
+<style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
+<div class="expired"><h1>🛡️ This protected link has expired</h1>
+<p>Offer links stay valid for 7 days. Go back to GiftCash and open the offer again to get a fresh protected link.</p>
+<a href="/">← Back to GiftCash</a></div>
+</body></html>`;
+}
+async function makeProtectedLink(db, link, name, s1) {
+  if (!/^https:\/\//i.test(link || "")) return link;
+  try {
+    const token = randToken(12);
+    await db.prepare(`INSERT INTO clicks(token,link,offer_name,s1,created_at) VALUES(?,?,?,?,?)`)
+      .bind(token, cap(link, 1000), cap(name || "", 200), cap(s1 || "", 64), Date.now()).run();
+    if (Math.random() < 0.05)
+      await db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 7 * 24 * 3600 * 1000).run().catch(() => {});
+    return "/p/" + token;
+  } catch { return link; }
+}
+
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null } = {}) {
+  const visitorCountry = countryInfo(country);
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = safeUser ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
   let progressCard = "";
@@ -337,17 +690,28 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const done = Math.max(0, Number(progress.completed) || 0);
     const goal = Math.max(1, Number(progress.goal) || 1);
     const pct = Math.min(100, Math.round(done / goal * 100));
-    progressCard = `<section class="progressCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(safeUser)}">
-<div class="progressTop"><span>🎯 Your progress</span><b id="progressText">${done}/${goal} offers completed</b></div>
+    const bal = money(progress.balance).toFixed(2);
+    progressCard = `<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(safeUser)}" data-balance="${bal}">
+<div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>
+<div class="balanceSub" id="balanceSub">${safeUser ? (Number(progress.pending) > 0 ? "⏳ $" + money(progress.pending).toFixed(2) + " withdraw pending — admin will check and pay." : "Earned from completed offers under your promoter link.") : "Open your promoter link to see your balance and cash out."}</div>
+<button type="button" class="cashOutBtn" id="cashOutBtn">Cash Out →</button>
+<div class="accountRow" id="accountRow" data-account="${escAttr(account ? account.username : "")}">
+${account && safeUser && account.username.toLowerCase() === safeUser.toLowerCase()
+  ? `<button type="button" class="accountBtn" id="copyMyLinkBtn">🔗 Copy my link</button><button type="button" class="accountBtn ghost" id="logoutBtn2">Logout (${escHtml(account.username)})</button>`
+  : account
+    ? `<button type="button" class="accountBtn" id="myPageBtn">My page (${escHtml(account.username)})</button><button type="button" class="accountBtn ghost" id="logoutBtn2">Logout</button>`
+    : `<button type="button" class="accountBtn" id="signupBtn">Create account</button><button type="button" class="accountBtn ghost" id="loginBtn2">Login</button>`}
+</div>
+<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${done}/${goal} offers completed</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${pct}%"></div></div>
 <div class="progressSub" id="progressSub">${done >= goal ? "✅ Goal complete — great job!" : "Complete " + (goal - done) + " more offer" + (goal - done === 1 ? "" : "s") + " to finish."}</div>
 </section>`;
   }
-  let tickerHtml = "";
-  if (ticker.length) {
-    const items = ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${escHtml((t.user || "?").slice(0,1).toUpperCase())}</span><b>${escHtml(t.user || "Someone")}</b> completed <span class="tickOffer">${escHtml(t.offer || "an offer")}</span> <b class="tickAmt">+$${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>');
-    tickerHtml = `<section class="ticker" aria-label="Live completions"><span class="liveBadge"><span class="liveDot"></span>LIVE</span><div class="tickViewport"><div class="tickTrack">${items}<span class="tickDot">•</span>${items}<span class="tickDot">•</span></div></div></section>`;
-  }
+  const tickItems = ticker.length
+    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${escHtml((t.user || "?").slice(0,1).toUpperCase())}</span><b>${escHtml(t.user || "Admin")}</b> completed <span class="tickOffer">${escHtml(t.offer || "an offer")}</span> <b class="tickAmt">+$${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
+    : `<span class="tickItem tickEmpty">Live completions will appear here — complete an offer to be the first!</span>`;
+  const tickDur = Math.max(18, ticker.length * 7);
+  const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-ids="${escAttr(JSON.stringify(ticker.map(t => t.id || "")))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
   let body;
   if (offers.length) {
     const rows = offers.map((o, i) => {
@@ -357,14 +721,13 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
       const cover = o.image
         ? `<img class="coverImg" src="${escAttr(o.image)}" alt="${escAttr(o.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noImg');this.remove()">`
         : "";
-      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.link)}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-hue="${hue}">
-<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="168" cy="18" r="34" fill="rgba(255,255,255,.18)"/><circle cx="24" cy="108" r="26" fill="rgba(255,255,255,.14)"/><circle cx="150" cy="96" r="10" fill="rgba(255,255,255,.35)"/><path d="M20 92 Q60 40 100 74 T184 52" stroke="rgba(255,255,255,.45)" stroke-width="5" stroke-linecap="round"/></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span><span class="rewardBadge">${escHtml(reward)}</span></span>
-<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview">View requirement <span aria-hidden="true">→</span></span></span>
+      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.goLink || o.link)}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
+<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${escHtml(reward)}</span></span>
+<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">Open Offer <span aria-hidden="true">→</span></span></span>
 </button>`;
     }).join("\n");
-    body = `<div class="listHead"><h2>Available offers</h2><span class="count">${offers.length} offers</span></div>
-<div class="offers">${rows}</div>
-<p class="note">Tap a card to see the full requirement. Rewards are credited after advertiser confirmation.</p>`;
+    body = `<div class="listHead"><h2>Available offers${visitorCountry ? ` <span class="forCountry">${visitorCountry.flag} for ${escHtml(visitorCountry.name)}</span>` : ""}</h2><span class="headRight"><span class="count">${offers.length} offers</span><span class="viewToggle" role="group" aria-label="View"><button type="button" id="viewGrid" class="vtBtn on" aria-label="Grid view" title="Grid view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button><button type="button" id="viewList" class="vtBtn" aria-label="List view" title="List view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg></button></span></span></div>
+<div class="offers" id="offersGrid">${rows}</div>`;
   } else if (offerUrl) {
     body = `<a class="cta" href="${escAttr(offerUrl)}" rel="noopener">View Offers <span aria-hidden="true">→</span></a>`;
   } else if (configured) {
@@ -381,9 +744,9 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 *{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
 .wrap{position:relative;max-width:1020px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
 .wrap>footer{margin-top:auto;padding-top:30px}
-nav{position:sticky;top:12px;z-index:60;display:flex;align-items:center;justify-content:flex-start;pointer-events:none}
-nav .logo{pointer-events:auto;padding:7px 16px 7px 8px;border-radius:999px;background:rgba(10,20,44,.72);border:1px solid rgba(148,184,255,.35);box-shadow:0 14px 34px rgba(0,0,0,.45),inset 0 1px 0 rgba(255,255,255,.12);backdrop-filter:blur(10px);font-size:19px}
-nav .logoMark{width:34px;height:34px;border-radius:11px}
+nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:flex-start;margin:-22px -16px 0;padding:12px 16px;background:rgba(8,16,36,.94);border-bottom:1px solid rgba(148,184,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.38);backdrop-filter:blur(10px)}
+nav .logo{font-size:20px}
+nav .logoMark{width:36px;height:36px;border-radius:11px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
 .logo .wordmark{white-space:nowrap}.logo .wordmark span{color:#4ade80}
@@ -393,7 +756,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .lead{max-width:560px;margin:0 auto;color:#b9c9ea;font-size:16px;line-height:1.6}
 .chip{margin:16px auto 0;width:fit-content;max-width:100%;padding:8px 15px;border-radius:999px;background:rgba(15,28,56,.72);border:1px solid rgba(148,184,255,.35);color:#dbeafe;font-size:14px;overflow-wrap:anywhere}
 .dot{display:inline-block;width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 5px rgba(34,197,94,.18);margin-right:8px}
-.cta{display:inline-block;margin-top:26px;padding:16px 36px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35)}
+.cta{display:inline-block;border:0;cursor:pointer;font:inherit;margin-top:26px;padding:16px 36px;border-radius:16px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:18px;text-decoration:none;box-shadow:0 16px 36px rgba(34,197,94,.35)}
 .soon{margin:24px auto 0;width:100%;max-width:560px;padding:20px 22px;border-radius:16px;background:rgba(15,28,56,.72);border:1px dashed rgba(148,184,255,.45);color:#c7d6f5;font-weight:700;text-align:center;line-height:1.55}
 .progressCard{margin:24px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);text-align:left}
 .progressTop{display:flex;justify-content:space-between;align-items:center;gap:12px;font-size:15px;font-weight:800;white-space:nowrap}
@@ -401,12 +764,33 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .bar{height:14px;border-radius:999px;background:rgba(10,20,44,.8);border:1px solid rgba(148,184,255,.25);margin-top:13px;overflow:hidden}
 .barFill{height:100%;border-radius:999px;background:repeating-linear-gradient(45deg,rgba(255,255,255,.22) 0 10px,transparent 10px 20px),linear-gradient(90deg,#22c55e,#38bdf8);box-shadow:0 0 18px rgba(34,197,94,.55);transition:width .8s ease}
 .progressSub{margin-top:10px;color:#b9c9ea;font-size:13.5px}
+.balanceTop{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.balanceLabel{font-size:15px;font-weight:850}
+.balanceAmt{font-size:30px;line-height:1;color:#4ade80;font-weight:950;white-space:nowrap}
+.balanceSub{margin-top:7px;color:#b9c9ea;font-size:13.5px;line-height:1.55}
+.cashOutBtn{display:block;width:100%;margin-top:14px;padding:15px;border:0;border-radius:14px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;font-size:16.5px;cursor:pointer;box-shadow:0 14px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5)}
+.cashOutBtn:active{transform:scale(.98)}
+.progressMini{margin-top:18px;font-size:13.5px}
+.cashField{margin-top:15px}
+.cashField label{display:block;font-size:12px;font-weight:900;letter-spacing:.6px;color:#86efac;text-transform:uppercase;margin-bottom:7px}
+.cashField input{width:100%;padding:14px;border-radius:13px;border:1px solid rgba(148,184,255,.35);background:rgba(9,17,36,.85);color:#fff;font-size:16px;outline:none}
+.cashField input:focus{border-color:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+.cashMsg{margin-top:13px;font-size:14px;line-height:1.55;min-height:20px}
+.cashMsg.ok{color:#4ade80}.cashMsg.err{color:#f87171}
+.accountRow{display:flex;gap:10px;margin-top:11px}
+.accountBtn{flex:1;padding:12px 10px;border-radius:12px;border:1px solid rgba(74,222,128,.55);background:rgba(20,83,45,.45);color:#bbf7d0;font:inherit;font-weight:850;font-size:14px;cursor:pointer}
+.accountBtn.ghost{background:rgba(36,51,86,.75);border-color:rgba(148,184,255,.35);color:#dbeafe}
+.accountBtn:active{transform:scale(.98)}
+.authTabs{display:flex;gap:8px;margin-top:16px}
+.authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
+.authTab.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;border-color:transparent}
 .toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
 .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
-.ticker{display:flex;align-items:center;gap:12px;margin:22px auto 0;max-width:860px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(248,113,113,.4);border-radius:999px;padding:9px 16px 9px 10px;box-shadow:0 14px 32px rgba(0,0,0,.35);overflow:hidden}
-.liveBadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:7px;font-size:11.5px;font-weight:950;letter-spacing:.8px;color:#fff;background:linear-gradient(135deg,#ef4444,#dc2626);padding:7px 12px;border-radius:999px;box-shadow:0 8px 20px rgba(239,68,68,.45)}
-.liveDot{width:8px;height:8px;border-radius:50%;background:#fff;animation:pulse 1.1s ease-in-out infinite}
+.ticker{display:flex;align-items:center;gap:12px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
+.liveBadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:950;letter-spacing:1.4px;color:#4ade80;background:linear-gradient(120deg,rgba(34,197,94,.28),rgba(20,184,166,.16));border:1px solid rgba(74,222,128,.7);padding:7px;border-radius:50%;box-shadow:0 0 16px rgba(74,222,128,.55),0 0 34px rgba(34,197,94,.3),inset 0 1px 0 rgba(255,255,255,.18);animation:liveGlow 1.6s ease-in-out infinite}
+@keyframes liveGlow{0%,100%{box-shadow:0 0 12px rgba(74,222,128,.45),0 0 26px rgba(34,197,94,.22),inset 0 1px 0 rgba(255,255,255,.18)}50%{box-shadow:0 0 20px rgba(74,222,128,.8),0 0 42px rgba(34,197,94,.42),inset 0 1px 0 rgba(255,255,255,.18)}}
+.liveDot{width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.18),0 0 14px rgba(74,222,128,.9);animation:pulse 1.1s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
 .tickViewport{flex:1;min-width:0;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
 .tickTrack{display:inline-flex;align-items:center;gap:16px;white-space:nowrap;animation:tickScroll 28s linear infinite;will-change:transform}
@@ -422,10 +806,20 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .coverInitial{position:relative;z-index:1}
 .listHead{display:flex;align-items:center;justify-content:space-between;margin:28px 2px 12px}
 .listHead h2{margin:0;font-size:19px}
-.count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px}
-.offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px}
+.forCountry{font-size:13.5px;font-weight:800;color:#86efac;white-space:nowrap}
+.count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px;white-space:nowrap}
+.headRight{display:inline-flex;align-items:center;gap:9px}
+.viewToggle{display:inline-flex;background:rgba(15,28,56,.8);border:1px solid rgba(148,184,255,.35);border-radius:999px;padding:3px;gap:2px}
+.vtBtn{display:grid;place-items:center;width:34px;height:30px;border:0;border-radius:999px;background:transparent;color:#9db0d6;cursor:pointer}
+.vtBtn.on{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 6px 16px rgba(34,197,94,.4)}
+.offers.listView{grid-template-columns:1fr}
+.offers.listView .offer{flex-direction:row}
+.offers.listView .cover{flex:0 0 132px;aspect-ratio:auto;min-height:104px}
+.offers.listView .oname{min-height:0}
+@media(max-width:400px){.offers.listView .cover{flex-basis:104px}}
+.offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;align-items:stretch}
 @media(min-width:760px){.offers{grid-template-columns:repeat(3,1fr);gap:18px}}
-.offer{display:flex;flex-direction:column;width:100%;text-align:left;cursor:pointer;color:#eef4ff;font:inherit;padding:0;overflow:hidden;background:linear-gradient(180deg,rgba(26,44,82,.95),rgba(13,24,48,.95));border:1px solid rgba(148,184,255,.24);border-radius:20px;box-shadow:0 16px 34px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);transition:transform .15s,border-color .15s,box-shadow .15s}
+.offer{display:flex;flex-direction:column;width:100%;height:100%;text-align:left;cursor:pointer;color:#eef4ff;font:inherit;padding:0;overflow:hidden;background:linear-gradient(180deg,rgba(26,44,82,.95),rgba(13,24,48,.95));border:1px solid rgba(148,184,255,.24);border-radius:20px;box-shadow:0 16px 34px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.08);transition:transform .15s,border-color .15s,box-shadow .15s}
 .offer:hover{transform:translateY(-3px);border-color:rgba(74,222,128,.6);box-shadow:0 22px 44px rgba(0,0,0,.45),0 0 0 1px rgba(74,222,128,.25)}
 .offer:active{transform:translateY(-1px) scale(.995)}
 .cover{position:relative;display:block;aspect-ratio:16/10;overflow:hidden;background:linear-gradient(135deg,hsl(var(--h,150) 75% 32%),hsl(calc(var(--h,150) + 70) 80% 22%))}
@@ -435,11 +829,17 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .cover.noImg .coverFallback{display:grid}
 .coverInitial{width:64px;height:64px;border-radius:20px;display:grid;place-items:center;font-size:30px;font-weight:950;color:#fff;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.4);box-shadow:0 14px 30px rgba(0,0,0,.35);backdrop-filter:blur(3px)}
 .catChip{position:absolute;z-index:2;top:10px;left:10px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:900;letter-spacing:.4px;text-transform:uppercase;color:#dbeafe;background:rgba(3,10,26,.68);border:1px solid rgba(148,184,255,.45);padding:5px 9px;border-radius:999px;backdrop-filter:blur(4px)}
+.flagChip{position:absolute;z-index:2;top:10px;right:10px;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:900;letter-spacing:.4px;color:#fff;background:rgba(3,10,26,.68);border:1px solid rgba(148,184,255,.45);padding:4px 9px;border-radius:999px;backdrop-filter:blur(4px)}
+.flagEmoji{font-size:16px;line-height:1}
 .rewardBadge{position:absolute;z-index:2;right:10px;bottom:10px;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#22c55e);padding:7px 13px;border-radius:999px;font-size:15px;box-shadow:0 10px 24px rgba(34,197,94,.45)}
 .obody{display:flex;flex-direction:column;gap:6px;padding:14px 15px 15px;flex:1}
 .oname{font-weight:900;font-size:15.5px;line-height:1.35;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:2.7em}
-.oreq{color:#9db0d6;font-size:13px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.oview{margin-top:auto;padding-top:8px;color:#4ade80;font-weight:900;font-size:13.5px}
+.oreq{color:#9db0d6;font-size:13px;line-height:1.5;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;min-height:3em;margin-bottom:12px}
+.offers.listView .oreq{min-height:0}
+.openBtn{display:flex;align-items:center;justify-content:center;gap:7px;min-height:46px;margin-top:auto;padding:12px 14px;border-radius:13px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font-weight:950;font-size:15.5px;line-height:1;letter-spacing:.2px;box-shadow:0 12px 26px rgba(34,197,94,.38),inset 0 1px 0 rgba(255,255,255,.5);transition:filter .15s,transform .15s}
+.offer:hover .openBtn{filter:brightness(1.08)}
+.offer:active .openBtn{transform:scale(.98)}
+@media(max-width:400px){.openBtn{min-height:44px;font-size:14.5px;padding:11px 10px}}
 @media(max-width:400px){.offers{gap:10px}.obody{padding:11px 12px 12px}.oname{font-size:14px}.oreq{font-size:12px}.rewardBadge{font-size:13px;padding:6px 10px}}
 .note{text-align:center;color:#8fa5cc;font-size:13px;margin-top:20px;line-height:1.65}
 .warning{margin:30px auto 0;max-width:860px;background:linear-gradient(180deg,rgba(69,26,26,.55),rgba(40,16,20,.65));border:1px solid rgba(248,113,113,.55);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35)}
@@ -479,15 +879,62 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .sheetReward b{font-size:21px;color:#4ade80}
 .start{display:block;margin-top:18px;text-align:center;padding:16px;border-radius:15px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:17px;text-decoration:none;box-shadow:0 14px 32px rgba(34,197,94,.35)}
 .sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
+.shieldOverlay{position:fixed;inset:0;background:rgba(3,7,18,.82);backdrop-filter:blur(5px);display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
+.shieldOverlay.open{display:flex}
+.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.35);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6);animation:up .22s ease}
+.shieldCard.ok{border-color:rgba(74,222,128,.55)}
+.shieldCard.redirecting{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.35),0 0 44px rgba(34,197,94,.35);animation:shieldGlow 1.2s ease-in-out infinite}
+@keyframes shieldGlow{0%,100%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.3),0 0 30px rgba(34,197,94,.25)}50%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.55),0 0 54px rgba(34,197,94,.45)}}
+.shieldTop{display:flex;align-items:center;gap:12px}
+.shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
+.shieldBrand{flex:1;min-width:0}
+.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}
+.shieldBrand b{font-size:16px;white-space:nowrap}
+.shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
+.shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
+.shieldBadge.pass{color:#bbf7d0;border-color:rgba(74,222,128,.6);background:rgba(20,83,45,.55)}
+.shieldBadge.block{color:#fecaca;border-color:rgba(248,113,113,.65);background:rgba(69,26,26,.6)}
+.shieldHero{text-align:center;padding:20px 4px 4px}
+.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(69,26,26,.45);border:1px solid rgba(248,113,113,.5);transition:background .3s,border-color .3s}
+.shieldCard.ok .shieldIcon{background:rgba(20,83,45,.5);border-color:rgba(74,222,128,.6)}
+.shieldHero h3{margin:0;font-size:22px;line-height:1.25}
+.shieldHero p{margin:9px auto 0;max-width:430px;color:#a9bde0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
+.shieldProg{display:flex;justify-content:space-between;gap:12px;margin-top:20px;font-size:13px;color:#a9bde0;font-weight:700}
+.shieldProg b{color:#fca5a5}
+.shieldCard.ok .shieldProg b{color:#4ade80}
+.shieldBar{height:9px;border-radius:999px;background:rgba(10,20,44,.85);border:1px solid rgba(148,184,255,.25);margin-top:8px;overflow:hidden}
+.shieldFill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .4s ease}
+.checks{margin-top:16px;background:rgba(9,17,36,.6);border:1px solid rgba(148,184,255,.18);border-radius:17px;padding:8px 14px}
+.checksHead{display:flex;justify-content:space-between;padding:9px 2px 7px;font-size:11.5px;font-weight:950;letter-spacing:1px;color:#8fa5cc}
+.chk{display:flex;gap:11px;padding:11px 2px;border-top:1px solid rgba(148,184,255,.12);align-items:flex-start}
+.chkIco{flex:0 0 26px;width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:13px;font-weight:950;border:2px solid rgba(148,184,255,.4);color:#8fa5cc;margin-top:1px}
+.chk.run .chkIco{border-color:rgba(251,191,36,.8);border-top-color:transparent;animation:spin .7s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+.chk.pass .chkIco{background:#16a34a;border-color:#22c55e;color:#fff}
+.chk.warn .chkIco{background:#b45309;border-color:#f59e0b;color:#fff}
+.chk.fail .chkIco{background:#b91c1c;border-color:#ef4444;color:#fff}
+.chkBody{flex:1;min-width:0}
+.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:850;font-size:14.5px}
+.chkTag{font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
+.chk.pass .chkTag{background:rgba(20,83,45,.8);color:#bbf7d0}
+.chk.warn .chkTag{background:rgba(120,53,15,.85);color:#fde68a}
+.chk.fail .chkTag{background:rgba(127,29,29,.85);color:#fecaca}
+.chkDetail{color:#8fa5cc;font-size:12.5px;line-height:1.55;margin-top:2px;overflow-wrap:anywhere}
+.shieldBtns{display:flex;gap:10px;margin-top:18px}
+.shieldBtns button{flex:1;padding:15px 12px;border-radius:14px;font:inherit;font-weight:950;font-size:15.5px;cursor:pointer;border:0}
+#shieldContinue{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 14px 30px rgba(34,197,94,.32)}
+#shieldContinue:disabled{opacity:.38;cursor:not-allowed;box-shadow:none}
+#shieldBack{background:rgba(36,51,86,.9);color:#e8eefc;border:1px solid rgba(148,184,255,.3)}
+.shieldNote{text-align:center;color:#647aa3;font-size:12px;line-height:1.6;margin-top:13px}
+button.start{width:100%;border:0;cursor:pointer;font:inherit}
 </style></head><body><div class="wrap">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div></nav>
+${tickerHtml}
 <section class="hero">
 <h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
-<p class="lead">Pick an offer below, check its requirement, and finish the steps — rewards are tracked automatically under the promoter link.</p>
 ${chip}
 ${progressCard}
 </section>
-${tickerHtml}
 ${body}
 <section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
 <ul>
@@ -498,7 +945,7 @@ ${body}
 </ul>
 <p>Breaking these rules can cancel your reward and block your promoter link.</p></section>
 <section class="steps"><h2>How it works</h2><div class="stepGrid">
-<div class="step"><div class="stepNum">1</div><b>Choose an offer</b><span>Pick any offer card above.</span></div>
+<div class="step"><div class="stepNum">1</div><b>Open an offer</b><span>Pick any offer above.</span></div>
 <div class="step"><div class="stepNum">2</div><b>Finish the steps</b><span>Complete the requirement exactly as shown.</span></div>
 <div class="step"><div class="stepNum">3</div><b>Get your reward</b><span>Your progress updates here automatically.</span></div>
 </div></section>
@@ -507,15 +954,40 @@ ${body}
 <div class="toast" id="toast" role="status"></div>
 <div class="overlay" id="overlay" role="dialog" aria-modal="true" aria-labelledby="popName">
 <div class="sheet">
-<div class="popCover noImg" id="popCover"><span class="coverFallback" aria-hidden="true"><span class="coverInitial" id="popInitial">G</span></span><div class="popChips"><span id="popCat">Offer</span><span id="popRewardChip"></span></div></div>
+<div class="popCover noImg" id="popCover"><span class="coverFallback" aria-hidden="true"><span class="coverInitial" id="popInitial">G</span></span><div class="popChips"><span id="popCat">Offer</span><span id="popCountry" style="display:none"></span><span id="popRewardChip"></span></div></div>
 <div class="sheetTop"><h3 id="popName"></h3><button type="button" class="x" id="popClose" aria-label="Close">×</button></div>
 <div class="reqLabel">Requirement</div>
 <div class="reqText" id="popReq"></div>
 <div class="sheetReward"><span>Your reward</span><b id="popReward"></b></div>
-<a class="start" id="popStart" href="#" target="_blank" rel="noopener">Start Offer →</a>
-<div class="sheetNote">Complete the steps exactly as described so your reward can be verified.</div>
+<button type="button" class="start" id="popStart">Start Offer →</button>
+<div class="sheetNote">🛡️ Protected by <b>GiftCash Shield</b> — a quick device &amp; country check runs before the offer opens. Complete the steps exactly as described so your reward can be verified.</div>
 </div></div>
+<div class="overlay" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+<div class="sheet">
+<div class="sheetTop"><h3 id="authTitle">👤 Promoter account</h3><button type="button" class="x" id="authClose" aria-label="Close">×</button></div>
+<div class="authTabs"><button type="button" class="authTab on" id="tabSignup">Create account</button><button type="button" class="authTab" id="tabLogin">Login</button></div>
+<div class="cashField"><label>Username (your promoter name)</label><input id="authUsername" type="text" placeholder="e.g. rahim" autocomplete="username" spellcheck="false"></div>
+<div class="cashField"><label>Password</label><input id="authPassword" type="password" placeholder="Minimum 8 characters" autocomplete="current-password"></div>
+<button type="button" class="start" id="authSubmit">Create account →</button>
+<div class="cashMsg" id="authMsg"></div>
+<div class="sheetNote">After creating your account you get your own promoter link — <b>giftcash.fun/?s1=yourname</b> — promote it, balance grows here, cash out to LTC.</div>
+</div></div>
+<div class="overlay" id="cashOverlay" role="dialog" aria-modal="true" aria-labelledby="cashTitle">
+<div class="sheet">
+<div class="sheetTop"><h3 id="cashTitle">💸 Cash Out</h3><button type="button" class="x" id="cashClose" aria-label="Close">×</button></div>
+<div class="sheetReward"><span>Your balance</span><b id="cashBalance">$0.00</b></div>
+<div class="cashField"><label>Amount (USD) — any amount</label><input id="cashAmount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" autocomplete="off"></div>
+<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="cashAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
+<button type="button" class="start" id="cashSubmit">Request Withdraw →</button>
+<div class="cashMsg" id="cashMsg"></div>
+<div class="sheetNote">Your request goes to the admin panel. Admin checks it and sends the payment to your LTC address.</div>
+</div></div>
+${shieldOverlayHtml(country)}
 <script>
+(function(){var g=document.getElementById('offersGrid'),bG=document.getElementById('viewGrid'),bL=document.getElementById('viewList');if(!g||!bG||!bL)return;
+function setView(v){var list=v==='list';g.classList.toggle('listView',list);bG.classList.toggle('on',!list);bL.classList.toggle('on',list);try{localStorage.setItem('gc_view',v);}catch(e){}}
+bG.addEventListener('click',function(){setView('grid');});bL.addEventListener('click',function(){setView('list');});
+try{if(localStorage.getItem('gc_view')==='list')setView('list');}catch(e){}})();
 var overlay=document.getElementById('overlay');
 function closePop(){overlay.classList.remove('open');document.body.style.overflow='';}
 document.querySelectorAll('.offer').forEach(function(el){
@@ -523,8 +995,9 @@ document.querySelectorAll('.offer').forEach(function(el){
     document.getElementById('popName').textContent=el.dataset.name||'';
     document.getElementById('popReq').textContent=el.dataset.req||'';
     document.getElementById('popReward').textContent=el.dataset.reward||'';
-    document.getElementById('popStart').href=el.dataset.link||'#';
+    shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
     document.getElementById('popCat').textContent=el.dataset.cat||'Offer';
+    var pcEl=document.getElementById('popCountry');pcEl.textContent=el.dataset.country||'';pcEl.style.display=el.dataset.country?'':'none';
     document.getElementById('popRewardChip').textContent=el.dataset.reward||'';
     document.getElementById('popInitial').textContent=(el.dataset.name||'G').slice(0,1).toUpperCase();
     var cov=document.getElementById('popCover');
@@ -538,18 +1011,151 @@ document.querySelectorAll('.offer').forEach(function(el){
 document.getElementById('popClose').addEventListener('click',closePop);
 overlay.addEventListener('click',function(e){if(e.target===overlay)closePop();});
 document.addEventListener('keydown',function(e){if(e.key==='Escape')closePop();});
-var pc=document.getElementById('progressCard');
-if(pc&&pc.dataset.s1){
-  var shownDone=Number(pc.dataset.completed||0), lastId=pc.dataset.last||'';
-  var toast=document.getElementById('toast'), toastTimer=null;
-  function showToast(title,sub){
-    toast.innerHTML='';
-    toast.appendChild(document.createTextNode(title));
-    if(sub){var sm=document.createElement('small');sm.textContent=sub;toast.appendChild(sm);}
-    toast.classList.add('show');
-    clearTimeout(toastTimer);toastTimer=setTimeout(function(){toast.classList.remove('show');},6000);
+${shieldScript()}
+document.getElementById('shieldBack').addEventListener('click',closeShield);
+document.getElementById('popStart').addEventListener('click',function(){
+  if(!shieldLink)return;
+  if(shieldLink.indexOf('/p/')===0){location.href=shieldLink;return;}
+  closePop();runShield(shieldLink,shieldName);
+});
+var toastEl=document.getElementById('toast'), toastQueue=[], toastBusy=false;
+function showNextToast(){
+  if(toastBusy||!toastQueue.length)return;
+  toastBusy=true;
+  var item=toastQueue.shift();
+  toastEl.innerHTML='';
+  toastEl.appendChild(document.createTextNode(item.title));
+  if(item.sub){var sm=document.createElement('small');sm.textContent=item.sub;toastEl.appendChild(sm);}
+  toastEl.classList.add('show');
+  setTimeout(function(){
+    toastEl.classList.remove('show');
+    setTimeout(function(){toastBusy=false;showNextToast();},480);
+  },4600);
+}
+function queueToast(title,sub){toastQueue.push({title:title,sub:sub});showNextToast();}
+var tickTrack=document.getElementById('tickTrack'), liveTicker=document.getElementById('liveTicker');
+var seenLeadIds={};
+try{JSON.parse(liveTicker.dataset.ids||'[]').forEach(function(id){if(id)seenLeadIds[id]=1;});}catch(e){}
+function tickItemEl(t){
+  var item=document.createElement('span');item.className='tickItem';
+  var av=document.createElement('span');av.className='tickAvatar';av.textContent=(t.user||'?').slice(0,1).toUpperCase();
+  var who=document.createElement('b');who.textContent=t.user||'Admin';
+  var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=t.offer||'an offer';
+  var amt=document.createElement('b');amt.className='tickAmt';amt.textContent='+$'+t.amount;
+  item.appendChild(av);item.appendChild(who);
+  item.appendChild(document.createTextNode(' completed '));
+  item.appendChild(offer);item.appendChild(document.createTextNode(' '));item.appendChild(amt);
+  return item;
+}
+function renderTicker(leads){
+  if(!tickTrack)return;
+  tickTrack.innerHTML='';
+  var list=leads.length?leads:[null];
+  for(var round=0;round<2;round++){
+    list.forEach(function(t){
+      if(t){tickTrack.appendChild(tickItemEl(t));}
+      else{var e=document.createElement('span');e.className='tickItem tickEmpty';
+        e.textContent='Live completions will appear here — complete an offer to be the first!';tickTrack.appendChild(e);}
+      var dot=document.createElement('span');dot.className='tickDot';dot.textContent='•';tickTrack.appendChild(dot);
+    });
   }
-  function poll(){
+  tickTrack.style.animationDuration=Math.max(18,leads.length*7)+'s';
+}
+function pollLive(){
+  fetch('/api/live',{headers:{accept:'application/json'}})
+  .then(function(r){return r.json();}).then(function(d){
+    if(!d||!Array.isArray(d.leads))return;
+    var fresh=d.leads.filter(function(t){return t.id&&!seenLeadIds[t.id];});
+    d.leads.forEach(function(t){if(t.id)seenLeadIds[t.id]=1;});
+    renderTicker(d.leads);
+    fresh.reverse().forEach(function(t){
+      queueToast('🎉 '+(t.user||'Admin')+' — Offer completed! +$'+t.amount,(t.offer||'Reward')+(t.country?' • '+t.country:''));
+    });
+  }).catch(function(){});
+}
+setInterval(pollLive,5000);
+var pc=document.getElementById('progressCard');
+var authOverlay=document.getElementById('authOverlay'),authMode='signup';
+function openAuth(mode){authMode=mode;
+  document.getElementById('tabSignup').classList.toggle('on',mode==='signup');
+  document.getElementById('tabLogin').classList.toggle('on',mode==='login');
+  document.getElementById('authSubmit').textContent=mode==='signup'?'Create account →':'Login →';
+  var m=document.getElementById('authMsg');m.textContent='';m.className='cashMsg';
+  authOverlay.classList.add('open');document.body.style.overflow='hidden';}
+function closeAuth(){authOverlay.classList.remove('open');document.body.style.overflow='';}
+document.getElementById('tabSignup').addEventListener('click',function(){openAuth('signup');});
+document.getElementById('tabLogin').addEventListener('click',function(){openAuth('login');});
+document.getElementById('authClose').addEventListener('click',closeAuth);
+authOverlay.addEventListener('click',function(e){if(e.target===authOverlay)closeAuth();});
+var sb=document.getElementById('signupBtn');if(sb)sb.addEventListener('click',function(){openAuth('signup');});
+var lb=document.getElementById('loginBtn2');if(lb)lb.addEventListener('click',function(){openAuth('login');});
+var mp=document.getElementById('myPageBtn');if(mp)mp.addEventListener('click',function(){
+  var a=document.getElementById('accountRow').dataset.account;location.href='/?s1='+encodeURIComponent(a);});
+var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){
+  var link='https://giftcash.fun/?s1='+encodeURIComponent(pc.dataset.s1);
+  if(navigator.clipboard)navigator.clipboard.writeText(link);
+  cm.textContent='✅ Link copied!';setTimeout(function(){cm.textContent='🔗 Copy my link';},2200);});
+var lo=document.getElementById('logoutBtn2');if(lo)lo.addEventListener('click',function(){
+  fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+  .then(function(){location.href='/';}).catch(function(){location.href='/';});});
+document.getElementById('authSubmit').addEventListener('click',function(){
+  var msg=document.getElementById('authMsg');
+  var username=document.getElementById('authUsername').value.trim();
+  var password=document.getElementById('authPassword').value;
+  if(!username){msg.textContent='Enter a username.';msg.className='cashMsg err';return;}
+  if(password.length<8){msg.textContent='Password must be at least 8 characters.';msg.className='cashMsg err';return;}
+  var btn=this;btn.disabled=true;msg.textContent='Please wait…';msg.className='cashMsg';
+  fetch('/api/account/'+authMode,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username,password:password})})
+  .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+  .then(function(x){btn.disabled=false;
+    if(!x.ok){msg.textContent=x.d.error||'Failed — try again.';msg.className='cashMsg err';return;}
+    msg.textContent='✅ Welcome, '+x.d.username+'! Opening your page…';msg.className='cashMsg ok';
+    setTimeout(function(){location.href='/?s1='+encodeURIComponent(x.d.username);},700);
+  }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
+});
+var cashOverlay=document.getElementById('cashOverlay');
+function fmtMoney(n){return '$'+(Math.round((Number(n)||0)*100)/100).toFixed(2);}
+function setBalance(b,pending){
+  var el=document.getElementById('balanceAmt');if(el)el.textContent=fmtMoney(b);
+  var cb=document.getElementById('cashBalance');if(cb)cb.textContent=fmtMoney(b);
+  if(pc)pc.dataset.balance=(Math.round((Number(b)||0)*100)/100).toFixed(2);
+  var sub=document.getElementById('balanceSub');
+  if(sub&&pc&&pc.dataset.s1&&pending!==undefined)sub.textContent=Number(pending)>0?('⏳ '+fmtMoney(pending)+' withdraw pending — admin will check and pay.'):'Earned from completed offers under your promoter link.';
+}
+function closeCash(){cashOverlay.classList.remove('open');document.body.style.overflow='';}
+var cashBtn=document.getElementById('cashOutBtn');
+if(cashBtn)cashBtn.addEventListener('click',function(){
+  var msg=document.getElementById('cashMsg');msg.textContent='';msg.className='cashMsg';
+  setBalance(pc?pc.dataset.balance:0);
+  if(!pc||!pc.dataset.s1){msg.textContent='Open your promoter link (giftcash.fun/?s1=yourname) first — balance and cash out work under your promoter name.';msg.className='cashMsg err';}
+  cashOverlay.classList.add('open');document.body.style.overflow='hidden';
+});
+document.getElementById('cashClose').addEventListener('click',closeCash);
+cashOverlay.addEventListener('click',function(e){if(e.target===cashOverlay)closeCash();});
+document.getElementById('cashSubmit').addEventListener('click',function(){
+  var msg=document.getElementById('cashMsg');
+  var amount=Number(document.getElementById('cashAmount').value);
+  var address=document.getElementById('cashAddress').value.trim();
+  var s1=pc?pc.dataset.s1:'';
+  if(!s1){msg.textContent='Open your promoter link first.';msg.className='cashMsg err';return;}
+  if(!isFinite(amount)||amount<=0){msg.textContent='Enter any amount above $0.';msg.className='cashMsg err';return;}
+  if(!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';return;}
+  var btn=this;btn.disabled=true;msg.textContent='Sending request…';msg.className='cashMsg';
+  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:s1,amount:amount,ltc_address:address})})
+  .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+  .then(function(x){
+    btn.disabled=false;
+    if(!x.ok){msg.textContent=x.d.error||'Request failed — try again.';msg.className='cashMsg err';
+      if(x.d.error&&x.d.error.indexOf('Login to your promoter account')===0){setTimeout(function(){closeCash();openAuth('login');},1400);}
+      return;}
+    setBalance(x.d.balance,x.d.pending);
+    msg.textContent='✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
+    document.getElementById('cashAmount').value='';
+    setTimeout(closeCash,2600);
+  }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
+});
+if(pc&&pc.dataset.s1){
+  function pollProgress(){
     fetch('/api/progress?s1='+encodeURIComponent(new URLSearchParams(location.search).get('s1')||''),{headers:{accept:'application/json'}})
     .then(function(r){return r.json();}).then(function(d){
       if(!d||typeof d.completed!=='number')return;
@@ -557,13 +1163,10 @@ if(pc&&pc.dataset.s1){
       document.getElementById('progressText').textContent=d.completed+'/'+goal+' offers completed';
       document.getElementById('barFill').style.width=Math.min(100,Math.round(d.completed/goal*100))+'%';
       document.getElementById('progressSub').textContent=d.completed>=goal?'✅ Goal complete — great job!':'Complete '+(goal-d.completed)+' more offer'+(goal-d.completed===1?'':'s')+' to finish.';
-      if(d.completed>shownDone&&d.last_lead&&d.last_lead.lead_id!==lastId){
-        showToast('🎉 Offer completed! +$'+d.last_lead.payout,(d.last_lead.offer_name||'Reward')+' • '+d.completed+'/'+goal+' done');
-      }
-      shownDone=d.completed;if(d.last_lead)lastId=d.last_lead.lead_id;
+      if(typeof d.balance==='number')setBalance(d.balance,d.pending);
     }).catch(function(){});
   }
-  setInterval(poll,5000);
+  setInterval(pollProgress,5000);
 }
 </script>
 </body></html>`;
@@ -651,7 +1254,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
     <div class="stat"><small>Promoters</small><b class="g" id="statPromoters">0</b></div>
     <div class="stat"><small>Total leads</small><b class="b" id="statLeads">0</b></div>
     <div class="stat"><small>Total payout</small><b class="p" id="statPayout">$0.00</b></div>
-    <div class="stat"><small>Progress goal</small><b id="statGoal">1</b></div>
+    <div class="stat"><small>Pending cashouts</small><b class="g" id="statCashouts">0</b></div>
   </div>
 
   <div class="card postbackCard">
@@ -721,6 +1324,13 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
   </div>
 
   <div class="card">
+    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg></div><h2>Withdraw requests — Cash Out (LTC)</h2></div>
+    <div class="sub">Promoters request any amount from their balance. Check the request, send LTC to their address, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
+    <div class="msg" id="wdMsg"></div>
+    <div id="withdrawals" class="tableWrap"><span class="sub">No withdraw requests yet.</span></div>
+  </div>
+
+  <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg></div><h2>Recent leads</h2></div>
     <div id="leads" class="tableWrap"><span class="sub">No leads yet.</span></div>
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
@@ -745,7 +1355,7 @@ async function load(){
   $('statPromoters').textContent=(s.users||[]).length;
   $('statLeads').textContent=s.total_leads||0;
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
-  $('statGoal').textContent=s.progress_goal||1;
+  $('statCashouts').textContent=s.pending_withdrawals||0;
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
   $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
@@ -772,9 +1382,13 @@ async function load(){
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>Promoter</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout;return '<tr><td>'+esc(u.username)+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+    $('users').innerHTML='<table><tr><th>Promoter</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
+      s.users.map(u=>{const link='https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
+  if(s.withdrawals&&s.withdrawals.length){
+    $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>LTC address</th><th>Status</th><th>Action</th></tr>'+
+      s.withdrawals.map(w=>'<tr><td>'+esc(w.username)+'<br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b></td><td><code style="word-break:break-all">'+esc(w.ltc_address)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(w.ltc_address)+'">Copy address</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>').join('')+'</table>';
+  } else $('withdrawals').innerHTML='<span class="sub">No withdraw requests yet.</span>';
   if(s.leads&&s.leads.length){
     $('leads').innerHTML='<table><tr><th>Offer</th><th>Promoter</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
       s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>'+esc(l.s1||'-')+'</td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
@@ -805,6 +1419,17 @@ window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('users').addEventListener('click',e=>{const c=e.target.closest('[data-copy-user]');if(c){copyUserLink(c.dataset.copyUser);return}const d=e.target.closest('[data-del-user]');if(d)delUser(d.dataset.delUser)});
+async function decideWd(id,action){
+  if(!confirm(action==='paid'?'Mark this withdraw as PAID? Send the LTC first.':'Reject this withdraw? The amount returns to their balance.'))return;
+  try{await api('/api/withdrawals/decide',{method:'POST',body:JSON.stringify({id,action})});
+    $('wdMsg').innerHTML='<span class="ok">Done ✓ '+esc(action)+'</span>';load();}
+  catch(e){$('wdMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}
+}
+$('withdrawals').addEventListener('click',async e=>{
+  const cp=e.target.closest('[data-copy-ltc]');if(cp){await navigator.clipboard.writeText(cp.dataset.copyLtc);$('wdMsg').innerHTML='<span class="ok">LTC address copied ✓</span>';return}
+  const pd=e.target.closest('[data-wd-paid]');if(pd){decideWd(pd.dataset.wdPaid,'paid');return}
+  const rj=e.target.closest('[data-wd-reject]');if(rj)decideWd(rj.dataset.wdReject,'rejected');
+});
 $('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
   $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
@@ -822,17 +1447,113 @@ export default {
     const db = env.DB;
     if (!db) return new Response("DB binding missing", { status: 500 });
     await initDb(db);
+    await ensureAccountColumns(db);
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
     if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
 
+    if (url.pathname === "/api/live" && request.method === "GET") {
+      if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
+      return json({ leads: await liveLeads(db) });
+    }
+
     if (url.pathname === "/api/progress" && request.method === "GET") {
       if (!(await rateLimit(db, `progress:${ip}`, 120))) return json({ error: "rate limited" }, 429);
       const s1 = cap(url.searchParams.get("s1") || "", 64);
-      if (!/^[A-Za-z0-9_.-]{1,64}$/.test(s1)) return json({ completed: 0, goal: parseGoal(await getSetting(db, "progress_goal")), last_lead: null });
+      if (!/^[A-Za-z0-9_.-]{1,64}$/.test(s1)) return json({ completed: 0, goal: parseGoal(await getSetting(db, "progress_goal")), last_lead: null, balance: 0, earned: 0, pending: 0 });
       const prog = await userProgress(db, s1);
-      return json({ completed: prog.completed, goal: prog.goal, last_lead: prog.lastLead });
+      return json({ completed: prog.completed, goal: prog.goal, last_lead: prog.lastLead, balance: prog.balance, earned: prog.earned, pending: prog.pending });
+    }
+
+    if (url.pathname === "/api/account/signup" && request.method === "POST") {
+      if (!(await rateLimit(db, `signup:${ip}`, 20))) return json({ error: "Too many attempts — try again later" }, 429);
+      const body = await request.json().catch(() => ({}));
+      const username = cap(body.username || "", 64).trim();
+      const password = String(body.password || "");
+      if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username))
+        return json({ error: "Username: 2-64 characters, letters, numbers, _ . - only" }, 400);
+      if (password.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
+      const lower = username.toLowerCase();
+      const existing = await db.prepare(`SELECT username, pw_hash FROM users WHERE username_lower=?`)
+        .bind(lower).first().catch(() => null);
+      if (existing && existing.pw_hash)
+        return json({ error: "This username is taken — login instead" }, 409);
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      const hash = await pbkdf2(password, salt);
+      if (existing) {
+        // admin-created promoter claims their account
+        await db.prepare(`UPDATE users SET pw_salt=?, pw_hash=? WHERE username_lower=?`)
+          .bind(salt, hash, lower).run();
+      } else {
+        const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
+        await db.prepare(
+          `INSERT INTO users(username_lower,username,cut_percent,created_at,pw_salt,pw_hash) VALUES(?,?,?,?,?,?)`
+        ).bind(lower, username, generalCut, Date.now(), salt, hash).run();
+      }
+      const cookie = await makePromoterSession(db, lower);
+      return json({ ok: true, username: existing ? existing.username : username, link: `https://giftcash.fun/?s1=${encodeURIComponent(existing ? existing.username : username)}` }, 200, { "set-cookie": cookie });
+    }
+    if (url.pathname === "/api/account/login" && request.method === "POST") {
+      if (!(await rateLimit(db, `plogin:${ip}`, 20))) return json({ error: "Too many attempts — try again later" }, 429);
+      const body = await request.json().catch(() => ({}));
+      const username = cap(body.username || "", 64).trim();
+      const password = String(body.password || "");
+      const user = await db.prepare(`SELECT username, pw_salt, pw_hash FROM users WHERE username_lower=?`)
+        .bind(username.toLowerCase()).first().catch(() => null);
+      if (!user || !user.pw_hash)
+        return json({ error: "No account with this username — create account first" }, 401);
+      const calc = await pbkdf2(password, user.pw_salt);
+      if (!timingSafeEqual(calc, user.pw_hash)) return json({ error: "Wrong password" }, 401);
+      const cookie = await makePromoterSession(db, username.toLowerCase());
+      return json({ ok: true, username: user.username, link: `https://giftcash.fun/?s1=${encodeURIComponent(user.username)}` }, 200, { "set-cookie": cookie });
+    }
+    if (url.pathname === "/api/account/logout" && request.method === "POST") {
+      const cookie = request.headers.get("cookie") || "";
+      const m = cookie.match(/(?:^|;\s*)gc_promoter=([^;]+)/);
+      if (m) await db.prepare(`DELETE FROM promoter_sessions WHERE token_hash=?`)
+        .bind(await sha256hex(m[1])).run().catch(() => {});
+      return json({ ok: true }, 200, { "set-cookie": "gc_promoter=; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=0" });
+    }
+    if (url.pathname === "/api/account/me" && request.method === "GET") {
+      const account = await promoterFromCookie(request, db);
+      return json({ account: account ? { username: account.username, link: `https://giftcash.fun/?s1=${encodeURIComponent(account.username)}` } : null });
+    }
+
+    if (url.pathname === "/api/withdraw" && request.method === "POST") {
+      if (!(await rateLimit(db, `withdraw:${ip}`, 20))) return json({ error: "Too many requests — try again later" }, 429);
+      const body = await request.json().catch(() => ({}));
+      const s1 = cap(body.s1 || "", 64).trim();
+      if (!/^[A-Za-z0-9_.-]{1,64}$/.test(s1))
+        return json({ error: "Open your promoter link first (giftcash.fun/?s1=yourname)" }, 400);
+      const amount = money(body.amount);
+      if (!Number.isFinite(Number(body.amount)) || amount <= 0)
+        return json({ error: "Enter any amount above $0" }, 400);
+      const ltc = cap(body.ltc_address || "", 100).trim();
+      if (!validLtcAddress(ltc))
+        return json({ error: "Enter a valid LTC (Litecoin) address" }, 400);
+      const account = await promoterFromCookie(request, db);
+      if (!account || account.username_lower !== s1.toLowerCase())
+        return json({ error: "Login to your promoter account first, then cash out" }, 401);
+      const bal = await promoterBalance(db, s1);
+      if (!bal.registered)
+        return json({ error: "This promoter name is not registered — ask admin for your promoter link" }, 400);
+      if (amount > bal.balance)
+        return json({ error: `Amount is more than your balance ($${bal.balance.toFixed(2)})` }, 400);
+      const id = "w" + randToken(12);
+      await db.prepare(
+        `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at) VALUES(?,?,?,?,?,'pending',?)`
+      ).bind(id, s1.toLowerCase(), bal.username, amount, ltc, Date.now()).run();
+      const after = await promoterBalance(db, s1);
+      const notify = async () => {
+        const botToken = await getSetting(db, "bot_token");
+        const chatId = await getSetting(db, "chat_id");
+        if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
+        const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}\n🏦 <b>LTC:</b> <code>${escHtml(ltc)}</code>\n\nCheck it in the GiftCash admin panel.`;
+        await sendTelegram(botToken, chatId, text).catch(() => {});
+      };
+      if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
+      return json({ ok: true, id, balance: after.balance, pending: after.pending });
     }
 
     if (url.pathname === "/api/state" && request.method === "GET") {
@@ -845,7 +1566,7 @@ export default {
         `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,telegram_status,created_at FROM leads ORDER BY created_at DESC LIMIT 20`
       ).all();
       const usersRes = await db.prepare(
-        `SELECT username, cut_percent FROM users ORDER BY username_lower ASC`
+        `SELECT username, cut_percent, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
       const statsRes = await db.prepare(
         `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' GROUP BY lower(s1)`
@@ -855,11 +1576,20 @@ export default {
       ).first().catch(() => null);
       const stats = {};
       for (const r of statsRes.results || []) stats[r.u] = { leads: Number(r.c) || 0, total_payout: Number(r.total) || 0 };
-      const users = (usersRes.results || []).map((u) => ({
-        ...u,
-        leads: stats[String(u.username).toLowerCase()]?.leads || 0,
-        total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
-      }));
+      const wdRes = await db.prepare(
+        `SELECT id,username,amount,ltc_address,status,created_at,decided_at FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
+      ).all().catch(() => ({ results: [] }));
+      const withdrawals = wdRes.results || [];
+      const users = [];
+      for (const u of usersRes.results || []) {
+        const b = await promoterBalance(db, u.username);
+        users.push({
+          username: u.username, cut_percent: u.cut_percent, has_account: !!u.pw_hash,
+          leads: stats[String(u.username).toLowerCase()]?.leads || 0,
+          total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
+          earned: b.earned, balance: b.balance, pending: b.pending,
+        });
+      }
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
@@ -878,6 +1608,8 @@ export default {
         total_payout: totalsRow ? Number(totalsRow.total) || 0 : 0,
         postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
         users,
+        withdrawals,
+        pending_withdrawals: withdrawals.filter((w) => w.status === "pending").length,
         leads: results || [],
       });
     }
@@ -993,6 +1725,17 @@ export default {
         const anyOk = Object.values(results).some((v) => v === "sent");
         return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + Object.values(results).join("; ") }, anyOk ? 200 : 502);
       }
+      if (url.pathname === "/api/withdrawals/decide" && request.method === "POST") {
+        const id = cap(body.id || "", 64);
+        const action = body.action === "paid" ? "paid" : body.action === "rejected" ? "rejected" : "";
+        if (!id || !action) return json({ error: "Invalid request" }, 400);
+        const row = await db.prepare(`SELECT id, status FROM withdrawals WHERE id=?`).bind(id).first().catch(() => null);
+        if (!row) return json({ error: "Withdraw request not found" }, 404);
+        if (row.status !== "pending") return json({ error: "Already " + row.status }, 409);
+        await db.prepare(`UPDATE withdrawals SET status=?, decided_at=? WHERE id=? AND status='pending'`)
+          .bind(action, Date.now(), id).run();
+        return json({ ok: true, status: action });
+      }
       if (url.pathname === "/api/regen" && request.method === "POST") {
         await setSetting(db, "postback_secret", randToken(24));
         return json({ ok: true });
@@ -1031,18 +1774,25 @@ export default {
       } else {
         feed.configured = !!((await getSetting(db, "adblue_user_id")) && (await getSetting(db, "adblue_api_key")));
       }
-      const offerUrl = feed.offers.length ? "" : buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
+      for (const o of feed.offers) o.goLink = await makeProtectedLink(db, o.link, o.name, s1);
+      let offerUrl = feed.offers.length ? "" : buildOfferUrl(await getSetting(db, "offer_link"), s1, s2);
+      if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", s1);
       const progress = await userProgress(db, /^[A-Za-z0-9_.-]{1,64}$/.test(s1) ? s1 : "");
-      let ticker = [];
-      try {
-        const rows = await db.prepare(`SELECT l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout, u.cut_percent AS cut_percent FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1) ORDER BY l.created_at DESC LIMIT 12`).all();
-        ticker = (rows.results || []).map(r => ({
-          user: cap(r.s1 || "Someone", 32),
-          offer: cap(r.offer_name || "an offer", 60),
-          amount: displayPayout(r.payout || "0", r.cut_percent === null || r.cut_percent === undefined ? 0 : parseCutPercent(r.cut_percent)),
-        }));
-      } catch {}
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker }), { headers: htmlHeaders });
+      const ticker = await liveLeads(db);
+      const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+      const account = await promoterFromCookie(request, db);
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account }), { headers: htmlHeaders });
+    }
+    if (url.pathname.startsWith("/p/")) {
+      const token = cap(url.pathname.slice(3), 64);
+      if (!(await rateLimit(db, `shield:${ip}`, 120))) return new Response("rate limited", { status: 429 });
+      let row = null;
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
+        row = await db.prepare(`SELECT link, offer_name, created_at FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
+      const fresh = row && Date.now() - Number(row.created_at || 0) < 7 * 24 * 3600 * 1000;
+      if (!fresh) return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeaders });
+      const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+      return new Response(shieldPage({ link: row.link, name: row.offer_name || "Offer", country: visitorCountry }), { headers: htmlHeaders });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {
       return new Response(PAGE, { headers: htmlHeaders });

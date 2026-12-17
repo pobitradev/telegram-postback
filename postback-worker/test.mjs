@@ -5,6 +5,9 @@ const settings = new Map();
 const leads = new Map();
 const rate = new Map();
 const users = new Map();
+const clicks = new Map();
+const withdrawals = new Map();
+const promoterSessions = new Map();
 let telegramCalls = [];
 let feedCalls = [];
 
@@ -31,10 +34,15 @@ function stmt(sql) {
       if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
       if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
       if (sql.includes("FROM users")) return users.get(this._args[0]) || null;
+      if (sql.includes("FROM clicks")) return clicks.get(this._args[0]) || null;
+      if (sql.includes("FROM withdrawals") && sql.includes("WHERE id=?")) return withdrawals.get(this._args[0]) || null;
+      if (sql.includes("FROM promoter_sessions")) return promoterSessions.get(this._args[0]) || null;
       if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && !sql.includes("lower(s1)"))
         return { c: leads.size, total: [...leads.values()].reduce((a,l)=>a+(Number(l.payout)||0),0) };
-      if (sql.includes("COUNT(*)") && sql.includes("FROM leads"))
-        return { c: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()).length };
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads")) {
+        const mine = [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase());
+        return { c: mine.length, total: mine.reduce((a,l)=>a+(Number(l.payout)||0),0) };
+      }
       if (sql.includes("FROM leads") && sql.includes("lower(s1)")) {
         const mine = [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase());
         return mine.length ? mine[mine.length - 1] : null;
@@ -42,7 +50,11 @@ function stmt(sql) {
       return null;
     },
     async all() {
-      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].reverse().slice(0,12).map(l=>({s1:l.s1,offer_name:l.offer_name,payout:l.payout,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null})) };
+      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null})) };
+      if (sql.includes("FROM withdrawals") && sql.includes("username_lower=?"))
+        return { results: [...withdrawals.values()].filter(w => w.username_lower === this._args[0]) };
+      if (sql.includes("FROM withdrawals"))
+        return { results: [...withdrawals.values()].sort((a,b)=>(a.status==='pending'?0:1)-(b.status==='pending'?0:1) || b.created_at-a.created_at) };
       if (sql.includes("FROM users")) return { results: [...users.values()] };
       if (sql.includes("GROUP BY lower(s1)")) {
         const by = {};
@@ -62,8 +74,30 @@ function stmt(sql) {
         return { meta: { changes: 1 } };
       }
       else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
-      else if (sql.includes("INSERT INTO users")) users.set(this._args[0], { username: this._args[1], cut_percent: this._args[2] });
+      else if (sql.includes("INSERT INTO users")) {
+        const prev = users.get(this._args[0]) || {};
+        users.set(this._args[0], { username: this._args[1], cut_percent: this._args[2],
+          pw_salt: this._args[4] !== undefined ? this._args[4] : prev.pw_salt,
+          pw_hash: this._args[5] !== undefined ? this._args[5] : prev.pw_hash });
+      }
+      else if (sql.startsWith("UPDATE users SET pw_salt")) {
+        const u = users.get(this._args[2]); if (u) { u.pw_salt = this._args[0]; u.pw_hash = this._args[1]; }
+      }
+      else if (sql.includes("INSERT INTO promoter_sessions"))
+        promoterSessions.set(this._args[0], { username_lower: this._args[1], exp: this._args[2] });
+      else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
       else if (sql.startsWith("DELETE FROM users")) users.delete(this._args[0]);
+      else if (sql.includes("INSERT INTO withdrawals")) {
+        const [id, username_lower, username, amount, ltc_address, created_at] = this._args;
+        withdrawals.set(id, { id, username_lower, username, amount, ltc_address, status: "pending", created_at, decided_at: null });
+      }
+      else if (sql.startsWith("UPDATE withdrawals")) {
+        const w = withdrawals.get(this._args[2]);
+        if (w && w.status === "pending") { w.status = this._args[0]; w.decided_at = this._args[1]; }
+        else return { meta: { changes: 0 } };
+      }
+      else if (sql.startsWith("INSERT INTO clicks")) clicks.set(this._args[0], { token: this._args[0], link: this._args[1], offer_name: this._args[2], s1: this._args[3], created_at: this._args[4] });
+      else if (sql.startsWith("DELETE FROM clicks")) { for (const [k,v] of clicks) if (v.created_at < this._args[0]) clicks.delete(k); }
       return { meta: { changes: 1 } };
     },
   };
@@ -165,11 +199,15 @@ r = await worker.fetch(pb(secret, "100000126", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("s1=rahim telegram shows User rahim + $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
   telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
-// unknown s1 uses global cut (0 = full), no User line
+// unknown s1 uses global cut (0 = full), name shown as User
 r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("unknown s1 full payout, no User line", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.00") &&
-  !telegramCalls.at(-1).body.text.includes("User:</b>"));
+check("unknown s1 full payout + User unknown99", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.00") &&
+  telegramCalls.at(-1).body.text.includes("User:</b> unknown99"));
+// no username at all -> Admin in Telegram + live ticker
+r = await worker.fetch(pb(secret, "100000129", "1.00", ""), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+check("no username lead -> User Admin in Telegram", telegramCalls.at(-1).body.text.includes("User:</b> Admin"));
 // update user cut to 25, then delete
 r = await worker.fetch(post("/api/users", { username: "Rahim", cut_percent: 25 }, cookie), env, ctx);
 r = await worker.fetch(pb(secret, "100000128", "1.00", "rahim"), env, ctx);
@@ -195,7 +233,7 @@ r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 let html = await r.text();
 check("landing shows GiftCash + user chip, offers-setup (no keys yet), no Admin option",
   r.status === 200 && html.includes("GiftCash") && html.includes("rahim") && html.includes("Offers are being set up") &&
-  !html.includes('href="/admin"') && !html.includes(">Admin<"));
+  !html.includes('href="/admin"'));
 r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
 check("admin page at /admin promoter design + link copy", r.status === 200 && html.includes("Gift") && html.includes("Promoters &amp; their links") && html.includes("statPromoters") && html.includes("https://giftcash.fun/?s1="));
@@ -211,12 +249,26 @@ r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "
 check("offer link saved", r.status === 200);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
-check("landing View Offers carries s1=rahim", html.includes("View Offers") && html.includes("https://offers.example.com/wall?s1=rahim"));
+const ctaToken = (html.match(/href="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
+check("landing View Offers is protected /p/ link, real link hidden", html.includes("View Offers") && !!ctaToken && !html.includes("offers.example.com/wall"));
+r = await worker.fetch(req("/p/" + ctaToken, { headers: { "cf-ipcountry": "BD" } }), env, ctx);
+html = await r.text();
+check("shield page: GiftCash Shield + 8 checks + stored link with s1",
+  r.status === 200 && html.includes("GIFTCASH SHIELD") && html.includes("Protected Offer Link") &&
+  html.includes("Offer device compatibility") && html.includes("Automated browser detection") &&
+  html.includes("Country, IP & timezone check") && html.includes("Emulator detection") &&
+  html.includes("Device and screen signals") && html.includes("Deep browser fingerprint") &&
+  html.includes("8 layers") && html.includes("https://offers.example.com/wall?s1=rahim") &&
+  html.includes('data-cc="BD"') && html.includes("runShield"));
+r = await worker.fetch(req("/p/notarealtoken123"), env, ctx);
+check("unknown protected token -> expired page 410", r.status === 410 && (await r.text()).includes("expired"));
 // offer link without placeholder gets s1 appended
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", offer_link: "https://offers.example.com/wall" }, cookie2), env, ctx);
 r = await worker.fetch(req("/?s1=karim"), env, ctx);
 html = await r.text();
-check("landing appends s1 when no placeholder", html.includes("https://offers.example.com/wall?s1=karim"));
+const ctaToken2 = (html.match(/href="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
+check("landing appends s1 when no placeholder (stored server-side)",
+  !!ctaToken2 && clicks.get(ctaToken2)?.link === "https://offers.example.com/wall?s1=karim");
 // XSS in s1 is escaped / not reflected raw
 r = await worker.fetch(req("/?s1=" + encodeURIComponent("<script>alert(1)</script>")), env, ctx);
 html = await r.text();
@@ -249,7 +301,13 @@ check("offer cards: grid card + cover image + reward badge + popup hero image",
   html.includes('class="offers"') && html.includes('class="coverImg"') &&
   html.includes('src="https://img.example.com/a.png"') && html.includes('class="rewardBadge"') &&
   html.includes('id="popCover"') && html.includes('data-img="https://img.example.com/a.png"') &&
-  html.includes("View requirement"));
+  html.includes("Open Offer") && html.includes('class="oview openBtn"'));
+check("card symmetry: equal row height, fixed 2-line requirement, button pinned to bottom",
+  html.includes(".offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;align-items:stretch}") &&
+  html.includes("width:100%;height:100%") && html.includes("min-height:3em;margin-bottom:12px") &&
+  html.includes(".openBtn{display:flex;align-items:center;justify-content:center;gap:7px;min-height:46px;margin-top:auto"));
+check("no extra Tap Open Offer detail text (big heading is enough)",
+  !html.includes("Tap <b>Open Offer</b>") && !html.includes('class="lead"') && !html.includes('class="note"'));
 check("offer without image gets fallback cover (never blank)",
   html.includes("cover noImg") && html.includes("coverFallback"));
 check("second offer reward cut $1.25 + requirement in popup data",
@@ -261,6 +319,20 @@ check("unknown s1 sees full $1.00 reward", html.includes("$1.00"));
 check("warning box: VPN/proxy, bot, multiple account, repeat offer",
   html.includes("No VPN or proxy") && html.includes("No bots or automation") &&
   html.includes("One account only") && html.includes("Each offer once"));
+check("no visitor country -> no flag chip", !html.includes('class="flagChip"'));
+r = await worker.fetch(req("/?s1=rahim", { headers: { "cf-ipcountry": "US" } }), env, ctx);
+html = await r.text();
+check("visitor country flag on cards + heading + popup data",
+  html.includes('class="flagChip"') && html.includes("🇺🇸") && html.includes(">US</span>") &&
+  html.includes("for United States") && html.includes('data-country="🇺🇸 United States"') &&
+  html.includes('id="popCountry"'));
+r = await worker.fetch(req("/", { headers: { "cf-ipcountry": "XX" } }), env, ctx);
+html = await r.text();
+check("unknown country XX -> no flag chip", !html.includes('class="flagChip"'));
+check("grid/list view toggle icons + list view css/js",
+  html.includes('id="viewGrid"') && html.includes('id="viewList"') &&
+  html.includes("Grid view") && html.includes("List view") &&
+  html.includes("listView") && html.includes("gc_view"));
 
 // progress: goal setting, landing card, live endpoint, admin stats
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", progress_goal: 0 }, cookie2), env, ctx);
@@ -287,7 +359,26 @@ check("landing progress card 3/3 + bar + toast + poll",
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
 check("live ticker shows who completed + cut amount",
-  html.includes('class="ticker"') && html.includes("LIVE") && html.includes("rahim") && html.includes("completed"));
+  html.includes('class="ticker"') && html.includes("liveDot") && html.includes("rahim") && html.includes("completed"));
+check("live ticker: no-username lead shows Admin", html.includes("<b>Admin</b> completed"));
+check("normal sticky top bar, no floating pill",
+  html.includes("nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
+  !html.includes("nav{position:sticky;top:12px"));
+check("live leads right under GiftCash bar, green not red (BulletCash style)",
+  html.indexOf('id="liveTicker"') > html.indexOf("</nav>") &&
+  html.indexOf('id="liveTicker"') < html.indexOf('class="hero"') &&
+  html.includes(".liveBadge{flex:0 0 auto") && html.includes("color:#4ade80") &&
+  !html.includes("linear-gradient(135deg,#ef4444,#dc2626)"));
+check("live leads: glowing dot only (no LIVE text) + 5s poll + sequential toast queue",
+  !html.includes("LIVE LEADS") && !html.includes(">LIVE<") && html.includes('<span class="liveDot"></span></span>') &&
+  html.includes("animation:liveGlow") && html.includes('id="liveTicker"') &&
+  html.includes("/api/live") && html.includes("setInterval(pollLive,5000)") &&
+  html.includes("toastQueue") && html.includes("queueToast"));
+r = await worker.fetch(req("/api/live"), env, ctx);
+const live = await r.json();
+check("api/live returns username + Admin leads with cut amounts",
+  Array.isArray(live.leads) && live.leads.some(l => l.user === "rahim" && l.amount === "0.50") &&
+  live.leads.some(l => l.user === "Admin") && live.leads.every(l => l.id && l.offer));
 check("guest landing shows progress card 0/3 + steps, no poll s1", html.includes('id="progressCard"') && html.includes("0/3 offers completed") && html.includes("How it works"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
@@ -296,6 +387,116 @@ check("admin state goal 3 + rahim leads/earned stats",
   state.progress_goal === 3 && rahimRow.leads === 3 && rahimRow.total_payout === 3);
 check("admin state totals", state.total_leads === leads.size && state.total_payout > 0);
 check("recent leads carry promoter s1", state.leads.some(l => l.s1 === "rahim"));
+// Shield on landing: popup Start Offer -> protected link, overlay checks present
+r = await worker.fetch(req("/?s1=rahim", { headers: { "cf-ipcountry": "US" } }), env, ctx);
+html = await r.text();
+const offerToken = (html.match(/data-link="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
+check("offer card data-link is protected /p/ token, feed link hidden",
+  !!offerToken && !html.includes("offers.example.com/click") &&
+  clicks.get(offerToken)?.link.includes("s1=rahim"));
+check("shield auto-redirect countdown after checks + Back cancels",
+  html.includes("Redirecting to") && html.includes("tap Back to cancel") &&
+  html.includes("Open Offer Now") && html.includes("cancelShieldRedirect") &&
+  html.includes("shieldTimer=setInterval(tick,1000)") && html.includes("location.href=link"));
+check("landing shield overlay + honest checks + Start button wiring",
+  html.includes('id="shieldOverlay"') && html.includes("GIFTCASH SHIELD") &&
+  html.includes("navigator.webdriver") && html.includes("Emulator detection") &&
+  html.includes("GiftCash Shield") && html.includes('id="popStart"') &&
+  html.includes("Open Offer Now") && html.includes("Blocked"));
+
+// promoter account: guest sees Create account/Login, rahim claims account, new promoter self-signup
+r = await worker.fetch(req("/"), env, ctx);
+html = await r.text();
+check("guest account buttons + auth popup", html.includes('id="signupBtn">Create account') &&
+  html.includes('id="loginBtn2">Login') && html.includes('id="authOverlay"') &&
+  html.includes("/api/account/") && html.includes("giftcash.fun/?s1=yourname"));
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }), env, ctx);
+check("cashout without account login 401", r.status === 401);
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "short" }), env, ctx);
+check("signup short password rejected", r.status === 400);
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123" }), env, ctx);
+const pcookie = (r.headers.get("set-cookie") || "").split(";")[0];
+let acct = await r.json();
+check("rahim claims admin-created account + own link + cookie",
+  r.status === 200 && acct.username === "rahim" && acct.link === "https://giftcash.fun/?s1=rahim" &&
+  pcookie.startsWith("gc_promoter=") && users.get("rahim").cut_percent === 50);
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "otherpass123" }), env, ctx);
+check("taken username signup 409", r.status === 409);
+r = await worker.fetch(post("/api/account/login", { username: "rahim", password: "wrongpass" }), env, ctx);
+check("promoter wrong login 401", r.status === 401);
+r = await worker.fetch(post("/api/account/login", { username: "rahim", password: "rahimpass123" }), env, ctx);
+check("promoter login ok", r.status === 200);
+r = await worker.fetch(req("/api/account/me", { headers: { cookie: pcookie } }), env, ctx);
+check("account me returns rahim link", (await r.json()).account?.username === "rahim");
+r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("own page: Copy my link + Logout", html.includes('id="copyMyLinkBtn"') && html.includes("Copy my link") && html.includes('id="logoutBtn2"'));
+r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123" }), env, ctx);
+acct = await r.json();
+check("new promoter self-signup gets own link, general cut snapshot",
+  r.status === 200 && acct.link === "https://giftcash.fun/?s1=karim" && users.has("karim"));
+
+// balance + cashout: rahim earned 3 leads x $1.00 at cut 50 = $1.50 balance
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+check("balance card in progress place: $1.50 + Cash Out button + popup LTC",
+  html.includes("Your balance") && html.includes('id="balanceAmt">$1.50') &&
+  html.includes('id="cashOutBtn">Cash Out') && html.includes('id="cashOverlay"') &&
+  html.includes("Amount (USD) — any amount") && html.includes("LTC (Litecoin) address") &&
+  html.includes("Request Withdraw") && html.includes("/api/withdraw"));
+check("progress bar still under balance", html.includes("3/3 offers completed") && html.indexOf("Your balance") < html.indexOf("Your progress"));
+r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+prog = await r.json();
+check("progress api balance 1.50 earned 1.50 pending 0", prog.balance === 1.5 && prog.earned === 1.5 && prog.pending === 0);
+const LTC = "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0, ltc_address: LTC }, pcookie), env, ctx);
+check("withdraw $0 rejected (any amount above 0)", r.status === 400);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 99, ltc_address: LTC }, pcookie), env, ctx);
+check("withdraw over balance rejected", r.status === 400 && (await r.json()).error.includes("more than your balance"));
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "not-an-address" }, pcookie), env, ctx);
+check("bad LTC address rejected", r.status === 400);
+r = await worker.fetch(post("/api/withdraw", { s1: "ghost99", amount: 0.5, ltc_address: LTC }), env, ctx);
+check("withdraw as someone else / unregistered 401", r.status === 401);
+const tgBeforeWd = telegramCalls.length;
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx);
+let wd = await r.json();
+await new Promise((res) => setTimeout(res, 50));
+check("any-amount withdraw $0.37 pending, balance $1.13, telegram to admin",
+  r.status === 200 && wd.balance === 1.13 && wd.pending === 0.37 &&
+  telegramCalls.length === tgBeforeWd + 1 && telegramCalls.at(-1).body.text.includes("Withdraw request") &&
+  telegramCalls.at(-1).body.text.includes("$0.37"));
+r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
+state = await r.json();
+check("admin state: pending withdrawal + rahim balance/pending",
+  state.pending_withdrawals === 1 && state.withdrawals[0].status === "pending" &&
+  state.withdrawals[0].ltc_address === LTC &&
+  state.users.find(u=>u.username==="rahim").balance === 1.13);
+r = await worker.fetch(req("/admin"), env, ctx);
+html = await r.text();
+check("admin withdraw card + Mark paid/Reject + pending stat",
+  html.includes("Withdraw requests") && html.includes("Mark paid") && html.includes("data-wd-reject") &&
+  html.includes('id="statCashouts"') && html.includes("/api/withdrawals/decide"));
+r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }), env, ctx);
+check("unauth decide 401", r.status === 401);
+r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "rejected" }, cookie2), env, ctx);
+check("admin reject ok, balance restored $1.50", r.status === 200);
+r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+prog = await r.json();
+check("after reject balance back 1.50 pending 0", prog.balance === 1.5 && prog.pending === 0);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 1.5, ltc_address: "LepRWK7F5RLjvcaYzDuUJQzPQZ6F1QvLkM" }, pcookie), env, ctx);
+wd = await r.json();
+check("full-balance withdraw legacy LTC ok, balance $0", r.status === 200 && wd.balance === 0);
+r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }, cookie2), env, ctx);
+check("admin mark paid ok", r.status === 200);
+r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }, cookie2), env, ctx);
+check("double decide 409", r.status === 409);
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+check("landing balance $0.00 after paid", html.includes('id="balanceAmt">$0.00'));
+r = await worker.fetch(req("/"), env, ctx);
+html = await r.text();
+check("guest balance card $0 + promoter-link note", html.includes("Your balance") &&
+  html.includes('id="balanceAmt">$0.00') && html.includes("Open your promoter link"));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
