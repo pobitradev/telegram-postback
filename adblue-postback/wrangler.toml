@@ -1,0 +1,8 @@
+name = "adblue-postback"
+compatibility_date = "2026-01-01"
+pages_build_output_dir = "."
+
+[[d1_databases]]
+binding = "DB"
+database_name = "adblue-postback-db"
+database_id = "c6e32729-9391-4c9e-ae60-f4e4bb3ea695"
