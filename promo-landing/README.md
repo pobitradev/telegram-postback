@@ -15,3 +15,6 @@ complete an offer, and the reward is confirmed via postback.
   secret is verified server-side, duplicate `lead_id` is ignored
 - No feed configured = honest setup state, never fake offers
 - Reward shown = offer payout × reward share % (set in admin)
+- Visitor flow: enter name/e-mail (no password) → activity page with
+  verification progress 0/1 → postback completion flips it to 1/1 and
+  shows the credited reward (auto-checks every 15s)

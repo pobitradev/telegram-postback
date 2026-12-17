@@ -57,6 +57,9 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS clicks (
       id TEXT PRIMARY KEY, offer_name TEXT, link TEXT NOT NULL, created_at INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS rate (bucket TEXT PRIMARY KEY, count INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS visitors (
+      vid TEXT PRIMARY KEY, name TEXT NOT NULL, email TEXT,
+      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`),
   ]);
 }
 async function getSetting(db, k) {
@@ -211,52 +214,111 @@ function deviceOf(request) {
 // ---------- Pages ----------
 const CSS = `
 *{box-sizing:border-box;margin:0;padding:0}
-body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#070b16;color:#e8edf7;min-height:100vh}
-.wrap{max-width:1080px;margin:0 auto;padding:20px 16px 60px}
-header{display:flex;align-items:center;gap:10px;padding:14px 0}
-.logo{width:40px;height:40px;border-radius:12px;background:linear-gradient(135deg,#2563eb,#06b6d4);display:flex;align-items:center;justify-content:center;font-weight:800;font-size:20px;color:#fff}
-.brand{font-size:20px;font-weight:800}.brand span{color:#38bdf8}
-.hero{text-align:center;padding:34px 10px 22px}
-.hero h1{font-size:clamp(28px,6vw,46px);line-height:1.15;font-weight:900}
-.hero h1 em{font-style:normal;color:#38bdf8}
-.hero p{color:#9fb0cc;margin:14px auto 0;max-width:560px;font-size:16px;line-height:1.55}
-.steps{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin:22px 0 6px}
-.step{background:#0e1628;border:1px solid #1c2a47;border-radius:14px;padding:12px 16px;font-size:14px;color:#c6d4ee}
-.step b{color:#38bdf8}
-h2{font-size:20px;margin:28px 0 14px}
-.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:14px}
-.card{background:#0e1628;border:1px solid #1c2a47;border-radius:18px;padding:16px;display:flex;flex-direction:column;gap:10px}
-.card img{width:56px;height:56px;border-radius:14px;object-fit:cover;background:#16223c}
-.card .name{font-weight:700;font-size:16px;line-height:1.3}
-.card .desc{color:#8fa3c4;font-size:13px;line-height:1.45;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-.tag{display:inline-block;align-self:flex-start;background:#13233f;color:#7dd3fc;border-radius:999px;padding:3px 10px;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.04em}
-.row{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:auto}
-.reward{font-size:20px;font-weight:900;color:#4ade80}
-.reward small{display:block;font-size:11px;color:#8fa3c4;font-weight:600}
-.btn{display:inline-block;background:linear-gradient(135deg,#2563eb,#0891b2);color:#fff;border:0;border-radius:12px;padding:11px 20px;font-weight:800;font-size:15px;cursor:pointer;text-decoration:none}
-.btn:hover{filter:brightness(1.12)}
-.empty{background:#0e1628;border:1px dashed #2a3d63;border-radius:18px;padding:36px 20px;text-align:center;color:#9fb0cc;line-height:1.6}
-.done{background:#0c1f16;border:1px solid #14532d;border-radius:14px;padding:14px 16px;margin-bottom:10px;font-size:14px}
-footer{color:#64748f;font-size:12px;line-height:1.6;text-align:center;padding:30px 10px 0}
-.panel{background:#0e1628;border:1px solid #1c2a47;border-radius:18px;padding:22px;max-width:560px;margin:30px auto}
-.panel h1{font-size:22px;margin-bottom:6px}.panel p{color:#9fb0cc;font-size:14px;line-height:1.55;margin-bottom:14px}
-label{display:block;font-size:13px;font-weight:700;color:#c6d4ee;margin:14px 0 6px}
-input,select{width:100%;background:#0a1222;border:1px solid #24365a;border-radius:12px;color:#e8edf7;padding:12px;font-size:15px}
+body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:radial-gradient(900px 500px at 50% -120px,#3b1030 0%,#0a0f22 55%);color:#eef2fb;min-height:100vh}
+.wrap{max-width:760px;margin:0 auto;padding:0 16px 50px}
+header{display:flex;align-items:center;gap:12px;padding:16px 4px;border-bottom:1px solid #1b2547;margin:0 -16px;padding-left:20px;padding-right:20px;background:rgba(10,15,34,.85)}
+.logo{width:44px;height:44px;border-radius:13px;background:linear-gradient(135deg,#f43f5e,#e11d48);display:flex;align-items:center;justify-content:center;font-size:24px;box-shadow:0 6px 22px rgba(244,63,94,.45)}
+.brand{font-size:21px;font-weight:800;letter-spacing:.01em}.brand span{color:#fb7185}
+.steps{display:flex;align-items:flex-start;justify-content:center;gap:0;margin:30px auto 24px;max-width:560px}
+.stepitem{display:flex;flex-direction:column;align-items:center;gap:8px;width:110px;text-align:center}
+.stepnum{width:38px;height:38px;border-radius:50%;background:#1c2749;color:#8b98b8;display:flex;align-items:center;justify-content:center;font-weight:800;font-size:16px}
+.stepitem.active .stepnum{background:linear-gradient(135deg,#f43f5e,#e11d48);color:#fff;box-shadow:0 6px 20px rgba(244,63,94,.5)}
+.stepitem.stepdone .stepnum{background:#14532d;color:#4ade80}
+.steplabel{font-size:13px;color:#7c8aad;font-weight:600}
+.stepitem.active .steplabel{color:#fff}
+.stepline{flex:1;height:2px;background:#26335c;margin-top:19px;border-radius:2px;min-width:24px}
+.maincard{background:linear-gradient(180deg,#131c3a,#0e1730);border:1px solid #22315e;border-radius:26px;padding:30px 24px;box-shadow:0 24px 60px rgba(0,0,0,.45)}
+.pill{display:inline-flex;align-items:center;gap:8px;background:rgba(244,63,94,.14);color:#fb7185;border-radius:999px;padding:7px 16px;font-size:14px;font-weight:700}
+.pill i{width:8px;height:8px;border-radius:50%;background:#f43f5e;display:inline-block}
+.center{text-align:center}
+.gifticon{width:96px;height:96px;margin:22px auto 6px;border-radius:24px;background:radial-gradient(circle at 35% 30%,#2a3a6e,#141f42);border:1px solid #2b3c6e;display:flex;align-items:center;justify-content:center;font-size:52px}
+h1{font-size:clamp(28px,6vw,38px);font-weight:900;line-height:1.15;margin:14px 0 10px}
+.sub{color:#9aa9c9;font-size:16px;line-height:1.55;max-width:480px;margin:0 auto}
+label{display:block;font-size:12px;font-weight:800;letter-spacing:.12em;color:#8b98b8;margin:26px 0 8px;text-align:left}
+input,select{width:100%;background:#0b1330;border:1.5px solid #f43f5e;border-radius:16px;color:#fff;padding:16px 18px;font-size:17px;outline:none}
+input::placeholder{color:#5f6f94}
+select{border-color:#2b3c6e}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:10px;background:linear-gradient(135deg,#fb4d6d,#e11d48);color:#fff;border:0;border-radius:16px;padding:16px 28px;font-weight:800;font-size:17px;cursor:pointer;text-decoration:none;box-shadow:0 10px 28px rgba(225,29,72,.4)}
+.btn:hover{filter:brightness(1.1)}
+.btn.full{width:100%;margin-top:18px}
+.continue{display:block;text-align:center;color:#fb7185;font-weight:700;font-size:16px;margin-top:22px;text-decoration:none}
+.trust{display:flex;justify-content:center;gap:34px;flex-wrap:wrap;margin:24px 0 4px;color:#aebadd;font-size:15px}
+.trust b{color:#fb7185}
+.features{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:22px}
+.feature{background:#101a38;border:1px solid #22315e;border-radius:18px;padding:18px 12px;text-align:center}
+.feature b{display:block;font-size:16px;margin-bottom:5px}
+.feature span{color:#8b98b8;font-size:13px}
+@media(max-width:560px){.features{grid-template-columns:1fr 1fr 1fr;gap:8px}.feature b{font-size:14px}.feature span{font-size:11px}.maincard{padding:24px 18px}}
+.welcome-row{display:flex;gap:18px;align-items:flex-start}
+.welcome-icon{width:92px;height:92px;flex:0 0 92px;border-radius:22px;background:radial-gradient(circle at 35% 30%,#14532d,#0e2a1c);border:1px solid #1d5c3a;display:flex;align-items:center;justify-content:center;font-size:48px}
+@media(max-width:560px){.welcome-icon{width:70px;height:70px;flex-basis:70px;font-size:36px}}
+.progressbox{background:#0b1330;border:1px solid #22315e;border-radius:18px;padding:18px;margin-top:24px}
+.progresshead{display:flex;justify-content:space-between;font-size:16px;color:#aebadd}
+.progresshead b{color:#fb7185}
+.bar{height:10px;background:#26335c;border-radius:99px;margin:14px 0 12px;overflow:hidden}
+.bar i{display:block;height:100%;background:linear-gradient(90deg,#fb4d6d,#e11d48);border-radius:99px;transition:width .6s}
+.bar i.full{background:linear-gradient(90deg,#22c55e,#4ade80)}
+.progressnote{color:#8b98b8;font-size:14px}
+.howto{margin-top:22px;display:flex;flex-direction:column;gap:16px}
+.howto div{display:flex;gap:14px;align-items:center;font-size:16px;color:#dbe4f7}
+.howto b{width:34px;height:34px;flex:0 0 34px;border-radius:10px;background:rgba(244,63,94,.16);color:#fb7185;display:flex;align-items:center;justify-content:center}
+.offer{background:linear-gradient(180deg,#131c3a,#0e1730);border:1px solid #22315e;border-radius:24px;padding:22px;margin-top:18px}
+.offer-top{display:flex;gap:18px}
+.offer img,.offer .oicon{width:92px;height:92px;flex:0 0 92px;border-radius:20px;object-fit:cover;background:#1a2750;display:flex;align-items:center;justify-content:center;font-size:40px;font-weight:900;color:#fb7185}
+@media(max-width:560px){.offer img,.offer .oicon{width:72px;height:72px;flex-basis:72px}}
+.offer .name{font-size:21px;font-weight:800;line-height:1.3}
+.offer .desc{color:#9aa9c9;font-size:15px;line-height:1.5;margin-top:7px}
+.offer .reward{color:#4ade80;font-weight:900;font-size:17px;margin-top:9px}
+.offer-foot{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid #22315e;margin-top:18px;padding-top:16px;flex-wrap:wrap}
+.avail{color:#aebadd;font-size:15px;display:flex;align-items:center;gap:9px}
+.avail i{width:10px;height:10px;border-radius:50%;background:#22c55e;display:inline-block;box-shadow:0 0 10px #22c55e}
+.empty{background:#101a38;border:1px dashed #2b3c6e;border-radius:22px;padding:36px 22px;text-align:center;color:#9aa9c9;line-height:1.65;margin-top:18px}
+.done{background:#0c2417;border:1px solid #166534;border-radius:18px;padding:18px;margin-top:18px;font-size:16px;line-height:1.55}
+.done b{color:#4ade80}
+footer{color:#64748f;font-size:12px;line-height:1.65;text-align:center;padding:30px 10px 0}
+.panel{background:#101a38;border:1px solid #22315e;border-radius:22px;padding:24px;max-width:560px;margin:30px auto}
+.panel h1{font-size:23px}.panel p{color:#9aa9c9;font-size:14px;line-height:1.55;margin-bottom:12px}
+.panel label{letter-spacing:0;text-transform:none;font-size:13px;color:#c6d4ee;margin:14px 0 6px}
+.panel input{border-color:#2b3c6e;padding:12px;font-size:15px;border-radius:12px}
+.panel .btn{padding:12px 20px;font-size:15px;border-radius:12px}
 .hint{font-size:12px;color:#64748f;margin-top:5px;line-height:1.5}
 .msg{background:#13233f;border:1px solid #1d4ed8;border-radius:12px;padding:12px;font-size:14px;margin-bottom:14px;word-break:break-all}
 .err{background:#2a1215;border-color:#991b1b}
 table{width:100%;border-collapse:collapse;font-size:13px}
-td,th{padding:8px 6px;border-bottom:1px solid #1c2a47;text-align:left;word-break:break-word}
+td,th{padding:8px 6px;border-bottom:1px solid #22315e;text-align:left;word-break:break-word}
+h2{font-size:20px;margin:26px 0 6px}
 `;
 
 function layout(title, body) {
   return `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${esc(title)}</title><meta name="description" content="Complete offers and earn rewards with AdBlue Media.">
+<title>${esc(title)}</title><meta name="description" content="Complete activities and earn rewards with AdBlue Rewards.">
 <style>${CSS}</style></head><body><div class="wrap">${body}</div></body></html>`;
 }
 
-async function landingPage(request, env) {
+const BRAND = "AdBlue Rewards";
+function stepsBar(active) {
+  const items = [[1, "Enter Name"], [2, "Select Activity"], [3, "Get Reward"]];
+  return `<div class="steps">${items.map(([n, label], i) =>
+    `${i ? `<div class="stepline"></div>` : ""}<div class="stepitem ${n === active ? "active" : n < active ? "stepdone" : ""}">
+      <div class="stepnum">${n < active ? "✓" : n}</div><div class="steplabel">${label}</div></div>`).join("")}</div>`;
+}
+function brandHeader() {
+  return `<header><div class="logo">🎁</div><div class="brand">AdBlue <span>Rewards</span></div></header>`;
+}
+async function getVisitor(db, vid) {
+  if (!vid) return null;
+  return db.prepare(`SELECT vid,name,email FROM visitors WHERE vid=?`).bind(vid).first();
+}
+async function visitorProgress(db, vid) {
+  const rows = await db.prepare(`SELECT offer_name,payout,created_at FROM completions WHERE s1=? ORDER BY created_at DESC LIMIT 20`).bind(vid).all();
+  const list = rows.results || [];
+  const share = Math.max(1, Math.min(100, parseFloat(await getSetting(db, "reward_share")) || 50));
+  const reward = list.reduce((sum, r) => sum + (parseFloat(r.payout) || 0) * share / 100, 0);
+  return { count: list.length, done: list.length >= 1, reward, list, share };
+}
+
+async function landingPage(request, env, errMsg = "") {
   const db = env.DB;
   let vid = visitorId(request);
   const setCookies = [];
@@ -264,55 +326,155 @@ async function landingPage(request, env) {
     vid = randToken(18);
     setCookies.push(`vid=${vid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${365 * 24 * 3600}`);
   }
+  const visitor = await getVisitor(db, vid);
+  const body = `
+  ${brandHeader()}
+  ${stepsBar(1)}
+  <section class="maincard center">
+    <span class="pill"><i></i> Instant Access</span>
+    <div class="gifticon">🎁</div>
+    <h1>Claim Your Reward</h1>
+    <p class="sub">Enter your name below to unlock exclusive partner activities tailored for your region.</p>
+    ${errMsg ? `<div class="msg err" style="margin-top:18px;text-align:left">${esc(errMsg)}</div>` : ""}
+    <form method="post" action="/start">
+      <label for="name">YOUR NAME OR E-MAIL</label>
+      <input id="name" name="name" required minlength="2" maxlength="80" autocomplete="name"
+        placeholder="e.g. Alex or alex@mail.com" value="${esc(visitor ? (visitor.email || visitor.name) : "")}">
+      <button class="btn full" type="submit">Claim Now <span>→</span></button>
+    </form>
+    ${visitor ? `<a class="continue" href="/offers">Continue as ${esc(visitor.name)} &nbsp;›</a>` : ""}
+  </section>
+  <div class="trust"><span><b>🛡</b> Verified Partners</span><span><b>⚡</b> Instant Verification</span></div>
+  <section class="maincard" style="margin-top:22px">
+    <div class="gifticon" style="margin-top:0">🏆</div>
+    <div class="center"><h1 style="font-size:26px">Gift Cards &amp; Prizes</h1>
+    <p class="sub">Ready to unlock after verification</p></div>
+    <div class="features">
+      <div class="feature"><b>Gift Cards</b><span>Curated Perks</span></div>
+      <div class="feature"><b>Simple Steps</b><span>Easy Activities</span></div>
+      <div class="feature"><b>Fast Verify</b><span>Live Tracking</span></div>
+    </div>
+  </section>
+  <footer>Rewards are credited only after the advertiser confirms a valid completion. Availability depends on your country and device. One reward per completed offer per user. Fraudulent or duplicate completions are not rewarded.<br>© ${new Date().getFullYear()} ${BRAND}. All rights reserved.</footer>`;
+  const headers = {};
+  if (setCookies.length) headers["set-cookie"] = setCookies.join(", ");
+  return html(layout(`${BRAND} — Claim Your Reward`, body), errMsg ? 400 : 200, headers);
+}
+
+async function startVisitor(request, env) {
+  const db = env.DB;
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  if (!(await rateLimit(db, `start:${ip}`, 30))) return landingPage(request, env, "Too many attempts. Please try again in a minute.");
+  const form = await request.formData();
+  const raw = cap(form.get("name"), 80).trim();
+  if (raw.length < 2) return landingPage(request, env, "Please enter your name or e-mail.");
+  let name = raw, email = "";
+  if (raw.includes("@")) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(raw)) return landingPage(request, env, "That e-mail does not look right. Check it and try again.");
+    email = raw.toLowerCase();
+    name = raw.split("@")[0];
+  }
+  let vid = visitorId(request);
+  const headers = { location: "/offers" };
+  if (!vid) {
+    vid = randToken(18);
+    headers["set-cookie"] = `vid=${vid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${365 * 24 * 3600}`;
+  }
+  const now = Date.now();
+  await db.prepare(`INSERT INTO visitors(vid,name,email,created_at,updated_at) VALUES(?,?,?,?,?)
+    ON CONFLICT(vid) DO UPDATE SET name=excluded.name, email=excluded.email, updated_at=excluded.updated_at`)
+    .bind(vid, cap(name, 60), email, now, now).run();
+  return new Response(null, { status: 303, headers: { ...SEC_HEADERS, ...headers } });
+}
+
+async function offersPage(request, env) {
+  const db = env.DB;
+  const vid = visitorId(request);
+  const visitor = await getVisitor(db, vid);
+  if (!visitor) return new Response(null, { status: 303, headers: { location: "/", ...SEC_HEADERS } });
   const country = cap(request.cf?.country || request.headers.get("cf-ipcountry") || "", 2).toUpperCase();
   const device = deviceOf(request);
   const ip = request.headers.get("cf-connecting-ip") || "";
   const { configured, offers } = await fetchOffers(db, country, device, ip);
-  const share = Math.max(1, Math.min(100, parseFloat(await getSetting(db, "reward_share")) || 50));
+  const prog = await visitorProgress(db, vid);
 
-  // Register click tokens server-side (no open redirect: /go only follows stored links)
   const cards = [];
   for (const o of offers) {
     const clickId = (await sha256hex(o.link + "|" + o.id)).slice(0, 24);
     await db.prepare(`INSERT INTO clicks(id,offer_name,link,created_at) VALUES(?,?,?,?) ON CONFLICT(id) DO UPDATE SET link=excluded.link, offer_name=excluded.offer_name`)
       .bind(clickId, o.name, o.link, Date.now()).run();
-    const reward = (o.payout * share / 100).toFixed(2);
-    cards.push(`<div class="card">
-      ${o.image ? `<img src="${esc(o.image)}" alt="" loading="lazy">` : `<div class="logo" style="width:56px;height:56px">${esc(o.name.slice(0, 1).toUpperCase())}</div>`}
-      <span class="tag">${esc(o.category)}</span>
-      <div class="name">${esc(o.name)}</div>
-      ${o.desc ? `<div class="desc">${esc(o.desc)}</div>` : ""}
-      <div class="row"><div class="reward">$${reward}<small>your reward</small></div>
-      <a class="btn" href="/go/${clickId}" rel="nofollow noopener">Start</a></div>
-    </div>`);
+    const reward = (o.payout * prog.share / 100).toFixed(2);
+    cards.push(`<article class="offer">
+      <div class="offer-top">
+        ${o.image ? `<img src="${esc(o.image)}" alt="" loading="lazy">` : `<div class="oicon">${esc(o.name.slice(0, 1).toUpperCase())}</div>`}
+        <div>
+          <div class="name">${esc(o.name)}</div>
+          ${o.desc ? `<div class="desc">${esc(o.desc)}</div>` : ""}
+          <div class="reward">Reward: $${reward}</div>
+        </div>
+      </div>
+      <div class="offer-foot">
+        <span class="avail"><i></i> Available Now</span>
+        <a class="btn" href="/go/${clickId}" rel="nofollow noopener">Start Now <span>→</span></a>
+      </div>
+    </article>`);
   }
 
-  const mine = await db.prepare(`SELECT offer_name, payout, created_at FROM completions WHERE s1=? ORDER BY created_at DESC LIMIT 10`).bind(vid).all();
-  const mineRows = (mine.results || []).map((r) =>
-    `<div class="done">✅ <b>${esc(r.offer_name || "Offer")}</b> completed — reward confirmed by our partner.</div>`).join("");
+  const doneRows = prog.list.map((r) =>
+    `<div class="done">✅ <b>${esc(r.offer_name || "Offer")}</b> completed — reward credited: <b>$${((parseFloat(r.payout) || 0) * prog.share / 100).toFixed(2)}</b></div>`).join("");
 
   const body = `
-  <header><div class="logo">A</div><div class="brand">AdBlue <span>Media</span></div></header>
-  <section class="hero">
-    <h1>Complete offers.<br>Earn <em>real rewards</em>.</h1>
-    <p>Pick an offer available in your country, follow the steps, and your reward is credited after our partner confirms completion.</p>
-    <div class="steps">
-      <div class="step"><b>1.</b> Choose an offer</div>
-      <div class="step"><b>2.</b> Complete the steps</div>
-      <div class="step"><b>3.</b> Get your reward</div>
+  ${brandHeader()}
+  ${stepsBar(prog.done ? 3 : 2)}
+  <section class="maincard">
+    <div class="welcome-row">
+      <div class="welcome-icon">🎁</div>
+      <div>
+        <span class="pill"><i></i> Welcome, ${esc(visitor.name)}</span>
+        <h1>${prog.done ? "Your Reward Is Ready" : "Choose an Activity to Continue"}</h1>
+        <p class="sub" style="margin:0">${prog.done
+          ? `You completed an activity and earned $${prog.reward.toFixed(2)}. Complete more activities to earn even more.`
+          : "Select any available activity below and follow the simple steps to verify."}</p>
+      </div>
+    </div>
+    <div class="progressbox">
+      <div class="progresshead"><span>Verification Status</span><b id="prog-count">${prog.done ? 1 : 0} / 1</b></div>
+      <div class="bar"><i id="prog-bar" class="${prog.done ? "full" : ""}" style="width:${prog.done ? 100 : 0}%"></i></div>
+      <div class="progressnote" id="prog-note">${prog.done
+        ? `✅ Completed — $${prog.reward.toFixed(2)} reward credited to you.`
+        : "Checking automatically once you finish an activity…"}</div>
+    </div>
+    <div class="howto">
+      <div><b>1</b> Pick any partner activity below</div>
+      <div><b>2</b> Follow the simple on-screen steps</div>
+      <div><b>3</b> Your reward is credited automatically</div>
     </div>
   </section>
-  ${mineRows ? `<h2>Your completed offers</h2>${mineRows}` : ""}
-  <h2>Offers for you${country ? ` in ${esc(country)}` : ""}</h2>
+  ${doneRows}
   ${!configured
-    ? `<div class="empty"><b>Offers are being set up.</b><br>Please check back soon — new offers for your country will appear here.</div>`
+    ? `<div class="empty"><b>Activities are being set up.</b><br>Please check back soon — new activities for your country will appear here.</div>`
     : cards.length
-      ? `<div class="grid">${cards.join("")}</div>`
-      : `<div class="empty"><b>No offers available right now</b> for your country and device.<br>Please check back later — offers update through the day.</div>`}
-  <footer>Rewards are credited only after the advertiser confirms a valid completion. Availability depends on your country and device. One reward per completed offer per user. Fraudulent or duplicate completions are not rewarded.<br>© AdBlue Media</footer>`;
-  const headers = {};
-  if (setCookies.length) headers["set-cookie"] = setCookies.join(", ");
-  return html(layout("AdBlue Media — Complete Offers, Earn Rewards", body), 200, headers);
+      ? cards.join("")
+      : `<div class="empty"><b>No activities available right now</b> for your country and device.<br>Please check back later — activities update through the day.</div>`}
+  <footer>Rewards are credited only after the advertiser confirms a valid completion. Availability depends on your country and device. One reward per completed offer per user.<br>© ${new Date().getFullYear()} ${BRAND}. All rights reserved.</footer>
+  <script>
+  (function(){var done=${prog.done ? "true" : "false"};if(done)return;
+    function check(){fetch('/api/progress').then(function(r){return r.json()}).then(function(d){
+      if(d&&d.done){document.getElementById('prog-count').textContent='1 / 1';
+        var b=document.getElementById('prog-bar');b.style.width='100%';b.className='full';
+        document.getElementById('prog-note').textContent='✅ Completed — $'+Number(d.reward).toFixed(2)+' reward credited to you.';
+        setTimeout(function(){location.reload()},1200);}
+    }).catch(function(){});}
+    setInterval(check,15000);})();
+  </script>`;
+  return html(layout(`${BRAND} — Choose an Activity`, body));
+}
+
+async function progressApi(request, env) {
+  const vid = visitorId(request);
+  if (!vid) return json({ done: false, count: 0, reward: 0 });
+  const prog = await visitorProgress(env.DB, vid);
+  return json({ done: prog.done, count: prog.count, reward: Number(prog.reward.toFixed(2)) });
 }
 
 async function goRedirect(request, env, clickId) {
@@ -443,6 +605,9 @@ export default {
 
     if (path === "/health") return json({ ok: true, service: "adblue-media-promo" });
     if (path === "/") return landingPage(request, env);
+    if (path === "/offers") return offersPage(request, env);
+    if (path === "/api/progress") return progressApi(request, env);
+    if (request.method === "POST" && path === "/start") return startVisitor(request, env);
     if (path.startsWith("/go/")) return goRedirect(request, env, path.slice(4));
     if (path === "/postback") return postback(request, env);
     if (path === "/admin") return adminPage(request, env);
