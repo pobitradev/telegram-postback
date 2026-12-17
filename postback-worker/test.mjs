@@ -585,5 +585,19 @@ html = await r.text();
 check("invalid promo token -> guest page with account option", r.status === 200 && html.includes('id="signupBtn"'));
 
 
+// design polish + desktop responsive spread (2026-12-18)
+check("desktop spread: wide wrap, hero 2-col, offers 4-col, shield checks 2-col",
+  html.includes("max-width:1280px") && html.includes("@media(min-width:980px){.hero{display:grid") &&
+  html.includes("@media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr)") &&
+  html.includes("#shieldList{display:grid;grid-template-columns:1fr 1fr") &&
+  html.includes(".shieldCard{max-width:940px"));
+check("shield states: checking amber/neutral, blocked red only on fail, tag pinned right",
+  html.includes("card.classList.add('blocked')") && html.includes(".shieldCard.blocked{border-color:rgba(248,113,113,.55)}") &&
+  html.includes('class="chkName"') && html.includes(".chkTag{flex:0 0 auto;margin-left:auto") &&
+  html.includes("#shieldContinue:disabled{background:rgba(51,65,85,.85)"));
+check("ticker first letter not masked + reduced-motion respected",
+  html.includes("mask-image:linear-gradient(90deg,#000 0,#000 96%,transparent)") &&
+  html.includes("@media(prefers-reduced-motion:reduce)"));
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

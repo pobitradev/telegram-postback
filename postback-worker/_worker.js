@@ -628,12 +628,12 @@ function runShield(link,name){
  count=document.getElementById('shieldCount'),pct=document.getElementById('shieldPct'),
  fill=document.getElementById('shieldFill'),cont=document.getElementById('shieldContinue'),
  icon=document.getElementById('shieldIcon');
- card.classList.remove('ok');badge.className='shieldBadge run';badge.textContent='● Checking';
+ card.classList.remove('ok','blocked','redirecting');badge.className='shieldBadge run';badge.textContent='● Checking';
  title.textContent='Checking your device…';
  sub.textContent='Offer: '+(name||'Offer')+' — real checks on this device and browser before it opens.';
  cont.disabled=true;cont.textContent='Checking…';
  var checks=shieldChecks();
- list.innerHTML=checks.map(function(c,i){return '<div class="chk" id="chk'+i+'"><span class="chkIco"></span><div class="chkBody"><div class="chkTitle">'+shieldEsc(c.title)+'<span class="chkTag">Pending</span></div><div class="chkDetail">'+shieldEsc(c.desc)+'</div></div></div>';}).join('');
+ list.innerHTML=checks.map(function(c,i){return '<div class="chk" id="chk'+i+'"><span class="chkIco"></span><div class="chkBody"><div class="chkTitle"><span class="chkName">'+shieldEsc(c.title)+'</span><span class="chkTag">Pending</span></div><div class="chkDetail">'+shieldEsc(c.desc)+'</div></div></div>';}).join('');
  ov.classList.add('open');document.body.style.overflow='hidden';
  var i=0,passed=0,warned=0,failed=0;
  function finish(){
@@ -641,7 +641,7 @@ function runShield(link,name){
    count.textContent=passed+' of '+checks.length+' checks passed';
    pct.textContent='100%';fill.style.width='100%';
    if(failed>0){
-     badge.className='shieldBadge block';badge.textContent='● Blocked';
+     card.classList.add('blocked');badge.className='shieldBadge block';badge.textContent='● Blocked';
      title.textContent='Offer blocked on this device';
      sub.textContent='A protection check failed (see below). Fix it and try again — opening the offer now would not credit your reward.';
      cont.disabled=true;cont.textContent='Blocked';
@@ -703,7 +703,7 @@ function shieldOverlayHtml(country, mode = "overlay", open = false) {
 <div class="shieldBrand"><small>GIFTCASH SHIELD</small><b>Protected Offer Link</b></div>
 <span class="shieldBadge run" id="shieldBadge">● Checking</span></div>
 <div class="shieldHero">
-<div class="shieldIcon" id="shieldIcon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M12 8v5"/><circle cx="12" cy="16.4" r=".6" fill="#fca5a5"/></svg></div>
+<div class="shieldIcon" id="shieldIcon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M12 8v5"/><circle cx="12" cy="16.4" r=".6" fill="#fbbf24"/></svg></div>
 <h3 id="shieldTitle">Checking your device…</h3>
 <p id="shieldSub">Real checks on this device and browser before the offer opens. Nothing is faked — if a check fails, the offer stays blocked.</p>
 </div>
@@ -718,24 +718,26 @@ const SHIELD_CSS = `
 *{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.18),transparent 65%),linear-gradient(180deg,#0b1734,#070d1d 420px)}
 .shieldOverlay{position:fixed;inset:0;display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
 .shieldOverlay.open{display:flex}
-.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.35);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6)}
+.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(148,184,255,.38);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6)}
 .shieldCard.ok{border-color:rgba(74,222,128,.55)}
+.shieldCard.blocked{border-color:rgba(248,113,113,.55)}
 .shieldCard.redirecting{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.35),0 0 44px rgba(34,197,94,.35);animation:shieldGlow 1.2s ease-in-out infinite}
 @keyframes shieldGlow{0%,100%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.3),0 0 30px rgba(34,197,94,.25)}50%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.55),0 0 54px rgba(34,197,94,.45)}}
 .shieldTop{display:flex;align-items:center;gap:12px}
 .shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
-.shieldBrand{flex:1;min-width:0}.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}.shieldBrand b{font-size:16px;white-space:nowrap}
+.shieldBrand{flex:1;min-width:0}.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}.shieldBrand b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
 .shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
 .shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
 .shieldBadge.pass{color:#bbf7d0;border-color:rgba(74,222,128,.6);background:rgba(20,83,45,.55)}
 .shieldBadge.block{color:#fecaca;border-color:rgba(248,113,113,.65);background:rgba(69,26,26,.6)}
 .shieldHero{text-align:center;padding:20px 4px 4px}
-.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(69,26,26,.45);border:1px solid rgba(248,113,113,.5)}
+.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(120,53,15,.4);border:1px solid rgba(251,191,36,.5)}
 .shieldCard.ok .shieldIcon{background:rgba(20,83,45,.5);border-color:rgba(74,222,128,.6)}
+.shieldCard.blocked .shieldIcon{background:rgba(69,26,26,.45);border-color:rgba(248,113,113,.55)}
 .shieldHero h3{margin:0;font-size:22px;line-height:1.25}
 .shieldHero p{margin:9px auto 0;max-width:430px;color:#a9bde0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
 .shieldProg{display:flex;justify-content:space-between;gap:12px;margin-top:20px;font-size:13px;color:#a9bde0;font-weight:700}
-.shieldProg b{color:#fca5a5}.shieldCard.ok .shieldProg b{color:#4ade80}
+.shieldProg b{color:#fbbf24}.shieldCard.blocked .shieldProg b{color:#fca5a5}.shieldCard.ok .shieldProg b{color:#4ade80}
 .shieldBar{height:9px;border-radius:999px;background:rgba(10,20,44,.85);border:1px solid rgba(148,184,255,.25);margin-top:8px;overflow:hidden}
 .shieldFill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .4s ease}
 .checks{margin-top:16px;background:rgba(9,17,36,.6);border:1px solid rgba(148,184,255,.18);border-radius:17px;padding:8px 14px}
@@ -748,8 +750,9 @@ const SHIELD_CSS = `
 .chk.warn .chkIco{background:#b45309;border-color:#f59e0b;color:#fff}
 .chk.fail .chkIco{background:#b91c1c;border-color:#ef4444;color:#fff}
 .chkBody{flex:1;min-width:0}
-.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:850;font-size:14.5px}
-.chkTag{font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
+.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;font-weight:850;font-size:14.5px}
+.chkName{flex:1;min-width:0}
+.chkTag{flex:0 0 auto;margin-left:auto;font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
 .chk.pass .chkTag{background:rgba(20,83,45,.8);color:#bbf7d0}
 .chk.warn .chkTag{background:rgba(120,53,15,.85);color:#fde68a}
 .chk.fail .chkTag{background:rgba(127,29,29,.85);color:#fecaca}
@@ -757,9 +760,12 @@ const SHIELD_CSS = `
 .shieldBtns{display:flex;gap:10px;margin-top:18px}
 .shieldBtns button{flex:1;padding:15px 12px;border-radius:14px;font:inherit;font-weight:950;font-size:15.5px;cursor:pointer;border:0}
 #shieldContinue{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 14px 30px rgba(34,197,94,.32)}
-#shieldContinue:disabled{opacity:.38;cursor:not-allowed;box-shadow:none}
+#shieldContinue:disabled{background:rgba(51,65,85,.85);color:#94a3b8;cursor:not-allowed;box-shadow:none}
 #shieldBack{background:rgba(36,51,86,.9);color:#e8eefc;border:1px solid rgba(148,184,255,.3)}
 .shieldNote{text-align:center;color:#647aa3;font-size:12px;line-height:1.6;margin-top:13px}
+@media(max-width:480px){.shieldOverlay{padding:10px}.shieldCard{padding:18px 16px;border-radius:20px}.shieldTop{gap:10px}.shieldMark{width:42px;height:42px;flex-basis:42px;border-radius:13px}.shieldBrand small{font-size:10px;letter-spacing:1.2px}.shieldBrand b{font-size:14.5px}.shieldBadge{font-size:11px;padding:6px 10px}.shieldIcon{width:62px;height:62px;border-radius:19px;margin-bottom:11px}.shieldHero{padding-top:16px}.shieldHero h3{font-size:20px}.chkTitle{font-size:13.5px}.shieldBtns button{padding:14px 8px;font-size:14.5px}}
+@media(min-width:900px){.shieldOverlay{padding:28px}.shieldCard{max-width:940px;padding:28px 34px}.shieldHero{padding-top:16px}.shieldHero p{max-width:560px}#shieldList{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.checks{padding:10px 18px}.shieldBtns{max-width:560px;margin-left:auto;margin-right:auto}.shieldNote{max-width:640px;margin-left:auto;margin-right:auto}}
+@media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 `;
 function shieldPage({ link, name, country }) {
   const safeLink = JSON.stringify(String(link || ""));
@@ -869,7 +875,7 @@ ${ownPage ? `<div class="marginBox" id="marginBox">
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
 <style>
 *{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
-.wrap{position:relative;max-width:1020px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
+.wrap{position:relative;max-width:1280px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
 .wrap>footer{margin-top:auto;padding-top:30px}
 nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:flex-start;margin:-22px -16px 0;padding:12px 16px;background:rgba(8,16,36,.94);border-bottom:1px solid rgba(148,184,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.38);backdrop-filter:blur(10px)}
 nav .logo{font-size:20px}
@@ -926,7 +932,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 @keyframes liveGlow{0%,100%{box-shadow:0 0 12px rgba(74,222,128,.45),0 0 26px rgba(34,197,94,.22),inset 0 1px 0 rgba(255,255,255,.18)}50%{box-shadow:0 0 20px rgba(74,222,128,.8),0 0 42px rgba(34,197,94,.42),inset 0 1px 0 rgba(255,255,255,.18)}}
 .liveDot{width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.18),0 0 14px rgba(74,222,128,.9);animation:pulse 1.1s ease-in-out infinite}
 @keyframes pulse{0%,100%{opacity:1;transform:scale(1)}50%{opacity:.45;transform:scale(.72)}}
-.tickViewport{flex:1;min-width:0;overflow:hidden;mask-image:linear-gradient(90deg,transparent,#000 4%,#000 96%,transparent)}
+.tickViewport{flex:1;min-width:0;overflow:hidden;mask-image:linear-gradient(90deg,#000 0,#000 96%,transparent)}
 .tickTrack{display:inline-flex;align-items:center;gap:16px;white-space:nowrap;animation:tickScroll 28s linear infinite;will-change:transform}
 .ticker:hover .tickTrack{animation-play-state:paused}
 @keyframes tickScroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
@@ -961,7 +967,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .cover::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(3,7,18,.05) 40%,rgba(3,7,18,.55));pointer-events:none}
 .coverFallback{display:none;position:absolute;inset:0;place-items:center}
 .cover.noImg .coverFallback{display:grid}
-.coverInitial{width:64px;height:64px;border-radius:20px;display:grid;place-items:center;font-size:30px;font-weight:950;color:#fff;background:rgba(255,255,255,.16);border:1px solid rgba(255,255,255,.4);box-shadow:0 14px 30px rgba(0,0,0,.35);backdrop-filter:blur(3px)}
+.coverInitial{position:absolute;left:12px;bottom:12px;z-index:2;width:46px;height:46px;border-radius:15px;display:grid;place-items:center;font-size:22px;font-weight:950;color:#fff;background:rgba(3,10,26,.5);border:1px solid rgba(255,255,255,.45);box-shadow:0 10px 22px rgba(0,0,0,.35);backdrop-filter:blur(3px)}
 .catChip{position:absolute;z-index:2;top:10px;left:10px;max-width:60%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:11px;font-weight:900;letter-spacing:.4px;text-transform:uppercase;color:#dbeafe;background:rgba(3,10,26,.68);border:1px solid rgba(148,184,255,.45);padding:5px 9px;border-radius:999px;backdrop-filter:blur(4px)}
 .flagChip{position:absolute;z-index:2;top:10px;right:10px;display:inline-flex;align-items:center;gap:6px;font-size:11.5px;font-weight:900;letter-spacing:.4px;color:#fff;background:rgba(3,10,26,.68);border:1px solid rgba(148,184,255,.45);padding:4px 9px;border-radius:999px;backdrop-filter:blur(4px)}
 .flagEmoji{font-size:16px;line-height:1}
@@ -976,7 +982,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 @media(max-width:400px){.openBtn{min-height:44px;font-size:14.5px;padding:11px 10px}}
 @media(max-width:400px){.offers{gap:10px}.obody{padding:11px 12px 12px}.oname{font-size:14px}.oreq{font-size:12px}.rewardBadge{font-size:13px;padding:6px 10px}}
 .note{text-align:center;color:#8fa5cc;font-size:13px;margin-top:20px;line-height:1.65}
-.warning{margin:30px auto 0;max-width:860px;background:linear-gradient(180deg,rgba(69,26,26,.55),rgba(40,16,20,.65));border:1px solid rgba(248,113,113,.55);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35)}
+.warning{margin:30px auto 0;max-width:none;background:linear-gradient(180deg,rgba(69,26,26,.42),rgba(40,16,20,.5));border:1px solid rgba(248,113,113,.42);border-radius:18px;padding:18px 20px;box-shadow:0 16px 36px rgba(0,0,0,.35)}
 .warnHead{font-weight:950;font-size:16px;color:#fca5a5;margin-bottom:10px}
 .warning ul{margin:0;padding-left:20px;color:#fecaca;font-size:14px;line-height:1.75}
 .warning b{color:#fff}
@@ -1015,26 +1021,28 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
 .shieldOverlay{position:fixed;inset:0;background:rgba(3,7,18,.82);backdrop-filter:blur(5px);display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
 .shieldOverlay.open{display:flex}
-.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.35);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6);animation:up .22s ease}
+.shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(148,184,255,.38);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6);animation:up .22s ease}
 .shieldCard.ok{border-color:rgba(74,222,128,.55)}
+.shieldCard.blocked{border-color:rgba(248,113,113,.55)}
 .shieldCard.redirecting{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.35),0 0 44px rgba(34,197,94,.35);animation:shieldGlow 1.2s ease-in-out infinite}
 @keyframes shieldGlow{0%,100%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.3),0 0 30px rgba(34,197,94,.25)}50%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.55),0 0 54px rgba(34,197,94,.45)}}
 .shieldTop{display:flex;align-items:center;gap:12px}
 .shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
 .shieldBrand{flex:1;min-width:0}
 .shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}
-.shieldBrand b{font-size:16px;white-space:nowrap}
+.shieldBrand b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
 .shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
 .shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
 .shieldBadge.pass{color:#bbf7d0;border-color:rgba(74,222,128,.6);background:rgba(20,83,45,.55)}
 .shieldBadge.block{color:#fecaca;border-color:rgba(248,113,113,.65);background:rgba(69,26,26,.6)}
 .shieldHero{text-align:center;padding:20px 4px 4px}
-.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(69,26,26,.45);border:1px solid rgba(248,113,113,.5);transition:background .3s,border-color .3s}
+.shieldIcon{width:74px;height:74px;margin:0 auto 14px;border-radius:22px;display:grid;place-items:center;background:rgba(120,53,15,.4);border:1px solid rgba(251,191,36,.5);transition:background .3s,border-color .3s}
 .shieldCard.ok .shieldIcon{background:rgba(20,83,45,.5);border-color:rgba(74,222,128,.6)}
+.shieldCard.blocked .shieldIcon{background:rgba(69,26,26,.45);border-color:rgba(248,113,113,.55)}
 .shieldHero h3{margin:0;font-size:22px;line-height:1.25}
 .shieldHero p{margin:9px auto 0;max-width:430px;color:#a9bde0;font-size:14px;line-height:1.6;overflow-wrap:anywhere}
 .shieldProg{display:flex;justify-content:space-between;gap:12px;margin-top:20px;font-size:13px;color:#a9bde0;font-weight:700}
-.shieldProg b{color:#fca5a5}
+.shieldProg b{color:#fbbf24}.shieldCard.blocked .shieldProg b{color:#fca5a5}
 .shieldCard.ok .shieldProg b{color:#4ade80}
 .shieldBar{height:9px;border-radius:999px;background:rgba(10,20,44,.85);border:1px solid rgba(148,184,255,.25);margin-top:8px;overflow:hidden}
 .shieldFill{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#f59e0b,#22c55e);transition:width .4s ease}
@@ -1048,8 +1056,9 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .chk.warn .chkIco{background:#b45309;border-color:#f59e0b;color:#fff}
 .chk.fail .chkIco{background:#b91c1c;border-color:#ef4444;color:#fff}
 .chkBody{flex:1;min-width:0}
-.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:wrap;font-weight:850;font-size:14.5px}
-.chkTag{font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
+.chkTitle{display:flex;align-items:center;gap:8px;flex-wrap:nowrap;font-weight:850;font-size:14.5px}
+.chkName{flex:1;min-width:0}
+.chkTag{flex:0 0 auto;margin-left:auto;font-size:10.5px;font-weight:950;letter-spacing:.5px;padding:3px 8px;border-radius:999px;background:rgba(36,51,86,.9);color:#a9bde0}
 .chk.pass .chkTag{background:rgba(20,83,45,.8);color:#bbf7d0}
 .chk.warn .chkTag{background:rgba(120,53,15,.85);color:#fde68a}
 .chk.fail .chkTag{background:rgba(127,29,29,.85);color:#fecaca}
@@ -1057,10 +1066,18 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .shieldBtns{display:flex;gap:10px;margin-top:18px}
 .shieldBtns button{flex:1;padding:15px 12px;border-radius:14px;font:inherit;font-weight:950;font-size:15.5px;cursor:pointer;border:0}
 #shieldContinue{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 14px 30px rgba(34,197,94,.32)}
-#shieldContinue:disabled{opacity:.38;cursor:not-allowed;box-shadow:none}
+#shieldContinue:disabled{background:rgba(51,65,85,.85);color:#94a3b8;cursor:not-allowed;box-shadow:none}
 #shieldBack{background:rgba(36,51,86,.9);color:#e8eefc;border:1px solid rgba(148,184,255,.3)}
 .shieldNote{text-align:center;color:#647aa3;font-size:12px;line-height:1.6;margin-top:13px}
+@media(max-width:480px){.shieldOverlay{padding:10px}.shieldCard{padding:18px 16px;border-radius:20px}.shieldTop{gap:10px}.shieldMark{width:42px;height:42px;flex-basis:42px;border-radius:13px}.shieldBrand small{font-size:10px;letter-spacing:1.2px}.shieldBrand b{font-size:14.5px}.shieldBadge{font-size:11px;padding:6px 10px}.shieldIcon{width:62px;height:62px;border-radius:19px;margin-bottom:11px}.shieldHero{padding-top:16px}.shieldHero h3{font-size:20px}.chkTitle{font-size:13.5px}.shieldBtns button{padding:14px 8px;font-size:14.5px}}
+@media(min-width:900px){.shieldOverlay{padding:28px}.shieldCard{max-width:940px;padding:28px 34px}.shieldHero{padding-top:16px}.shieldHero p{max-width:560px}#shieldList{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.checks{padding:10px 18px}.shieldBtns{max-width:560px;margin-left:auto;margin-right:auto}.shieldNote{max-width:640px;margin-left:auto;margin-right:auto}}
+@media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 button.start{width:100%;border:0;cursor:pointer;font:inherit}
+button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
+@media(min-width:900px){.wrap{padding:22px 28px 38px}nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
+@media(min-width:980px){.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
+@media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
+@media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
 </style></head><body><div class="wrap">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div></nav>
 ${tickerHtml}
@@ -1328,7 +1345,7 @@ const PAGE = `<!doctype html>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh}
 .bg{position:fixed;inset:0;background:radial-gradient(720px 420px at 12% -5%,rgba(34,197,94,.32),transparent 60%),radial-gradient(720px 460px at 92% 0%,rgba(59,130,246,.36),transparent 60%),radial-gradient(620px 520px at 50% 115%,rgba(168,85,247,.26),transparent 60%),linear-gradient(180deg,#0a1430,#070d1d 55%)}
-.wrap{position:relative;max-width:860px;margin:0 auto;padding:22px 16px 52px}
+.wrap{position:relative;max-width:1180px;margin:0 auto;padding:22px 16px 52px}
 header{display:flex;align-items:center;gap:13px;margin:6px 0 4px}
 .logoMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45);flex:0 0 48px}
 h1{font-size:25px;margin:0;line-height:1.15}h1 .wordmark{white-space:nowrap}h1 .wordmark span{color:#4ade80}
@@ -1367,6 +1384,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 .check{display:flex;gap:9px;align-items:center}
 .check input{width:auto;accent-color:#22c55e}
 @media(max-width:680px){.stats{grid-template-columns:repeat(2,1fr)}}
+@media(min-width:900px){.wrap{padding:28px 28px 60px}.card{padding:25px 28px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
 <div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
