@@ -374,7 +374,7 @@ ${icon}
 nav{display:flex;align-items:center;justify-content:center}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
-.logo span{color:#4ade80}
+.logo .wordmark{white-space:nowrap}.logo .wordmark span{color:#4ade80}
 .hero{text-align:center;padding:26px 6px 4px}
 h1{font-size:clamp(30px,6vw,44px);line-height:1.08;margin:0 0 10px;font-weight:950}
 h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-background-clip:text;background-clip:text;color:transparent}
@@ -430,7 +430,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px}
 .start{display:block;margin-top:18px;text-align:center;padding:16px;border-radius:15px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;font-size:17px;text-decoration:none;box-shadow:0 14px 32px rgba(34,197,94,.35)}
 .sheetNote{text-align:center;color:#8fa5cc;font-size:12.5px;margin-top:13px;line-height:1.6}
 </style></head><body><div class="wrap">
-<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>Gift<span>Cash</span></div></nav>
+<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div></nav>
 <section class="hero">
 <h1>Complete offers.<br><span class="grad">Earn real rewards.</span></h1>
 <p class="lead">Pick an offer below, check its requirement, and finish the steps — rewards are tracked automatically under the promoter link.</p>
@@ -512,7 +512,7 @@ const PAGE = `<!doctype html>
 .wrap{position:relative;max-width:860px;margin:0 auto;padding:22px 16px 52px}
 header{display:flex;align-items:center;gap:13px;margin:6px 0 4px}
 .logoMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45);flex:0 0 48px}
-h1{font-size:25px;margin:0;line-height:1.15}h1 span{color:#4ade80}
+h1{font-size:25px;margin:0;line-height:1.15}h1 .wordmark{white-space:nowrap}h1 .wordmark span{color:#4ade80}
 .sub{color:#9db0d6;font-size:14px;line-height:1.55}
 .stats{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:20px 0 4px}
 .stat{background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(148,184,255,.22);border-radius:17px;padding:16px;box-shadow:0 14px 32px rgba(0,0,0,.32),inset 0 1px 0 rgba(255,255,255,.07)}
@@ -551,7 +551,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
 <div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
-<div><h1>Gift<span>Cash</span> Admin</h1>
+<div><h1><span class="wordmark">Gift<span>Cash</span></span> Admin</h1>
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 </header>
 
