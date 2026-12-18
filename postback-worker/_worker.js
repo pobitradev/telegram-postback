@@ -414,7 +414,7 @@ async function userProgress(db, s1, visitorCtx = null) {
   return { ...stats, goal: 1, locked: false };
 }
 
-async function liveLeads(db) {
+async function liveLeads(db, account = null) {
   const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
   try {
     const rows = await db.prepare(
@@ -423,8 +423,9 @@ async function liveLeads(db) {
               u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
        FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
        WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
+       ${account ? "AND lower(l.s1)=lower(?)" : ""}
        ORDER BY l.created_at DESC LIMIT 12`
-    ).all();
+    ).bind(...(account ? [account.username] : [])).all();
     const out = [];
     for (const r of (rows.results || []).filter(r => (r.username || r.s1 || "").trim())) {
       const sp = await splitForLead(db, r.payout || "0", r.s1, r.s2);
@@ -1208,11 +1209,11 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .marginRow input{width:92px;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(9,17,36,.85);color:#fff;font-size:16px;font-weight:850;text-align:center;outline:none}
 .marginRow button{flex:1;padding:12px;border:0;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;font:inherit;font-weight:900;font-size:14px;cursor:pointer}
 .marginNote{margin-top:10px;color:#9db0d6;font-size:12.5px;line-height:1.6}
-.promoLinkOut{margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
+.promoLinkOut{user-select:all;-webkit-user-select:all;cursor:text;margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
 .authTab.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;border-color:transparent}
-.toast{position:fixed;top:16px;left:50%;transform:translate(-50%,-220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
+.toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
 .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
 .ticker{display:flex;align-items:center;gap:12px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
@@ -1441,7 +1442,36 @@ document.querySelectorAll('.offer').forEach(function(el){
     document.getElementById('popReq').textContent=el.dataset.req||'';
     document.getElementById('popReward').textContent=el.dataset.reward||'';
     shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
-    var cb=document.getElementById('popCopy');if(cb){cb.textContent='🔗 Copy Link';cb.classList.remove('copied');cb.style.display=shieldLink.indexOf('/p/')===0?'':'none';}
+    var cb=function copyText(text){
+  function fallback(){
+    return new Promise(function(resolve){
+      var ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');
+      ta.style.position='fixed';ta.style.left='-9999px';ta.style.top='0';ta.style.opacity='0';
+      document.body.appendChild(ta);ta.focus();ta.select();ta.setSelectionRange(0,text.length);
+      var ok=false;try{ok=document.execCommand('copy');}catch(e){ok=false;}
+      ta.remove();resolve(!!ok);
+    });
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText&&window.isSecureContext){
+    return navigator.clipboard.writeText(text).then(function(){return true;}).catch(fallback);
+  }
+  return fallback();
+}
+var gcAudioCtx=null;
+function leadSound(){
+  try{
+    var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+    gcAudioCtx=gcAudioCtx||new AC();
+    if(gcAudioCtx.state==='suspended')gcAudioCtx.resume();
+    var o=gcAudioCtx.createOscillator(),g=gcAudioCtx.createGain();
+    o.type='sine';o.frequency.value=880;g.gain.setValueAtTime(.0001,gcAudioCtx.currentTime);
+    g.gain.exponentialRampToValueAtTime(.12,gcAudioCtx.currentTime+.02);
+    g.gain.exponentialRampToValueAtTime(.0001,gcAudioCtx.currentTime+.28);
+    o.connect(g);g.connect(gcAudioCtx.destination);o.start();o.stop(gcAudioCtx.currentTime+.3);
+  }catch(e){}
+}
+document.addEventListener('pointerdown',function(){try{if(gcAudioCtx&&gcAudioCtx.state==='suspended')gcAudioCtx.resume();}catch(e){}},{once:true});
+document.getElementById('popCopy');if(cb){cb.textContent='🔗 Copy Link';cb.classList.remove('copied');cb.style.display=shieldLink.indexOf('/p/')===0?'':'none';}
     document.getElementById('popCat').textContent=el.dataset.cat||'Offer';
     var pcEl=document.getElementById('popCountry');pcEl.textContent=el.dataset.country||'';pcEl.style.display=el.dataset.country?'':'none';
     document.getElementById('popRewardChip').textContent=el.dataset.reward||'';
@@ -1467,17 +1497,11 @@ document.getElementById('popCopy').addEventListener('click',function(){
   if(!shieldLink)return;
   var btn=this;
   var link=shieldLink.indexOf('/p/')===0?location.origin+shieldLink:shieldLink;
-  function done(){btn.textContent='✅ Copied!';btn.classList.add('copied');
-    setTimeout(function(){btn.textContent='🔗 Copy Link';btn.classList.remove('copied');},2200);}
-  function fallback(){
-    var ta=document.createElement('textarea');ta.value=link;ta.style.position='fixed';ta.style.opacity='0';
-    document.body.appendChild(ta);ta.focus();ta.select();
-    try{document.execCommand('copy');done();}catch(e){btn.textContent='Copy failed — long-press link';}
-    ta.remove();
-  }
-  if(navigator.clipboard&&navigator.clipboard.writeText){
-    navigator.clipboard.writeText(link).then(done).catch(fallback);
-  }else fallback();
+  copyText(link).then(function(ok){
+    if(ok){btn.textContent='✅ Copied!';btn.classList.add('copied');
+      setTimeout(function(){btn.textContent='🔗 Copy Link';btn.classList.remove('copied');},2200);}
+    else{btn.textContent='⚠️ Copy failed — try again';queueToast('⚠️ Copy failed','Your browser blocked clipboard copy.');}
+  });
 });
 var toastEl=document.getElementById('toast'), toastQueue=[], toastBusy=false;
 function showNextToast(){
@@ -1487,13 +1511,13 @@ function showNextToast(){
   toastEl.innerHTML='';
   toastEl.appendChild(document.createTextNode(item.title));
   if(item.sub){var sm=document.createElement('small');sm.textContent=item.sub;toastEl.appendChild(sm);}
-  toastEl.classList.add('show');
+  toastEl.classList.add('show');if(item.sound)leadSound();
   setTimeout(function(){
     toastEl.classList.remove('show');
     setTimeout(function(){toastBusy=false;showNextToast();},480);
   },4600);
 }
-function queueToast(title,sub){toastQueue.push({title:title,sub:sub});showNextToast();}
+function queueToast(title,sub,sound){toastQueue.push({title:title,sub:sub,sound:!!sound});showNextToast();}
 var tickTrack=document.getElementById('tickTrack'), liveTicker=document.getElementById('liveTicker');
 var seenLeadIds={};
 try{JSON.parse(liveTicker.dataset.ids||'[]').forEach(function(id){if(id)seenLeadIds[id]=1;});}catch(e){}
@@ -1530,7 +1554,7 @@ function pollLive(){
     d.leads.forEach(function(t){if(t.id)seenLeadIds[t.id]=1;});
     renderTicker(d.leads);
     fresh.reverse().forEach(function(t){
-      queueToast('🎉 '+((liveTicker&&liveTicker.dataset.visitor)?'A member':(t.user||'Admin'))+' — Offer completed! +$'+t.amount,(t.offer||'Reward')+(t.country?' • '+t.country:''));
+      queueToast('🎉 '+((liveTicker&&liveTicker.dataset.visitor)?'A member':(t.user||'Admin'))+' — Offer completed! +$'+t.amount,(t.offer||'Reward')+(t.country?' • '+t.country:''),true);
     });
   }).catch(function(){});
 }
@@ -1563,8 +1587,14 @@ function genPromoLink(btn){
   .then(function(x){if(btn)btn.disabled=false;
     if(!x.ok){queueToast('⚠️ '+(x.d.error||'Could not generate link'),'');return;}
     var out=document.getElementById('promoLinkOut');if(out)out.textContent=x.d.link;
-    if(navigator.clipboard)navigator.clipboard.writeText(x.d.link);
-    queueToast('✅ Promoted link copied!','Margin '+x.d.margin_percent+'% — username stays hidden.');
+    copyText(x.d.link).then(function(ok){
+      if(ok)queueToast('✅ Promoted link copied!','Margin '+x.d.margin_percent+'% — username stays hidden.');
+      else{
+        if(out){var range=document.createRange();range.selectNodeContents(out);
+          var sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);out.scrollIntoView({block:'center'});}
+        queueToast('⚠️ Copy failed — link selected','Long-press / Ctrl+C to copy the selected link.');
+      }
+    });
   }).catch(function(){if(btn)btn.disabled=false;queueToast('⚠️ Connection failed','Try again.');});
 }
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
@@ -2015,7 +2045,7 @@ export default {
 
     if (url.pathname === "/api/live" && request.method === "GET") {
       if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
-      return json({ leads: await liveLeads(db) });
+      return json({ leads: await liveLeads(db, await promoterFromCookie(request, db)) });
     }
 
     if (url.pathname === "/api/progress" && request.method === "GET") {
@@ -2438,7 +2468,7 @@ export default {
       for (const o of feed.offers) o.goLink = offersLocked ? "" : await makeProtectedLink(db, o.link, o.name, feedS1, identityKey);
       let offerUrl = feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
-      const ticker = await liveLeads(db);
+      const ticker = await liveLeads(db, account);
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
       const ownLink = (!visitorMode && account && s1.toLowerCase() === account.username_lower)
         ? await latestPromoLink(db, account.username_lower) : null;

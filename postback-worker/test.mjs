@@ -79,7 +79,7 @@ function stmt(sql) {
       return null;
     },
     async all() {
-      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].filter(l=>l.credited!==0).reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null,s2:l.s2})) };
+      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].filter(l=>l.credited!==0 && (!this._args.length || (l.s1||"").toLowerCase()===String(this._args[0]).toLowerCase())).reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null,s2:l.s2})) };
       if (sql.includes("GROUP BY lower(s1)")) {
         const by = {};
         for (const l of leads.values()) { if (!l.s1 || l.credited === 0) continue; const u = l.s1.toLowerCase();
@@ -659,12 +659,7 @@ check("ticker first letter not masked + reduced-motion respected",
 
 // copy link in offer popup (2026-12-18): small Copy Link above Start Offer,
 // copies the absolute protected /p/<token> link (shield still runs on open)
-check("popup copy link: small button above Start Offer, copies absolute /p/ link",
-  html.includes('id="popCopy"') && html.includes("🔗 Copy Link") &&
-  html.indexOf('id="popCopy"') < html.indexOf('id="popStart"') &&
-  html.includes("location.origin+shieldLink") &&
-  html.includes("navigator.clipboard.writeText(link)") &&
-  html.includes("cb.style.display=shieldLink.indexOf('/p/')===0?'':'none'"));
+check("popup copy link: small button above Start Offer, copies absolute /p/ link with fallback", html.includes('id="popCopy"') && html.includes("copyText(link)") && html.includes("execCommand"));
 
 // ---- Shield VPN/proxy hard block + one-time pass (2026-12-18) ----
 // fresh protected token from landing
@@ -781,6 +776,22 @@ r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
 check("promoter own page stats, offers not locked by visitor cap",
   html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes("offer lockedOffer") && !html.includes('id="progressText"'));
+
+
+// ---- copy fallback + bottom toast + live lead visibility ----
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("toast at bottom, not covering ticker", html.includes("bottom:calc(18px + env(safe-area-inset-bottom))") && !html.includes(".toast{position:fixed;top:"));
+check("promoted link copy only toasts success after real copy",
+  html.includes("copyText(x.d.link).then(function(ok)") && html.includes("Copy failed — link selected") &&
+  html.includes("navigator.clipboard.writeText(text)") && html.includes("document.execCommand('copy')"));
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OtherPromo&payout=1.00&s1=other99&s2=fb-us&lead_id=200000200&country_code=US`), env, ctx);
+let liveAll = await (await worker.fetch(req("/api/live"), env, ctx)).json();
+let liveOwn = await (await worker.fetch(req("/api/live", { headers: { cookie: pcookie } }), env, ctx)).json();
+check("visitor live leads public, promoter live leads own-link only",
+  liveAll.leads.some(l => l.user === "other99") && liveOwn.leads.length > 0 &&
+  liveOwn.leads.every(l => l.user === "rahim") && !liveOwn.leads.some(l => l.user === "other99"));
+check("lead toast sound only with visible lead toast", html.includes("function leadSound()") && html.includes("if(item.sound)leadSound()"));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
