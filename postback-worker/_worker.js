@@ -73,6 +73,14 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS promo_links (
       token TEXT PRIMARY KEY, username_lower TEXT NOT NULL,
       margin_percent REAL NOT NULL DEFAULT 50, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS ip_checks (
+      ip_hash TEXT PRIMARY KEY, status TEXT NOT NULL, kind TEXT, detail TEXT,
+      exp INTEGER NOT NULL, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS shield_passes (
+      token_hash TEXT PRIMARY KEY, click_token TEXT NOT NULL, ip_hash TEXT, ua_hash TEXT,
+      fp_hash TEXT, exp INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS shield_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, ip_hash TEXT, fp_hash TEXT, created_at INTEGER NOT NULL)`),
   ]);
 }
 async function ensureAccountColumns(db) {
@@ -548,15 +556,170 @@ function countryInfo(code) {
   return { code: cc, flag, name };
 }
 
+// ---- Server-side VPN / proxy / datacenter detection (GiftCash Shield) ----
+// Decision rules (explicit):
+//  HARD BLOCK: known VPN/proxy operator, known VPN/hosting/datacenter ASN or
+//    organisation, or proxycheck.io says proxy/VPN/hosting/Tor/residential-proxy.
+//  WARNING (allowed): timezone/language mismatch, ambiguous/unknown network
+//    organisation, IP-intelligence lookup unavailable, moderate risk score.
+//  PASS: regular ISP/mobile network and no proxy signal.
+// Timezone mismatch alone is NEVER treated as proof of VPN.
+const VPN_ASNS = new Set([13335, 20940, 16625, 54113, 60068, 9009, 212238, 210644, 206092, 39351, 199524, 212151, 51852, 201814, 204287]);
+const HOSTING_ASNS = new Set([15169, 396982, 19527, 36040, 16509, 14618, 8075, 14061, 16276, 24940, 20473, 63949, 32934, 714, 2906, 36351, 31898, 45102, 132203, 12876, 51167, 35540, 8560, 46606, 26347, 21859, 46475, 398101, 393406, 55286, 63199, 13649, 40676, 29802, 19318, 46562, 33438, 3223, 27589, 15003, 22612, 46844, 11798, 25761, 12129, 174, 3356, 1299, 2914, 3257, 5511, 1239, 701, 2828, 209, 3561, 7922, 20115, 22773, 7018, 22394, 12271, 11426, 7843, 11351, 5650, 6181, 6327, 6128, 10796, 5650]);
+const DATACENTER_ASNS = new Set([...HOSTING_ASNS].filter(a => ![174,3356,1299,2914,3257,5511,1239,701,2828,209,3561,7922,20115,22773,7018,22394,12271,11426,7843,11351,5650,6181,6327,6128,10796].includes(a)));
+const VPN_ORG_RE = /(nordvpn|expressvpn|surfshark|proton\s? ?vpn|mullvad|windscribe|cyberghost|private internet access|ipvanish|vyprvpn|tunnelbear|hotspot shield|hola networks|zenmate|astrill|torguard|ivpn|airvpn|perfect privacy|ovpn|azirevpn|cryptostorm|vpn|proxy|anonym|tor exit|private relay|warp)/i;
+const HOSTING_ORG_RE = /(hosting|data ?center|datacenter|cloud|colocation|dedicated server|virtual private server|\bvps\b|digitalocean|linode|vultr|hetzner|ovh|amazon|aws|google cloud|microsoft azure|oracle cloud|alibaba cloud|tencent cloud|leaseweb|contabo|scaleway|upcloud|kamatera|hostinger|namecheap|godaddy|ionos|bluehost|siteground|dreamhost|liquid web|softlayer|akamai|fastly|cloudflare)/i;
+const ISP_ORG_RE = /(telecom|mobile|cellular|broadband|cable|fiber|fibre|wireless|internet service|communications|grameenphone|banglalink|robi|teletalk|airtel|jio|vodafone|verizon|at&t|t-mobile|orange|telefonica|telstra|rogers|bell canada|comcast|spectrum|charter|cox|bt group|virgin media|sky broadband|deutsche telekom|kpn|telenor|telia|mts|megafon|beeline|claro|movistar|mtn|airtel africa|safaricom|globe telecom|smart communications|pldt|telkomsel|indosat|viettel|true corporation|ais|digi|maxis|celcom|starhub|singtel|ntt|softbank|kddi|sk telecom|kt corporation|lg uplus|china mobile|china telecom|china unicom|reliance|bsnl|ptcl|jazz|zong|telenor pakistan|ncell|dialog|sri lanka telecom|myanmar|mpt|ooredoo|etisalat|du |stc|mobily|zain|turkcell|turk telekom|magyar telekom|orange polska|play|plus|t-mobile polska|kyivstar|vodafone ukraine|lifecell|mts|velcom|a1|yettel|telekom srbija|hrvatski telekom|slovenia|telemach|telenor norway|ice|tre|tele2|elisa|dna|sonera|base|proximus|swisscom|sunrise|salt|a1 telekom|magenta|three|ee limited|o2|giffgaff|tesco mobile|lycamobile|lebara)/i;
+function isPublicIp(ip) {
+  const s = String(ip || "").trim();
+  if (!s || s === "unknown") return false;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(s)) {
+    const p = s.split(".").map(Number);
+    if (p.some(n => n > 255)) return false;
+    if (p[0] === 10 || p[0] === 127 || p[0] === 0) return false;
+    if (p[0] === 172 && p[1] >= 16 && p[1] <= 31) return false;
+    if (p[0] === 192 && p[1] === 168) return false;
+    if (p[0] === 169 && p[1] === 254) return false;
+    if (p[0] === 100 && p[1] >= 64 && p[1] <= 127) return false;
+    if (p[0] >= 224) return false;
+    return true;
+  }
+  if (s.includes(":")) return !/^(::1|fe80:|fc|fd)/i.test(s);
+  return false;
+}
+function classifyNetwork(asn, org) {
+  const a = Number(asn) || 0;
+  const o = cap(org || "", 160).trim();
+  if (a && VPN_ASNS.has(a)) return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again. Network: ${o || "known VPN/relay network"} (AS${a}).` };
+  if (o && VPN_ORG_RE.test(o)) return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again. Network: ${o}${a ? " (AS" + a + ")" : ""}.` };
+  if (a && DATACENTER_ASNS.has(a)) return { status: "fail", kind: "datacenter", detail: `VPN/proxy detected — turn it off and try again. This connection comes from a datacenter/hosting network: ${o || "hosting network"} (AS${a}).` };
+  if (o && HOSTING_ORG_RE.test(o)) return { status: "fail", kind: "datacenter", detail: `VPN/proxy detected — turn it off and try again. This connection comes from a datacenter/hosting network: ${o}${a ? " (AS" + a + ")" : ""}.` };
+  if (o && ISP_ORG_RE.test(o)) return { status: "pass", kind: "isp", detail: `Regular ISP/mobile network: ${o}${a ? " (AS" + a + ")" : ""}.` };
+  if (o || a) return { status: "warn", kind: "unknown", detail: `Network type could not be fully verified${o ? ": " + o : ""}${a ? " (AS" + a + ")" : ""}. If you use a VPN/proxy, turn it off or the reward may be rejected.` };
+  return { status: "warn", kind: "unknown", detail: "Network type could not be verified. If you use a VPN/proxy, turn it off or the reward may be rejected." };
+}
+async function proxycheckLookup(ip) {
+  // proxycheck.io, no API key: 100 queries/day per querying IP (free key = 1,000/day).
+  // Only the visitor IP is sent, tag=0, 2.5s timeout; any failure falls back to
+  // Cloudflare ASN/organisation heuristics above. Verdicts are cached in D1 (hashed IP).
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 2500);
+    const res = await fetch(`https://proxycheck.io/v2/${encodeURIComponent(ip)}?vpn=1&asn=1&risk=1&tag=0`, {
+      headers: { accept: "application/json", "user-agent": "GiftCashShield/1.0" }, signal: ctrl.signal,
+    });
+    clearTimeout(t);
+    if (!res.ok) return null;
+    const j = await res.json().catch(() => null);
+    if (!j || (j.status !== "ok" && j.status !== "warning")) return null;
+    const row = j[ip] || Object.values(j).find(v => v && typeof v === "object") || null;
+    if (!row) return null;
+    const type = cap(row.type || "", 60);
+    const provider = cap(row.provider || row.organisation || row.organization || "", 120);
+    const risk = Number(row.risk) || 0;
+    if (String(row.proxy || "").toLowerCase() === "yes" || /vpn|proxy|tor|hosting|compromised|scraper/i.test(type))
+      return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again.${type ? " Type: " + type + "." : ""}${provider ? " Network: " + provider + "." : ""}` };
+    if (risk >= 66) return { status: "warn", kind: "risk", detail: `This network looks risky (risk ${risk}/100). If you use a VPN/proxy, turn it off or the reward may be rejected.` };
+    return { status: "pass", kind: "isp", detail: `No VPN/proxy signal found${provider ? " — network: " + provider : ""}.` };
+  } catch { return null; }
+}
+async function vpnVerdict(request, db) {
+  const cf = request.cf || {};
+  const asn = Number(cf.asn) || 0;
+  const org = cap(cf.asOrganization || "", 160);
+  const local = classifyNetwork(asn, org);
+  if (local.status === "fail") return { ...local, asn, org, source: "cloudflare-asn" };
+  const ip = request.headers.get("cf-connecting-ip") || "";
+  if (!isPublicIp(ip)) return { ...local, asn, org, source: "cloudflare-asn" };
+  const ipHash = await sha256hex("gc-ip:" + ip);
+  try {
+    const cached = await db.prepare(`SELECT status, kind, detail, exp FROM ip_checks WHERE ip_hash=?`).bind(ipHash).first();
+    if (cached && Number(cached.exp) > Date.now())
+      return { status: cached.status, kind: cached.kind, detail: cached.detail, asn, org, source: "cache" };
+  } catch {}
+  const remote = await proxycheckLookup(ip);
+  if (!remote) return { ...local, asn, org, source: "cloudflare-asn-fallback" };
+  try {
+    await db.prepare(`INSERT INTO ip_checks(ip_hash,status,kind,detail,exp,created_at) VALUES(?,?,?,?,?,?)
+      ON CONFLICT(ip_hash) DO UPDATE SET status=excluded.status, kind=excluded.kind, detail=excluded.detail, exp=excluded.exp, created_at=excluded.created_at`)
+      .bind(ipHash, remote.status, remote.kind, cap(remote.detail, 300), Date.now() + 6 * 3600 * 1000, Date.now()).run();
+  } catch {}
+  return { ...remote, asn, org, source: "proxycheck" };
+}
+const TZ_EXPECTED = { BD:["Asia/Dhaka"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
+const LANG_EXPECTED = { BD:["bn","en"], IN:["hi","en","bn","ta","te","mr","gu","kn","ml","pa","ur"], PK:["ur","en"], US:["en","es"], GB:["en"], CA:["en","fr"], AU:["en"], DE:["de"], FR:["fr"], BR:["pt"], ID:["id","en"], PH:["en","fil","tl"], NG:["en"], KE:["en","sw"], ZA:["en","af","zu","xh"], MX:["es"], ES:["es"], IT:["it"], NL:["nl"], AE:["ar","en"], SA:["ar"], TR:["tr"], EG:["ar"], VN:["vi"], TH:["th"], MY:["ms","en"], SG:["en","ms","zh","ta"], JP:["ja"], KR:["ko"], CN:["zh"], RU:["ru"], PL:["pl"], UA:["uk","ru"], NP:["ne","en"], LK:["si","ta","en"], MM:["my"], KH:["km"], GH:["en"], TZ:["sw","en"], UG:["en","sw"], MA:["ar","fr"], DZ:["ar","fr"], IQ:["ar"], IR:["fa"], AF:["ps","fa"], UZ:["uz","ru"], KZ:["kk","ru"], RO:["ro"], SE:["sv"], NO:["no","nb","nn"], DK:["da"], FI:["fi","sv"], PT:["pt"], GR:["el"], CZ:["cs"], HU:["hu"], IE:["en","ga"], NZ:["en","mi"], CH:["de","fr","it"], AT:["de"], BE:["nl","fr","de"] };
+function shieldRisk(request, signals, vpn) {
+  const ua = cap(request.headers.get("user-agent") || "", 400);
+  const cc = String((request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "").toUpperCase();
+  const s = signals && typeof signals === "object" ? signals : {};
+  let score = 0; const reasons = []; let hard = "";
+  if (vpn && vpn.status === "fail") hard = vpn.detail;
+  if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))
+    hard = hard || "Automated/headless browser detected. Open the offer in a normal browser on a real device.";
+  if (/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))
+    hard = hard || "Emulator detected. Use a real phone or computer.";
+  const tz = cap(s.timezone || "", 80);
+  const zones = TZ_EXPECTED[cc];
+  if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) { score += 2; reasons.push("timezone does not match IP country"); }
+  const lang = cap(s.language || "", 20).toLowerCase().split("-")[0];
+  const langs = LANG_EXPECTED[cc];
+  if (langs && lang && !langs.includes(lang)) { score += 1; reasons.push("browser language does not match IP country"); }
+  const platform = cap(s.platform || "", 60);
+  if (platform && /Android/i.test(ua) && !/android|linux/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
+  if (platform && /iPhone|iPad/i.test(ua) && !/iphone|ipad|ios|mac/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
+  if (platform && /Windows/i.test(ua) && !/win/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
+  const renderer = cap(s.renderer || "", 160);
+  if (/SwiftShader|llvmpipe|Software Rasterizer/i.test(renderer)) { score += 2; reasons.push("software graphics renderer (virtual machine sign)"); }
+  if (!s.fingerprint && !renderer) { score += 2; reasons.push("canvas/WebGL fingerprint unavailable"); }
+  else if (!s.fingerprint) { score += 1; reasons.push("canvas fingerprint unavailable"); }
+  const sw = Number(s.screen_w) || 0, sh = Number(s.screen_h) || 0;
+  if (!sw || !sh) { score += 2; reasons.push("screen size unavailable"); }
+  if (/Android|iPhone/i.test(ua) && Number(s.touch) === 0) { score += 1; reasons.push("mobile browser without touch points"); }
+  const cores = Number(s.cores) || 0;
+  if (cores && cores < 2) { score += 1; reasons.push("very low CPU thread count"); }
+  if (vpn && vpn.status === "warn") { score += 1; reasons.push("network type not fully verified"); }
+  if (!hard && score >= 5) hard = "Too many device/network mismatches (" + reasons.join(", ") + "). Turn off VPN/proxy, use a real device and normal browser, then try again.";
+  return { score, reasons, hard, warning: !hard && score >= 2 };
+}
+async function issueShieldPass(db, clickToken, request, fpHash) {
+  const token = randToken(24);
+  const ip = request.headers.get("cf-connecting-ip") || "unknown";
+  await db.prepare(`INSERT INTO shield_passes(token_hash,click_token,ip_hash,ua_hash,fp_hash,exp,used_at,created_at) VALUES(?,?,?,?,?,?,NULL,?)`)
+    .bind(await sha256hex(token), clickToken, await sha256hex("gc-ip:" + ip),
+      await sha256hex(cap(request.headers.get("user-agent") || "", 400)), fpHash || "",
+      Date.now() + 90 * 1000, Date.now()).run();
+  return token;
+}
+function shieldBlockedPage(detail) {
+  return `<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>GiftCash Shield — Blocked</title>
+<meta name="robots" content="noindex,nofollow">
+<style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
+<div class="expired"><h1>🛡️ Offer blocked by GiftCash Shield</h1>
+<p>${escHtml(detail || "A protection check failed. Turn off VPN/proxy and try again from the GiftCash page.")}</p>
+<a href="/">← Back to GiftCash</a></div>
+</body></html>`;
+}
+
 // ---- GiftCash Shield: honest device/browser checks before an offer opens ----
 // Direct protected link /p/<token>: the real offer link is stored server-side in
-// D1 (clicks table), the visitor only sees the token. Checks run in the browser
-// on real signals (webdriver, timezone vs IP country, emulator UA, WebGL, ...).
+// D1 (clicks table) and is NEVER sent to the client. Browser checks + server
+// VPN/risk verdict issue a short-lived one-time pass; only then does
+// /api/shield/open/<token> redirect to the real offer (VPN re-checked there).
 function shieldScript() {
   return `var shieldLink='',shieldName='';
 function shieldEsc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
 function webglInfo(){try{var c=document.createElement('canvas');var gl=c.getContext('webgl')||c.getContext('experimental-webgl');if(!gl)return null;var ext=gl.getExtension('WEBGL_debug_renderer_info');var r=ext?String(gl.getParameter(ext.UNMASKED_RENDERER_WEBGL)||''):'';return{renderer:r};}catch(e){return null;}}
 function canvasHash(){try{var c=document.createElement('canvas');c.width=220;c.height=60;var x=c.getContext('2d');x.fillStyle='#123';x.fillRect(0,0,220,60);x.font='16px Arial';x.fillStyle='#4ade80';x.fillText('GiftCash Shield ✓',8,28);x.fillStyle='rgba(56,189,248,.7)';x.beginPath();x.arc(180,30,16,0,7);x.fill();var d=c.toDataURL();var h=0;for(var i=0;i<d.length;i++){h=((h<<5)-h+d.charCodeAt(i))|0;}return ('0000000'+(h>>>0).toString(16)).slice(-8);}catch(e){return '';}}
+function shieldSignals(){
+ var gl=webglInfo();var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
+ var plat='';try{plat=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'';}catch(e){}
+ return{webdriver:navigator.webdriver===true,timezone:tz,language:(navigator.languages&&navigator.languages[0])||navigator.language||'',
+ platform:plat,renderer:gl?gl.renderer:'',fingerprint:canvasHash(),screen_w:screen.width||0,screen_h:screen.height||0,
+ touch:navigator.maxTouchPoints||0,cores:navigator.hardwareConcurrency||0};
+}
 var TZMAP={BD:['Asia/Dhaka'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
 function shieldChecks(){
  var ua=navigator.userAgent||'';
@@ -573,16 +736,24 @@ function shieldChecks(){
    return{st:'pass',detail:plat+' • '+mob+' • touch points: '+(navigator.maxTouchPoints||0)};
  }},
  {title:'Automated browser detection',desc:'Checking the browser signature for automated traffic…',run:function(){
-   if(navigator.webdriver===true)return{st:'fail',detail:'Automated browser (webdriver) detected. Bots and automation are not allowed.'};
+   if(navigator.webdriver===true||window.__webdriver_evaluate||window.__selenium_evaluate||window.callSelenium||document.__webdriver_script_fn||window.domAutomation||window.domAutomationController)return{st:'fail',detail:'Automated browser (webdriver) detected. Bots and automation are not allowed.'};
    if(/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))return{st:'fail',detail:'Headless / automated browser signature detected. Open the offer in a normal browser.'};
+   if(/Chrome\\//.test(ua)&&!/Mobile|Android/i.test(ua)&&navigator.plugins&&navigator.plugins.length===0&&!(navigator.mimeTypes&&navigator.mimeTypes.length))return{st:'warn',detail:'Desktop Chrome with no plugins/mime types — unusual, but not blocked.'};
    if(!navigator.languages||!navigator.languages.length)return{st:'warn',detail:'Browser language list is empty — unusual, but not blocked.'};
    return{st:'pass',detail:'Normal browser signature, language: '+navigator.languages[0]};
  }},
- {title:'Country, IP & timezone check',desc:'Checking that your country, IP, and timezone match…',run:function(){
+ {title:'VPN / proxy detection',desc:'Server is checking whether this connection is a VPN, proxy, or datacenter…',run:function(){
+   return fetch('/api/shield/vpn',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
+     if(j.status==='fail')return{st:'fail',detail:j.detail||'VPN/proxy detected — turn it off and try again.'};
+     if(j.status==='warn')return{st:'warn',detail:j.detail||'Network type could not be fully verified.'};
+     return{st:'pass',detail:j.detail||'No VPN/proxy signal found.'};
+   }).catch(function(){return{st:'warn',detail:'VPN check could not finish. If you use a VPN/proxy, turn it off or the reward may be rejected.'};});
+ }},
+ {title:'Country, IP, timezone & language check',desc:'Checking that your country, IP, timezone, and language match…',run:function(){
    if(!cc)return{st:'warn',detail:'Country could not be detected. Timezone: '+(tz||'unknown')+'. If you use a VPN/proxy, turn it off.'};
    var zones=TZMAP[cc];
    if(zones&&tz){var ok=zones.some(function(z){return tz.indexOf(z)===0;});
-     if(!ok)return{st:'warn',detail:'IP country is '+(country||cc)+' but device timezone is '+tz+'. This can happen with VPN/proxy — turn them off or the reward may be rejected.'};
+     if(!ok)return{st:'warn',detail:'IP country is '+(country||cc)+' but device timezone is '+tz+'. Timezone mismatch alone is not proof of VPN, but it adds risk — turn VPN/proxy off or the reward may be rejected.'};
      return{st:'pass',detail:(country||cc)+' • timezone '+tz+' matches.'};}
    return{st:'pass',detail:(country||cc)+' detected • timezone '+(tz||'unknown')+'.'};
  }},
@@ -598,7 +769,8 @@ function shieldChecks(){
    return{st:'pass',detail:w+'×'+h+' • pixel ratio '+(window.devicePixelRatio||1)+' • '+(screen.colorDepth||24)+'-bit colour • CPU threads '+(navigator.hardwareConcurrency||'unknown')};
  }},
  {title:'Deep browser fingerprint',desc:'Checking Canvas, WebGL, memory, plugins, and browser features…',run:function(){
-   var hash=canvasHash();
+   var hash=canvasHash();var hash2=canvasHash();
+   if(hash&&hash2&&hash!==hash2)return{st:'warn',detail:'Canvas fingerprint changed between reads — possible fingerprint spoofing.'};
    if(!hash&&!gl)return{st:'warn',detail:'Canvas and WebGL are blocked. The offer may not verify correctly.'};
    if(!hash)return{st:'warn',detail:'Canvas fingerprint blocked by the browser. The offer may not verify correctly.'};
    return{st:'pass',detail:'Fingerprint ID '+hash+(gl?' • WebGL available':' • WebGL unavailable')+(navigator.deviceMemory?' • memory ~'+navigator.deviceMemory+' GB':'')};
@@ -621,6 +793,9 @@ var shieldRunning=false,shieldTimer=null;
 function cancelShieldRedirect(){if(shieldTimer){clearInterval(shieldTimer);shieldTimer=null;}}
 function runShield(link,name){
  if(!link||shieldRunning)return;
+ var tokenMatch=String(link).match(/^\\/p\\/([A-Za-z0-9_-]{8,64})$/);
+ var clickToken=tokenMatch?tokenMatch[1]:'';
+ var openUrl='';
  shieldRunning=true;
  var ov=document.getElementById('shieldOverlay'),card=document.getElementById('shieldCard'),
  badge=document.getElementById('shieldBadge'),title=document.getElementById('shieldTitle'),
@@ -638,15 +813,44 @@ function runShield(link,name){
  var i=0,passed=0,warned=0,failed=0;
  function finish(){
    shieldRunning=false;
+   if(failed===0&&!clickToken){failed=1;}
+   if(failed===0){
+     sub.textContent='Device checks done — server is verifying VPN/proxy and risk before issuing your pass…';
+     fetch('/api/shield/pass/'+encodeURIComponent(clickToken),{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(shieldSignals())})
+     .then(function(r){return r.json().then(function(j){return{status:r.status,j:j};});})
+     .then(function(out){
+       if(!out.j||!out.j.ok){
+         failed=1;card.classList.remove('ok','redirecting');card.classList.add('blocked');
+         badge.className='shieldBadge block';badge.textContent='● Blocked';
+         title.textContent='Offer blocked by GiftCash Shield';
+         sub.textContent=(out.j&&out.j.detail)||'Server protection check failed. Turn off VPN/proxy and try again.';
+         cont.disabled=true;cont.textContent='Blocked';
+         icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>';
+         return;
+       }
+       openUrl=out.j.open_url;
+       if(out.j.warning&&warned===0)warned=1;
+       verified();
+     }).catch(function(){
+       failed=1;card.classList.add('blocked');badge.className='shieldBadge block';badge.textContent='● Blocked';
+       title.textContent='Offer blocked by GiftCash Shield';
+       sub.textContent='Server protection check could not finish. Check your connection and try again.';
+       cont.disabled=true;cont.textContent='Blocked';
+     });
+     return;
+   }
+   blocked();
    count.textContent=passed+' of '+checks.length+' checks passed';
    pct.textContent='100%';fill.style.width='100%';
-   if(failed>0){
+ }
+ function blocked(){
      card.classList.add('blocked');badge.className='shieldBadge block';badge.textContent='● Blocked';
      title.textContent='Offer blocked on this device';
-     sub.textContent='A protection check failed (see below). Fix it and try again — opening the offer now would not credit your reward.';
+     sub.textContent=clickToken?'A protection check failed (see below). Fix it and try again — opening the offer now would not credit your reward.':'This offer link is not a protected GiftCash link, so it cannot be opened safely. Go back and open the offer again.';
      cont.disabled=true;cont.textContent='Blocked';
      icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>';
-   }else{
+ }
+ function verified(){
      card.classList.add('ok');card.classList.add('redirecting');
      badge.className='shieldBadge pass';badge.textContent='● Verified';
      title.textContent=warned>0?'Checks passed with warnings':'✅ All checks passed';
@@ -656,19 +860,19 @@ function runShield(link,name){
      function tick(){
        sub.textContent=(warned>0?'⚠️ Read the yellow warnings — they can affect your reward. ':'Your device looks genuine. ')+'Redirecting to '+(name||'the offer')+' in '+left+'… tap Back to cancel.';
        cont.textContent='Open Offer Now ('+left+') →';
-       if(left<=0){cancelShieldRedirect();location.href=link;return;}
+       if(left<=0){cancelShieldRedirect();location.href=openUrl;return;}
        left--;
      }
      tick();
      shieldTimer=setInterval(tick,1000);
-   }
  }
  function step(){
    if(i>=checks.length){finish();return;}
    var row=document.getElementById('chk'+i);
    row.classList.add('run');
    setTimeout(function(){
-     var res;try{res=checks[i].run();}catch(e){res={st:'warn',detail:'This check could not finish on your browser.'};}
+     var runRes;try{runRes=checks[i].run();}catch(e){runRes={st:'warn',detail:'This check could not finish on your browser.'};}
+     Promise.resolve(runRes).catch(function(){return{st:'warn',detail:'This check could not finish on your browser.'};}).then(function(res){
      row.classList.remove('run');row.classList.add(res.st);
      row.querySelector('.chkIco').textContent=res.st==='pass'?'✓':res.st==='warn'?'!':'✕';
      row.querySelector('.chkTag').textContent=res.st==='pass'?'Passed':res.st==='warn'?'Warning':'Failed';
@@ -678,12 +882,13 @@ function runShield(link,name){
      count.textContent=passed+' of '+checks.length+' checks passed';
      var p=Math.round(i/checks.length*100);pct.textContent=p+'%';fill.style.width=p+'%';
      step();
+     });
    },360);
  }
  cont.onclick=function(){
-   if(cont.disabled)return;
+   if(cont.disabled||!openUrl)return;
    cancelShieldRedirect();
-   location.href=link;
+   location.href=openUrl;
  };
  step();
 }
@@ -707,9 +912,9 @@ function shieldOverlayHtml(country, mode = "overlay", open = false) {
 <h3 id="shieldTitle">Checking your device…</h3>
 <p id="shieldSub">Real checks on this device and browser before the offer opens. Nothing is faked — if a check fails, the offer stays blocked.</p>
 </div>
-<div class="shieldProg"><span id="shieldCount">0 of 8 checks passed</span><b id="shieldPct">0%</b></div>
+<div class="shieldProg"><span id="shieldCount">0 of 9 checks passed</span><b id="shieldPct">0%</b></div>
 <div class="shieldBar"><div class="shieldFill" id="shieldFill"></div></div>
-<div class="checks"><div class="checksHead"><span>SECURITY CHECKS</span><span>8 layers</span></div><div id="shieldList"></div></div>
+<div class="checks"><div class="checksHead"><span>SECURITY CHECKS</span><span>9 layers</span></div><div id="shieldList"></div></div>
 <div class="shieldBtns"><button type="button" id="shieldBack">← Back</button><button type="button" id="shieldContinue" disabled>Checking…</button></div>
 <div class="shieldNote">No VPN/proxy, no bots, no emulator, one account only — breaking these rules can cancel your reward.</div>
 </div></div>`;
@@ -767,8 +972,8 @@ const SHIELD_CSS = `
 @media(min-width:900px){.shieldOverlay{padding:28px}.shieldCard{max-width:940px;padding:28px 34px}.shieldHero{padding-top:16px}.shieldHero p{max-width:560px}#shieldList{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.checks{padding:10px 18px}.shieldBtns{max-width:560px;margin-left:auto;margin-right:auto}.shieldNote{max-width:640px;margin-left:auto;margin-right:auto}}
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 `;
-function shieldPage({ link, name, country }) {
-  const safeLink = JSON.stringify(String(link || ""));
+function shieldPage({ token, name, country }) {
+  const safeLink = JSON.stringify("/p/" + String(token || ""));
   const safeName = JSON.stringify(cap(name || "Offer", 160));
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
@@ -804,7 +1009,7 @@ async function makeProtectedLink(db, link, name, s1) {
     if (Math.random() < 0.05)
       await db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 7 * 24 * 3600 * 1000).run().catch(() => {});
     return "/p/" + token;
-  } catch { return link; }
+  } catch { return ""; }
 }
 
 function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "" } = {}) {
@@ -854,7 +1059,7 @@ ${ownPage ? `<div class="marginBox" id="marginBox">
       const cover = o.image
         ? `<img class="coverImg" src="${escAttr(o.image)}" alt="${escAttr(o.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noImg');this.remove()">`
         : "";
-      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.goLink || o.link)}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
+      return `<button type="button" class="offer" data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(o.goLink || "")}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
 <span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${escHtml(reward)}</span></span>
 <span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">Open Offer <span aria-hidden="true">→</span></span></span>
 </button>`;
@@ -908,6 +1113,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .cashField label{display:block;font-size:12px;font-weight:900;letter-spacing:.6px;color:#86efac;text-transform:uppercase;margin-bottom:7px}
 .cashField input{width:100%;padding:14px;border-radius:13px;border:1px solid rgba(148,184,255,.35);background:rgba(9,17,36,.85);color:#fff;font-size:16px;outline:none}
 .cashField input:focus{border-color:#22c55e;box-shadow:0 0 0 3px rgba(34,197,94,.18)}
+.pwWrap{position:relative}.pwWrap input{padding-right:52px}.eyeBtn{position:absolute;right:6px;top:50%;transform:translateY(-50%);width:42px;height:42px;border:0;border-radius:11px;background:transparent;color:#9db0d6;font-size:19px;cursor:pointer;display:grid;place-items:center}.eyeBtn:active{transform:translateY(-50%) scale(.94)}.termsRow{display:flex;gap:11px;align-items:flex-start;margin-top:16px;padding:13px 14px;border:1px solid rgba(148,184,255,.28);border-radius:13px;background:rgba(9,17,36,.55);cursor:pointer}.termsRow input{width:21px;height:21px;flex:0 0 21px;margin:1px 0 0;accent-color:#22c55e;cursor:pointer}.termsRow span{font-size:13.5px;line-height:1.55;color:#c7d4f2}.termsRow b{color:#fff}
 .cashMsg{margin-top:13px;font-size:14px;line-height:1.55;min-height:20px}
 .cashMsg.ok{color:#4ade80}.cashMsg.err{color:#f87171}
 .accountRow{display:flex;gap:10px;margin-top:11px}
@@ -1123,7 +1329,8 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetTop"><h3 id="authTitle">👤 Promoter account</h3><button type="button" class="x" id="authClose" aria-label="Close">×</button></div>
 <div class="authTabs"><button type="button" class="authTab on" id="tabSignup">Create account</button><button type="button" class="authTab" id="tabLogin">Login</button></div>
 <div class="cashField"><label>Username (your promoter name)</label><input id="authUsername" type="text" placeholder="e.g. rahim" autocomplete="username" spellcheck="false"></div>
-<div class="cashField"><label>Password</label><input id="authPassword" type="password" placeholder="Minimum 8 characters" autocomplete="current-password"></div>
+<div class="cashField"><label>Password</label><div class="pwWrap"><input id="authPassword" type="password" placeholder="Minimum 8 characters" autocomplete="new-password"><button type="button" class="eyeBtn" id="authEye" aria-label="Show password" title="Show password">👁️</button></div></div>
+<label class="termsRow" id="termsRow"><input type="checkbox" id="authTerms"><span>I agree to the <b>Terms &amp; Conditions</b> — no VPN/proxy, no bots or emulator, no multiple accounts, complete offers honestly.</span></label>
 <button type="button" class="start" id="authSubmit">Create account →</button>
 <div class="cashMsg" id="authMsg"></div>
 <div class="sheetNote">After creating your account you get your own encrypted promoter link — your username never shows in it. Set your margin, promote the link, balance grows here, cash out to LTC.</div>
@@ -1133,11 +1340,10 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheet">
 <div class="sheetTop"><h3 id="cashTitle">💸 Cash Out</h3><button type="button" class="x" id="cashClose" aria-label="Close">×</button></div>
 <div class="sheetReward"><span>Your balance</span><b id="cashBalance">$0.00</b></div>
-<div class="cashField"><label>Amount (USD) — any amount</label><input id="cashAmount" type="number" min="0.01" step="0.01" inputmode="decimal" placeholder="0.00" autocomplete="off"></div>
 <div class="cashField"><label>Your LTC (Litecoin) address</label><input id="cashAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
 <button type="button" class="start" id="cashSubmit">Request Withdraw →</button>
 <div class="cashMsg" id="cashMsg"></div>
-<div class="sheetNote">Your request goes to the admin panel. Admin checks it and sends the payment to your LTC address.</div>
+<div class="sheetNote">No minimum, no amount to type — your <b>full balance</b> will be withdrawn. Just enter your LTC address; the request goes to the admin panel and admin checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
 <script>
@@ -1173,7 +1379,6 @@ ${shieldScript()}
 document.getElementById('shieldBack').addEventListener('click',closeShield);
 document.getElementById('popStart').addEventListener('click',function(){
   if(!shieldLink)return;
-  if(shieldLink.indexOf('/p/')===0){location.href=shieldLink;return;}
   closePop();runShield(shieldLink,shieldName);
 });
 document.getElementById('popCopy').addEventListener('click',function(){
@@ -1254,6 +1459,8 @@ function openAuth(mode){authMode=mode;
   document.getElementById('tabSignup').classList.toggle('on',mode==='signup');
   document.getElementById('tabLogin').classList.toggle('on',mode==='login');
   document.getElementById('authSubmit').textContent=mode==='signup'?'Create account →':'Login →';
+  var tr=document.getElementById('termsRow');if(tr)tr.style.display=mode==='signup'?'flex':'none';
+  var ap=document.getElementById('authPassword');if(ap)ap.autocomplete=mode==='signup'?'new-password':'current-password';
   var m=document.getElementById('authMsg');m.textContent='';m.className='cashMsg';
   authOverlay.classList.add('open');document.body.style.overflow='hidden';}
 function closeAuth(){authOverlay.classList.remove('open');document.body.style.overflow='';}
@@ -1283,14 +1490,16 @@ var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',f
 var lo=document.getElementById('logoutBtn2');if(lo)lo.addEventListener('click',function(){
   fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
   .then(function(){location.href='/';}).catch(function(){location.href='/';});});
+var aeye=document.getElementById('authEye');if(aeye)aeye.addEventListener('click',function(){var ap=document.getElementById('authPassword');var show=ap.type==='password';ap.type=show?'text':'password';aeye.textContent=show?'🙈':'👁️';aeye.setAttribute('aria-label',show?'Hide password':'Show password');ap.focus();});
 var asub=document.getElementById('authSubmit');if(asub)asub.addEventListener('click',function(){
   var msg=document.getElementById('authMsg');
   var username=document.getElementById('authUsername').value.trim();
   var password=document.getElementById('authPassword').value;
   if(!username){msg.textContent='Enter a username.';msg.className='cashMsg err';return;}
   if(password.length<8){msg.textContent='Password must be at least 8 characters.';msg.className='cashMsg err';return;}
+  if(authMode==='signup'&&!document.getElementById('authTerms').checked){msg.textContent='Please tick ✓ the Terms & Conditions first.';msg.className='cashMsg err';return;}
   var btn=this;btn.disabled=true;msg.textContent='Please wait…';msg.className='cashMsg';
-  fetch('/api/account/'+authMode,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username,password:password})})
+  fetch('/api/account/'+authMode,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username,password:password,terms:authMode==='signup'?document.getElementById('authTerms').checked:true})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){btn.disabled=false;
     if(!x.ok){msg.textContent=x.d.error||'Failed — try again.';msg.className='cashMsg err';return;}
@@ -1319,15 +1528,13 @@ document.getElementById('cashClose').addEventListener('click',closeCash);
 cashOverlay.addEventListener('click',function(e){if(e.target===cashOverlay)closeCash();});
 document.getElementById('cashSubmit').addEventListener('click',function(){
   var msg=document.getElementById('cashMsg');
-  var amount=Number(document.getElementById('cashAmount').value);
   var address=document.getElementById('cashAddress').value.trim();
   var s1=pc?pc.dataset.s1:'';
   var promoP=pc?pc.dataset.p:'';
   if(!s1&&!promoP){msg.textContent='Open your promoter link first.';msg.className='cashMsg err';return;}
-  if(!isFinite(amount)||amount<=0){msg.textContent='Enter any amount above $0.';msg.className='cashMsg err';return;}
   if(!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';return;}
   var btn=this;btn.disabled=true;msg.textContent='Sending request…';msg.className='cashMsg';
-  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:s1,p:promoP,amount:amount,ltc_address:address})})
+  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:s1,p:promoP,ltc_address:address})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){
     btn.disabled=false;
@@ -1336,7 +1543,7 @@ document.getElementById('cashSubmit').addEventListener('click',function(){
       return;}
     setBalance(x.d.balance,x.d.pending);
     msg.textContent='✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
-    document.getElementById('cashAmount').value='';
+    document.getElementById('cashAddress').value='';
     setTimeout(closeCash,2600);
   }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
 });
@@ -1403,6 +1610,7 @@ th{color:#8fa5cc;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
 .postbackCard .linkbox{font-size:14.5px;padding:16px;border:1px solid rgba(74,222,128,.45);color:#bbf7d0}
 .steps{font-size:14px;line-height:1.9;color:#c7d4f2;padding-left:20px}
 code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:break-all}
+.pwWrap{position:relative}.pwWrap input{padding-right:52px}.eyeBtn{position:absolute;right:5px;top:50%;transform:translateY(-50%);width:40px;height:40px;margin:0;border-radius:10px;background:transparent;color:#9db0d6;font-size:18px;box-shadow:none;display:grid;place-items:center}.eyeBtn:active{transform:translateY(-50%) scale(.94)}
 .check{display:flex;gap:9px;align-items:center}
 .check input{width:auto;accent-color:#22c55e}
 @media(max-width:680px){.stats{grid-template-columns:repeat(2,1fr)}}
@@ -1432,7 +1640,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 
 <div class="card hidden" id="loginCard">
   <h2>Welcome back</h2>
-  <label>Password</label><input id="loginPw" type="password" autocomplete="current-password">
+  <label>Password</label><div class="pwWrap"><input id="loginPw" type="password" autocomplete="current-password"><button type="button" class="eyeBtn" id="loginEye" aria-label="Show password" title="Show password">👁️</button></div>
   <button id="loginBtn">Log in</button>
   <div class="msg" id="loginMsg"></div>
 </div>
@@ -1513,7 +1721,7 @@ code{background:rgba(9,17,36,.85);padding:2px 7px;border-radius:6px;word-break:b
 
   <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg></div><h2>Withdraw requests — Cash Out (LTC)</h2></div>
-    <div class="sub">Promoters request any amount from their balance. Check the request, send LTC to their address, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
+    <div class="sub">Promoters withdraw their full balance (no minimum, no amount to type). Check the request, send LTC to their address, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
     <div class="msg" id="wdMsg"></div>
     <div id="withdrawals" class="tableWrap"><span class="sub">No withdraw requests yet.</span></div>
   </div>
@@ -1623,6 +1831,7 @@ $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old lin
   await api('/api/regen',{method:'POST',body:'{}'});load()};
 $('logoutBtn').onclick=async()=>{await api('/api/logout',{method:'POST',body:'{}'});load()};
 $('retryBtn').onclick=()=>load();
+$('loginEye').onclick=()=>{const i=$('loginPw');const show=i.type==='password';i.type=show?'text':'password';$('loginEye').textContent=show?'🙈':'👁️';$('loginEye').setAttribute('aria-label',show?'Hide password':'Show password');i.focus()};
 $('loginPw').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('setupPw2').addEventListener('keydown',e=>{if(e.key==='Enter')$('setupBtn').click()});
 load();
@@ -1639,6 +1848,75 @@ export default {
 
     if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
+
+
+    // ---- GiftCash Shield server gate: VPN verdict, one-time pass, open ----
+    if (url.pathname === "/api/shield/vpn" && request.method === "GET") {
+      if (!(await rateLimit(db, `shieldvpn:${ip}`, 30))) return json({ status: "warn", detail: "Too many checks — wait a minute and try again." }, 429);
+      const v = await vpnVerdict(request, db);
+      return json({ status: v.status, kind: v.kind, detail: v.detail });
+    }
+    if (url.pathname.startsWith("/api/shield/pass/") && request.method === "POST") {
+      const token = cap(url.pathname.slice("/api/shield/pass/".length), 64);
+      if (!(await rateLimit(db, `shieldpass:${ip}`, 20)) || !(await rateLimit(db, `shieldpass-tok:${token}`, 30)))
+        return json({ ok: false, detail: "Too many Shield attempts — wait a minute and try again." }, 429);
+      let row = null;
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
+        row = await db.prepare(`SELECT link, offer_name, created_at FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
+      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+        return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
+      const signals = await request.json().catch(() => ({}));
+      const fpHash = signals && signals.fingerprint ? await sha256hex("gc-fp:" + cap(signals.fingerprint, 64)) : "";
+      const ipHash = await sha256hex("gc-ip:" + ip);
+      // Velocity: same fingerprint or IP hammering Shield in 10 minutes = block.
+      try {
+        const since = Date.now() - 10 * 60 * 1000;
+        const byIp = await db.prepare(`SELECT COUNT(*) AS c FROM shield_attempts WHERE ip_hash=? AND created_at>?`).bind(ipHash, since).first();
+        const byFp = fpHash ? await db.prepare(`SELECT COUNT(*) AS c FROM shield_attempts WHERE fp_hash=? AND created_at>?`).bind(fpHash, since).first() : null;
+        await db.prepare(`INSERT INTO shield_attempts(ip_hash,fp_hash,created_at) VALUES(?,?,?)`).bind(ipHash, fpHash, Date.now()).run();
+        if (Math.random() < 0.05) await db.prepare(`DELETE FROM shield_attempts WHERE created_at < ?`).bind(Date.now() - 24 * 3600 * 1000).run().catch(() => {});
+        if ((byIp && Number(byIp.c) >= 40) || (byFp && Number(byFp.c) >= 25))
+          return json({ ok: false, detail: "Too many Shield attempts from this device/network. Wait 10 minutes and try again." }, 429);
+      } catch {}
+      const vpn = await vpnVerdict(request, db);
+      const risk = shieldRisk(request, signals, vpn);
+      if (risk.hard) return json({ ok: false, detail: risk.hard, risk_score: risk.score }, 403);
+      const pass = await issueShieldPass(db, token, request, fpHash);
+      return json({ ok: true, warning: risk.warning || vpn.status === "warn", risk_score: risk.score,
+        open_url: `/api/shield/open/${encodeURIComponent(token)}?pass=${encodeURIComponent(pass)}` });
+    }
+    if (url.pathname.startsWith("/api/shield/open/") && request.method === "GET") {
+      const token = cap(url.pathname.slice("/api/shield/open/".length), 64);
+      const htmlHeadersOpen = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
+        "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer" };
+      if (!(await rateLimit(db, `shieldopen:${ip}`, 30)))
+        return new Response(shieldBlockedPage("Too many attempts — wait a minute and try again from the GiftCash page."), { status: 429, headers: htmlHeadersOpen });
+      let row = null;
+      if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
+        row = await db.prepare(`SELECT link, offer_name, created_at FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
+      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+        return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
+      const pass = cap(url.searchParams.get("pass") || "", 128);
+      if (!pass)
+        return new Response(shieldBlockedPage("No Shield pass. Open the offer from GiftCash so the protection checks can run first."), { status: 403, headers: htmlHeadersOpen });
+      const passHash = await sha256hex(pass);
+      const prow = await db.prepare(`SELECT click_token, ip_hash, ua_hash, exp, used_at FROM shield_passes WHERE token_hash=?`)
+        .bind(passHash).first().catch(() => null);
+      const ipHash = await sha256hex("gc-ip:" + ip);
+      const uaHash = await sha256hex(cap(request.headers.get("user-agent") || "", 400));
+      if (!prow || prow.click_token !== token || prow.used_at || Number(prow.exp) < Date.now() ||
+          prow.ip_hash !== ipHash || prow.ua_hash !== uaHash)
+        return new Response(shieldBlockedPage("This Shield pass is expired, already used, or from another device/network. Open the offer again from GiftCash."), { status: 403, headers: htmlHeadersOpen });
+      // Consume first (one-time), then re-check VPN at the moment of opening.
+      const consumed = await db.prepare(`UPDATE shield_passes SET used_at=? WHERE token_hash=? AND used_at IS NULL`)
+        .bind(Date.now(), passHash).run().catch(() => null);
+      if (!consumed || !consumed.meta || consumed.meta.changes !== 1)
+        return new Response(shieldBlockedPage("This Shield pass was already used. Open the offer again from GiftCash."), { status: 403, headers: htmlHeadersOpen });
+      const vpn = await vpnVerdict(request, db);
+      if (vpn.status === "fail")
+        return new Response(shieldBlockedPage(vpn.detail), { status: 403, headers: htmlHeadersOpen });
+      return new Response(null, { status: 302, headers: { location: row.link, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+    }
 
     if (url.pathname === "/api/live" && request.method === "GET") {
       if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
@@ -1667,6 +1945,7 @@ export default {
       if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username))
         return json({ error: "Username: 2-64 characters, letters, numbers, _ . - only" }, 400);
       if (password.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
+      if (body.terms !== true) return json({ error: "Please tick the Terms & Conditions first" }, 400);
       const lower = username.toLowerCase();
       const existing = await db.prepare(`SELECT username, pw_hash FROM users WHERE username_lower=?`)
         .bind(lower).first().catch(() => null);
@@ -1733,9 +2012,7 @@ export default {
     if (url.pathname === "/api/withdraw" && request.method === "POST") {
       if (!(await rateLimit(db, `withdraw:${ip}`, 20))) return json({ error: "Too many requests — try again later" }, 429);
       const body = await request.json().catch(() => ({}));
-      const amount = money(body.amount);
-      if (!Number.isFinite(Number(body.amount)) || amount <= 0)
-        return json({ error: "Enter any amount above $0" }, 400);
+      // No amount, no threshold: withdraw always sends the FULL balance.
       const ltc = cap(body.ltc_address || "", 100).trim();
       if (!validLtcAddress(ltc))
         return json({ error: "Enter a valid LTC (Litecoin) address" }, 400);
@@ -1748,8 +2025,9 @@ export default {
         const vcm = (request.headers.get("cookie") || "").match(/(?:^|;\s*)gc_visitor=([a-f0-9]{12})/);
         if (!vcm) return json({ error: "Open the promoted link in this browser first, then cash out" }, 400);
         const vb = await visitorBalance(db, pTok, vcm[1]);
-        if (amount > vb.balance)
-          return json({ error: `Amount is more than your balance ($${vb.balance.toFixed(2)})` }, 400);
+        const amount = vb.balance;
+        if (amount <= 0)
+          return json({ error: "No balance to withdraw yet — complete an offer first" }, 400);
         const vid = "w" + randToken(12);
         const s2key = `gc1_${pTok}_${vcm[1]}`;
         await db.prepare(
@@ -1775,8 +2053,9 @@ export default {
       const bal = await promoterBalance(db, s1);
       if (!bal.registered)
         return json({ error: "This promoter name is not registered — ask admin for your promoter link" }, 400);
-      if (amount > bal.balance)
-        return json({ error: `Amount is more than your balance ($${bal.balance.toFixed(2)})` }, 400);
+      const amount = bal.balance;
+      if (amount <= 0)
+        return json({ error: "No balance to withdraw yet — complete an offer first" }, 400);
       const id = "w" + randToken(12);
       await db.prepare(
         `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at) VALUES(?,?,?,?,?,'pending',?)`
@@ -2047,14 +2326,14 @@ export default {
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);
-      if (!(await rateLimit(db, `shield:${ip}`, 120))) return new Response("rate limited", { status: 429 });
+      if (!(await rateLimit(db, `shield:${ip}`, 60))) return new Response("rate limited", { status: 429 });
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, created_at FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
       const fresh = row && Date.now() - Number(row.created_at || 0) < 7 * 24 * 3600 * 1000;
       if (!fresh) return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeaders });
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
-      return new Response(shieldPage({ link: row.link, name: row.offer_name || "Offer", country: visitorCountry }), { headers: htmlHeaders });
+      return new Response(shieldPage({ token, name: row.offer_name || "Offer", country: visitorCountry }), { headers: htmlHeaders });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {
       return new Response(PAGE, { headers: htmlHeaders });

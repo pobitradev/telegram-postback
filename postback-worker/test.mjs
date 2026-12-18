@@ -9,10 +9,22 @@ const clicks = new Map();
 const withdrawals = new Map();
 const promoterSessions = new Map();
 const promoLinks = new Map();
+const ipChecks = new Map();
+const shieldPasses = new Map();
+const shieldAttempts = [];
+let proxycheckCalls = [];
 let telegramCalls = [];
 let feedCalls = [];
 
 globalThis.fetch = async (url, opts) => {
+  if (String(url).includes("proxycheck.io")) {
+    proxycheckCalls.push(String(url));
+    const ip = decodeURIComponent(String(url).split("/v2/")[1].split("?")[0]);
+    const row = ip === "45.33.10.77"
+      ? { proxy: "yes", type: "Residential", risk: 90, provider: "Residential Proxy Co" }
+      : { proxy: "no", type: "Residential", risk: 5, provider: "Example ISP" };
+    return { ok: true, json: async () => ({ status: "ok", [ip]: row }) };
+  }
   if (String(url).includes("feed.php")) {
     feedCalls.push(String(url));
     return { ok: true, text: async () => JSON.stringify({ offers: [
@@ -43,6 +55,12 @@ function stmt(sql) {
         return mine.length ? mine[mine.length - 1] : null;
       }
       if (sql.includes("FROM promo_links")) return promoLinks.get(this._args[0]) || null;
+      if (sql.includes("FROM ip_checks")) return ipChecks.get(this._args[0]) || null;
+      if (sql.includes("FROM shield_passes")) return shieldPasses.get(this._args[0]) || null;
+      if (sql.includes("FROM shield_attempts")) {
+        const key = sql.includes("fp_hash=?") ? "fp_hash" : "ip_hash";
+        return { c: shieldAttempts.filter(a => a[key] === this._args[0] && a.created_at > this._args[1]).length };
+      }
       if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && !sql.includes("lower(s1)"))
         return { c: leads.size, total: [...leads.values()].reduce((a,l)=>a+(Number(l.payout)||0),0) };
       if (sql.includes("COUNT(*)") && sql.includes("FROM leads")) {
@@ -113,6 +131,25 @@ function stmt(sql) {
       }
       else if (sql.startsWith("INSERT INTO clicks")) clicks.set(this._args[0], { token: this._args[0], link: this._args[1], offer_name: this._args[2], s1: this._args[3], created_at: this._args[4] });
       else if (sql.startsWith("DELETE FROM clicks")) { for (const [k,v] of clicks) if (v.created_at < this._args[0]) clicks.delete(k); }
+      else if (sql.includes("INSERT INTO ip_checks")) {
+        const [ip_hash, status, kind, detail, exp, created_at] = this._args;
+        ipChecks.set(ip_hash, { ip_hash, status, kind, detail, exp, created_at });
+      }
+      else if (sql.includes("INSERT INTO shield_passes")) {
+        const [token_hash, click_token, ip_hash, ua_hash, fp_hash, exp, created_at] = this._args;
+        shieldPasses.set(token_hash, { token_hash, click_token, ip_hash, ua_hash, fp_hash, exp, used_at: null, created_at });
+      }
+      else if (sql.startsWith("UPDATE shield_passes")) {
+        const row = shieldPasses.get(this._args[1]);
+        if (row && !row.used_at) { row.used_at = this._args[0]; return { meta: { changes: 1 } }; }
+        return { meta: { changes: 0 } };
+      }
+      else if (sql.includes("INSERT INTO shield_attempts"))
+        shieldAttempts.push({ ip_hash: this._args[0], fp_hash: this._args[1], created_at: this._args[2] });
+      else if (sql.startsWith("DELETE FROM shield_attempts")) {
+        for (let i = shieldAttempts.length - 1; i >= 0; i--)
+          if (shieldAttempts[i].created_at < this._args[0]) shieldAttempts.splice(i, 1);
+      }
       return { meta: { changes: 1 } };
     },
   };
@@ -128,6 +165,15 @@ const post = (path, body, cookie) => req(path, {
   method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) },
   body: JSON.stringify(body),
 });
+
+const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd", country = "BD", ua = "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 Chrome/120 Mobile Safari/537.36", method = "GET", body } = {}) => {
+  const r = req(path, { method, headers: { "cf-connecting-ip": ip, "cf-ipcountry": country, "user-agent": ua,
+    ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+  Object.defineProperty(r, "cf", { value: { asn, asOrganization: org, country } });
+  return r;
+};
+const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
+  renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
@@ -268,12 +314,14 @@ const ctaToken = (html.match(/href="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
 check("landing View Offers is protected /p/ link, real link hidden", html.includes("View Offers") && !!ctaToken && !html.includes("offers.example.com/wall"));
 r = await worker.fetch(req("/p/" + ctaToken, { headers: { "cf-ipcountry": "BD" } }), env, ctx);
 html = await r.text();
-check("shield page: GiftCash Shield + 8 checks + stored link with s1",
+check("shield page: GiftCash Shield + 9 checks, raw offer link NEVER in page, one-time pass flow",
   r.status === 200 && html.includes("GIFTCASH SHIELD") && html.includes("Protected Offer Link") &&
   html.includes("Offer device compatibility") && html.includes("Automated browser detection") &&
-  html.includes("Country, IP & timezone check") && html.includes("Emulator detection") &&
+  html.includes("VPN / proxy detection") && html.includes("/api/shield/vpn") &&
+  html.includes("Country, IP, timezone & language check") && html.includes("Emulator detection") &&
   html.includes("Device and screen signals") && html.includes("Deep browser fingerprint") &&
-  html.includes("8 layers") && html.includes("https://offers.example.com/wall?s1=rahim") &&
+  html.includes("9 layers") && !html.includes("offers.example.com/wall") &&
+  html.includes("/api/shield/pass/") && html.includes("shieldSignals") &&
   html.includes('data-cc="BD"') && html.includes("runShield"));
 r = await worker.fetch(req("/p/notarealtoken123"), env, ctx);
 check("unknown protected token -> expired page 410", r.status === 410 && (await r.text()).includes("expired"));
@@ -412,10 +460,12 @@ check("offer card data-link is protected /p/ token, feed link hidden",
 check("shield auto-redirect countdown after checks + Back cancels",
   html.includes("Redirecting to") && html.includes("tap Back to cancel") &&
   html.includes("Open Offer Now") && html.includes("cancelShieldRedirect") &&
-  html.includes("shieldTimer=setInterval(tick,1000)") && html.includes("location.href=link"));
-check("landing shield overlay + honest checks + Start button wiring",
+  html.includes("shieldTimer=setInterval(tick,1000)") && html.includes("location.href=openUrl"));
+check("landing shield overlay + VPN check + Start runs same shield (no bypass path)",
   html.includes('id="shieldOverlay"') && html.includes("GIFTCASH SHIELD") &&
   html.includes("navigator.webdriver") && html.includes("Emulator detection") &&
+  html.includes("VPN / proxy detection") && html.includes("/api/shield/pass/") &&
+  html.includes("closePop();runShield(shieldLink,shieldName)") &&
   html.includes("GiftCash Shield") && html.includes('id="popStart"') &&
   html.includes("Open Offer Now") && html.includes("Blocked"));
 
@@ -424,18 +474,22 @@ r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
 check("guest account buttons + auth popup", html.includes('id="signupBtn">Create account') &&
   html.includes('id="loginBtn2">Login') && html.includes('id="authOverlay"') &&
-  html.includes("/api/account/") && html.includes("encrypted promoter link"));
+  html.includes("/api/account/") && html.includes("encrypted promoter link") &&
+  html.includes('id="authEye"') && html.includes("Show password") &&
+  html.includes('id="authTerms"') && html.includes("Terms &amp; Conditions"));
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }), env, ctx);
 check("cashout without account login 401", r.status === 401);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "short" }), env, ctx);
 check("signup short password rejected", r.status === 400);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123" }), env, ctx);
+check("signup without terms tick rejected", r.status === 400 && (await r.json()).error.includes("Terms"));
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123", terms: true }), env, ctx);
 const pcookie = (r.headers.get("set-cookie") || "").split(";")[0];
 let acct = await r.json();
 check("rahim claims account + encrypted link (no username) + cookie",
   r.status === 200 && acct.username === "rahim" && /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(acct.link) &&
   !acct.link.includes("rahim") && pcookie.startsWith("gc_promoter=") && users.get("rahim").cut_percent === 50);
-r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "otherpass123" }), env, ctx);
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "otherpass123", terms: true }), env, ctx);
 check("taken username signup 409", r.status === 409);
 r = await worker.fetch(post("/api/account/login", { username: "rahim", password: "wrongpass" }), env, ctx);
 check("promoter wrong login 401", r.status === 401);
@@ -446,7 +500,7 @@ check("account me returns rahim link", (await r.json()).account?.username === "r
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
 check("own page: Copy my link + Logout + margin box", html.includes('id="copyMyLinkBtn"') && html.includes("Copy my link") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promoted link"));
-r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123" }), env, ctx);
+r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123", terms: true }), env, ctx);
 acct = await r.json();
 check("new promoter self-signup gets encrypted link, general cut snapshot",
   r.status === 200 && /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(acct.link) && users.has("karim"));
@@ -457,40 +511,36 @@ html = await r.text();
 check("balance card in progress place: $1.50 + Cash Out button + popup LTC",
   html.includes("Your balance") && html.includes('id="balanceAmt">$1.50') &&
   html.includes('id="cashOutBtn">Cash Out') && html.includes('id="cashOverlay"') &&
-  html.includes("Amount (USD) — any amount") && html.includes("LTC (Litecoin) address") &&
+  !html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("No minimum") && html.includes("LTC (Litecoin) address") &&
   html.includes("Request Withdraw") && html.includes("/api/withdraw"));
 check("progress bar still under balance", html.includes("3/3 offers completed") && html.indexOf("Your balance") < html.indexOf("Your progress"));
 r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
 prog = await r.json();
 check("progress api balance 1.50 earned 1.50 pending 0", prog.balance === 1.5 && prog.earned === 1.5 && prog.pending === 0);
 const LTC = "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0, ltc_address: LTC }, pcookie), env, ctx);
-check("withdraw $0 rejected (any amount above 0)", r.status === 400);
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 99, ltc_address: LTC }, pcookie), env, ctx);
-check("withdraw over balance rejected", r.status === 400 && (await r.json()).error.includes("more than your balance"));
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "not-an-address" }, pcookie), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: "not-an-address" }, pcookie), env, ctx);
 check("bad LTC address rejected", r.status === 400);
-r = await worker.fetch(post("/api/withdraw", { s1: "ghost99", amount: 0.5, ltc_address: LTC }), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { s1: "ghost99", ltc_address: LTC }), env, ctx);
 check("withdraw as someone else / unregistered 401", r.status === 401);
 const tgBeforeWd = telegramCalls.length;
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx); // amount ignored: full balance
 let wd = await r.json();
 await new Promise((res) => setTimeout(res, 50));
-check("any-amount withdraw $0.37 pending, balance $1.13, telegram to admin",
-  r.status === 200 && wd.balance === 1.13 && wd.pending === 0.37 &&
+check("no-amount withdraw sends FULL balance $1.50 pending, balance $0, telegram to admin",
+  r.status === 200 && wd.balance === 0 && wd.pending === 1.5 &&
   telegramCalls.length === tgBeforeWd + 1 && telegramCalls.at(-1).body.text.includes("Withdraw request") &&
-  telegramCalls.at(-1).body.text.includes("$0.37"));
+  telegramCalls.at(-1).body.text.includes("$1.50"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
 check("admin state: pending withdrawal + rahim balance/pending",
   state.pending_withdrawals === 1 && state.withdrawals[0].status === "pending" &&
   state.withdrawals[0].ltc_address === LTC &&
-  state.users.find(u=>u.username==="rahim").balance === 1.13);
+  state.users.find(u=>u.username==="rahim").balance === 0);
 r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
 check("admin withdraw card + Mark paid/Reject + pending stat",
   html.includes("Withdraw requests") && html.includes("Mark paid") && html.includes("data-wd-reject") &&
-  html.includes('id="statCashouts"') && html.includes("/api/withdrawals/decide"));
+  html.includes('id="statCashouts"') && html.includes("/api/withdrawals/decide") && html.includes('id="loginEye"'));
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }), env, ctx);
 check("unauth decide 401", r.status === 401);
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "rejected" }, cookie2), env, ctx);
@@ -498,7 +548,7 @@ check("admin reject ok, balance restored $1.50", r.status === 200);
 r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
 prog = await r.json();
 check("after reject balance back 1.50 pending 0", prog.balance === 1.5 && prog.pending === 0);
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 1.5, ltc_address: "LepRWK7F5RLjvcaYzDuUJQzPQZ6F1QvLkM" }, pcookie), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: "LepRWK7F5RLjvcaYzDuUJQzPQZ6F1QvLkM" }, pcookie), env, ctx);
 wd = await r.json();
 check("full-balance withdraw legacy LTC ok, balance $0", r.status === 200 && wd.balance === 0);
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }, cookie2), env, ctx);
@@ -508,6 +558,8 @@ check("double decide 409", r.status === 409);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
 check("landing balance $0.00 after paid", html.includes('id="balanceAmt">$0.00'));
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: LTC }, pcookie), env, ctx);
+check("withdraw with $0 balance rejected (no threshold, but nothing to send)", r.status === 400 && (await r.json()).error.includes("No balance"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
 check("guest balance card $0 + promoter-link note", html.includes("Your balance") &&
@@ -557,15 +609,13 @@ check("visitor progress api balance 2.50 completed 1", prog.balance === 2.5 && p
 r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
 prog = await r.json();
 check("promoter balance = margin share $2.50 (old $1.50 was paid out)", prog.balance === 2.5);
-r = await worker.fetch(post("/api/withdraw", { p: promoTok, amount: 1, ltc_address: LTC }), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }), env, ctx);
 check("visitor withdraw without visitor cookie 400", r.status === 400);
-r = await worker.fetch(post("/api/withdraw", { p: promoTok, amount: 99, ltc_address: LTC }, vcookie), env, ctx);
-check("visitor withdraw over balance rejected", r.status === 400);
 const tgBeforeVWd = telegramCalls.length;
-r = await worker.fetch(post("/api/withdraw", { p: promoTok, amount: 2.5, ltc_address: LTC }, vcookie), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }, vcookie), env, ctx);
 wd = await r.json();
 await new Promise((res) => setTimeout(res, 50));
-check("visitor cashout $2.50 no account, pending, telegram to admin",
+check("visitor cashout full $2.50 no amount/no account, pending, telegram to admin",
   r.status === 200 && wd.balance === 0 && wd.pending === 2.5 &&
   telegramCalls.length === tgBeforeVWd + 1 &&
   telegramCalls.at(-1).body.text.includes("Visitor withdraw request"));
@@ -607,6 +657,82 @@ check("popup copy link: small button above Start Offer, copies absolute /p/ link
   html.includes("location.origin+shieldLink") &&
   html.includes("navigator.clipboard.writeText(link)") &&
   html.includes("cb.style.display=shieldLink.indexOf('/p/')===0?'':'none'"));
+
+// ---- Shield VPN/proxy hard block + one-time pass (2026-12-18) ----
+// fresh protected token from landing
+r = await worker.fetch(reqCf("/?s1=rahim"), env, ctx);
+html = await r.text();
+const shieldTok = (html.match(/data-link="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
+check("shield gate token from landing", !!shieldTok && !html.includes("offers.example.com/click"));
+// normal ISP/mobile: VPN verdict pass (proxycheck consulted once, then cached)
+const pcBefore = proxycheckCalls.length;
+r = await worker.fetch(reqCf("/api/shield/vpn"), env, ctx);
+let vpn = await r.json();
+check("normal ISP (Grameenphone) VPN verdict pass", r.status === 200 && vpn.status === "pass");
+r = await worker.fetch(reqCf("/api/shield/vpn"), env, ctx);
+vpn = await r.json();
+check("VPN verdict cached in D1 (no second external lookup)", vpn.status === "pass" && proxycheckCalls.length === pcBefore + 1);
+// known VPN ASN (Cloudflare WARP 13335) hard block, no external lookup needed
+r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.10", asn: 13335, org: "Cloudflare, Inc." }), env, ctx);
+vpn = await r.json();
+check("VPN/relay ASN hard block with clear reason", vpn.status === "fail" && vpn.detail.includes("VPN/proxy detected") && vpn.detail.includes("turn it off"));
+// datacenter ASN (DigitalOcean) hard block
+r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.11", asn: 14061, org: "DigitalOcean, LLC" }), env, ctx);
+vpn = await r.json();
+check("datacenter ASN hard block", vpn.status === "fail" && vpn.kind === "datacenter");
+// VPN operator name hard block even on unknown ASN
+r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.12", asn: 64500, org: "NordVPN" }), env, ctx);
+vpn = await r.json();
+check("VPN operator org hard block", vpn.status === "fail" && vpn.kind === "vpn");
+// residential proxy caught by IP intelligence despite ISP-looking org
+r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.77", asn: 24560, org: "Grameenphone Ltd" }), env, ctx);
+vpn = await r.json();
+check("residential proxy (proxycheck) hard block", vpn.status === "fail" && vpn.detail.includes("Residential"));
+// pass endpoint: VPN user blocked, no pass issued
+const passesBefore = shieldPasses.size;
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals, ip: "45.33.10.10", asn: 13335, org: "Cloudflare, Inc." }), env, ctx);
+let gate = await r.json();
+check("pass endpoint blocks VPN user, no pass issued", r.status === 403 && gate.ok === false &&
+  gate.detail.includes("VPN/proxy detected") && shieldPasses.size === passesBefore);
+// open without pass = 403, raw link not in body
+r = await worker.fetch(reqCf("/api/shield/open/" + shieldTok), env, ctx);
+check("open without pass 403, no raw link leaked", r.status === 403 && !(await r.text()).includes("offers.example.com"));
+// normal user: pass issued, open redirects once, reuse blocked
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals }), env, ctx);
+gate = await r.json();
+check("normal ISP user gets one-time pass", r.status === 200 && gate.ok === true && gate.warning === false &&
+  gate.open_url.startsWith("/api/shield/open/" + shieldTok + "?pass="));
+r = await worker.fetch(reqCf(gate.open_url), env, ctx);
+check("open with pass redirects to real offer", r.status === 302 &&
+  (r.headers.get("location") || "").includes("offers.example.com/click"));
+r = await worker.fetch(reqCf(gate.open_url), env, ctx);
+check("pass reuse blocked (one-time)", r.status === 403);
+// timezone mismatch alone = warning pass, NOT VPN block
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, timezone: "America/New_York", language: "bn-BD" } }), env, ctx);
+gate = await r.json();
+check("timezone mismatch alone: warning pass issued (not hard block)",
+  r.status === 200 && gate.ok === true && gate.warning === true && gate.risk_score >= 2);
+// webdriver signal hard block server-side
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, webdriver: true } }), env, ctx);
+gate = await r.json();
+check("webdriver signal hard block", r.status === 403 && gate.ok === false && gate.detail.includes("Automated"));
+// stacked mismatches (tz + language + platform + software renderer) hard block
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, timezone: "America/New_York", language: "de-DE", platform: "Win32", renderer: "SwiftShader" } }), env, ctx);
+gate = await r.json();
+check("stacked mismatches risk-score hard block", r.status === 403 && gate.risk_score >= 5);
+// expired/unknown token pass request 410
+r = await worker.fetch(reqCf("/api/shield/pass/notarealtoken123", { method: "POST", body: goodSignals }), env, ctx);
+check("unknown token pass 410", r.status === 410);
+// client shield script must actually parse (template-literal escape guard)
+r = await worker.fetch(reqCf("/p/" + shieldTok), env, ctx);
+html = await r.text();
+const shieldScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m => m[1]);
+let scriptsParse = shieldScripts.length > 0;
+for (const sc of shieldScripts) { try { new Function(sc); } catch { scriptsParse = false; } }
+check("shield client script parses cleanly", scriptsParse && html.includes("VPN / proxy detection"));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
