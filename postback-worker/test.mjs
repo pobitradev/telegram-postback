@@ -61,10 +61,15 @@ function stmt(sql) {
         const key = sql.includes("fp_hash=?") ? "fp_hash" : "ip_hash";
         return { c: shieldAttempts.filter(a => a[key] === this._args[0] && a.created_at > this._args[1]).length };
       }
-      if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && !sql.includes("lower(s1)"))
-        return { c: leads.size, total: [...leads.values()].reduce((a,l)=>a+(Number(l.payout)||0),0) };
+      if (sql.includes("FROM leads") && sql.includes("visitor_key=?"))
+        return [...leads.values()].find(l => l.visitor_key === this._args[0] && l.credited !== 0) || null;
+      if (sql.includes("FROM leads") && sql.includes("lead_id=?")) return leads.get(this._args[0]) || null;
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && !sql.includes("lower(s1)")) {
+        const credited = [...leads.values()].filter(l => l.credited !== 0);
+        return { c: credited.length, total: credited.reduce((a,l)=>a+(Number(l.payout)||0),0) };
+      }
       if (sql.includes("COUNT(*)") && sql.includes("FROM leads")) {
-        const mine = [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase());
+        const mine = [...leads.values()].filter(l => l.credited !== 0 && (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase());
         return { c: mine.length, total: mine.reduce((a,l)=>a+(Number(l.payout)||0),0) };
       }
       if (sql.includes("FROM leads") && sql.includes("lower(s1)")) {
@@ -74,17 +79,19 @@ function stmt(sql) {
       return null;
     },
     async all() {
-      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null,s2:l.s2})) };
+      if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].filter(l=>l.credited!==0).reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null,s2:l.s2})) };
       if (sql.includes("GROUP BY lower(s1)")) {
         const by = {};
-        for (const l of leads.values()) { if (!l.s1) continue; const u = l.s1.toLowerCase();
+        for (const l of leads.values()) { if (!l.s1 || l.credited === 0) continue; const u = l.s1.toLowerCase();
           by[u] = by[u] || { u, c: 0, total: 0 }; by[u].c++; by[u].total += Number(l.payout) || 0; }
         return { results: Object.values(by) };
       }
+      if (sql.includes("FROM leads") && sql.includes("WHERE visitor_key=?"))
+        return { results: [...leads.values()].filter(l => l.visitor_key === this._args[0] && l.credited !== 0).reverse() };
       if (sql.includes("FROM leads") && sql.includes("WHERE s2=?"))
-        return { results: [...leads.values()].filter(l => l.s2 === this._args[0]).reverse() };
+        return { results: [...leads.values()].filter(l => l.s2 === this._args[0] && l.credited !== 0).reverse() };
       if (sql.includes("FROM leads") && sql.includes("lower(s1)"))
-        return { results: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()) };
+        return { results: [...leads.values()].filter(l => l.credited !== 0 && (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()) };
       if (sql.includes("FROM withdrawals") && sql.includes("username_lower=?"))
         return { results: [...withdrawals.values()].filter(w => w.username_lower === this._args[0]) };
       if (sql.includes("FROM withdrawals"))
@@ -96,9 +103,11 @@ function stmt(sql) {
       if (sql.startsWith("INSERT INTO settings")) settings.set(this._args[0], this._args[1]);
       else if (sql.startsWith("INSERT INTO rate")) rate.set(this._args[0], this._args[1]);
       else if (sql.startsWith("INSERT OR IGNORE INTO leads")) {
-        const [lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at] = this._args;
+        const [lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at, visitor_key, credited] = this._args;
         if (leads.has(lead_id)) return { meta: { changes: 0 } };
-        leads.set(lead_id, { lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at });
+        if (visitor_key && credited === 1 && [...leads.values()].some(l => l.visitor_key === visitor_key && l.credited === 1))
+          throw new Error("UNIQUE constraint failed: leads.visitor_key");
+        leads.set(lead_id, { lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at, visitor_key: visitor_key || null, credited: credited === undefined ? 1 : credited });
         return { meta: { changes: 1 } };
       }
       else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
@@ -129,7 +138,7 @@ function stmt(sql) {
         if (w && w.status === "pending") { w.status = this._args[0]; w.decided_at = this._args[1]; }
         else return { meta: { changes: 0 } };
       }
-      else if (sql.startsWith("INSERT INTO clicks")) clicks.set(this._args[0], { token: this._args[0], link: this._args[1], offer_name: this._args[2], s1: this._args[3], created_at: this._args[4] });
+      else if (sql.startsWith("INSERT INTO clicks")) clicks.set(this._args[0], { token: this._args[0], link: this._args[1], offer_name: this._args[2], s1: this._args[3], created_at: this._args[4], visitor_key: this._args[5] || null });
       else if (sql.startsWith("DELETE FROM clicks")) { for (const [k,v] of clicks) if (v.created_at < this._args[0]) clicks.delete(k); }
       else if (sql.includes("INSERT INTO ip_checks")) {
         const [ip_hash, status, kind, detail, exp, created_at] = this._args;
@@ -331,7 +340,7 @@ r = await worker.fetch(req("/?s1=karim"), env, ctx);
 html = await r.text();
 const ctaToken2 = (html.match(/href="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
 check("landing appends s1 when no placeholder (stored server-side)",
-  !!ctaToken2 && clicks.get(ctaToken2)?.link === "https://offers.example.com/wall?s1=karim");
+  !!ctaToken2 && clicks.get(ctaToken2)?.link.startsWith("https://offers.example.com/wall?s1=karim&s2="));
 // XSS in s1 is escaped / not reflected raw
 r = await worker.fetch(req("/?s1=" + encodeURIComponent("<script>alert(1)</script>")), env, ctx);
 html = await r.text();
@@ -409,15 +418,14 @@ check("rahim lead telegram cut $0.50", telegramCalls.at(-1).body.text.includes("
   telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
 r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
 let prog = await r.json();
-check("progress endpoint 3/3 + last lead cut payout", prog.completed === 3 && prog.goal === 3 &&
-  prog.last_lead.lead_id === "100000200" && prog.last_lead.payout === "0.50");
+check("s1 visitor progress is own 0/1, not promoter total", prog.completed === 0 && prog.goal === 1 && prog.last_lead === null && prog.balance === 0);
 r = await worker.fetch(req("/api/progress?s1=" + encodeURIComponent("<script>")), env, ctx);
 prog = await r.json();
 check("progress bad s1 safe", prog.completed === 0 && prog.last_lead === null);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
-check("landing progress card 3/3 + bar + toast + poll",
-  html.includes("3/3 offers completed") && html.includes('id="barFill"') &&
+check("s1 visitor landing progress 0/1 + bar + toast + poll",
+  html.includes("0/1 offers completed") && html.includes('id="barFill"') &&
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
@@ -442,7 +450,7 @@ const live = await r.json();
 check("api/live returns username leads only, no-username hidden",
   Array.isArray(live.leads) && live.leads.some(l => l.user === "rahim" && l.amount === "0.50") &&
   !live.leads.some(l => l.user === "Admin" || !l.user) && live.leads.every(l => l.id && l.offer));
-check("guest landing shows progress card 0/3 + steps, no poll s1", html.includes('id="progressCard"') && html.includes("0/3 offers completed") && html.includes("How it works"));
+check("guest landing shows progress card 0/1 + steps", html.includes('id="progressCard"') && html.includes("0/1 offers completed") && html.includes("How it works"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
 const rahimRow = state.users.find(u => u.username === "rahim");
@@ -478,7 +486,7 @@ check("guest account buttons + auth popup", html.includes('id="signupBtn">Create
   html.includes('id="authEye"') && html.includes("Show password") &&
   html.includes('id="authTerms"') && html.includes("Terms &amp; Conditions"));
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }), env, ctx);
-check("cashout without account login 401", r.status === 401);
+check("visitor cashout without visitor cookie 400", r.status === 400);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "short" }), env, ctx);
 check("signup short password rejected", r.status === 400);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123" }), env, ctx);
@@ -506,22 +514,22 @@ check("new promoter self-signup gets encrypted link, general cut snapshot",
   r.status === 200 && /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(acct.link) && users.has("karim"));
 
 // balance + cashout: rahim earned 3 leads x $1.00 at cut 50 = $1.50 balance
-r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
-check("balance card in progress place: $1.50 + Cash Out button + popup LTC",
+check("promoter balance card $1.50 + Cash Out + popup LTC: $1.50 + Cash Out button + popup LTC",
   html.includes("Your balance") && html.includes('id="balanceAmt">$1.50') &&
   html.includes('id="cashOutBtn">Cash Out') && html.includes('id="cashOverlay"') &&
   !html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("No minimum") && html.includes("LTC (Litecoin) address") &&
   html.includes("Request Withdraw") && html.includes("/api/withdraw"));
-check("progress bar still under balance", html.includes("3/3 offers completed") && html.indexOf("Your balance") < html.indexOf("Your progress"));
-r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+check("promoter stats replace progress bar", html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes('id="progressText"') && html.indexOf("Your balance") < html.indexOf("Your link stats"));
+r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
-check("progress api balance 1.50 earned 1.50 pending 0", prog.balance === 1.5 && prog.earned === 1.5 && prog.pending === 0);
+check("promoter stats api balance 1.50 earned 1.50 pending 0", prog.balance === 1.5 && prog.earned === 1.5 && prog.pending === 0);
 const LTC = "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: "not-an-address" }, pcookie), env, ctx);
 check("bad LTC address rejected", r.status === 400);
 r = await worker.fetch(post("/api/withdraw", { s1: "ghost99", ltc_address: LTC }), env, ctx);
-check("withdraw as someone else / unregistered 401", r.status === 401);
+check("withdraw as someone else without visitor cookie 400", r.status === 400);
 const tgBeforeWd = telegramCalls.length;
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx); // amount ignored: full balance
 let wd = await r.json();
@@ -545,7 +553,7 @@ r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "pai
 check("unauth decide 401", r.status === 401);
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "rejected" }, cookie2), env, ctx);
 check("admin reject ok, balance restored $1.50", r.status === 200);
-r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
 check("after reject balance back 1.50 pending 0", prog.balance === 1.5 && prog.pending === 0);
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: "LepRWK7F5RLjvcaYzDuUJQzPQZ6F1QvLkM" }, pcookie), env, ctx);
@@ -562,8 +570,8 @@ r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: LTC }, 
 check("withdraw with $0 balance rejected (no threshold, but nothing to send)", r.status === 400 && (await r.json()).error.includes("No balance"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
-check("guest balance card $0 + promoter-link note", html.includes("Your balance") &&
-  html.includes('id="balanceAmt">$0.00') && html.includes("Open your promoter link"));
+check("guest balance card $0 + one-offer note", html.includes("Your balance") &&
+  html.includes('id="balanceAmt">$0.00') && html.includes("Complete 1 offer"));
 
 // ---- two-level promoter margin: admin cut 50% (rahim), promoter margin 50% ----
 // $10 offer -> pool $5 -> promoter keeps $2.50, visitor gets $2.50
@@ -602,13 +610,13 @@ check("split lead stored normalized s1=rahim s2=gc1_token_visitor",
 r = await worker.fetch(req("/?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 html = await r.text();
 check("visitor balance $2.50 on promoted link after completion",
-  html.includes('id="balanceAmt">$2.50') && html.includes("1/3 offers completed"));
+  html.includes('id="balanceAmt">$2.50') && html.includes("1/1 offers completed") && html.includes("lockedOffer"));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 prog = await r.json();
 check("visitor progress api balance 2.50 completed 1", prog.balance === 2.5 && prog.completed === 1);
-r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
+r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
-check("promoter balance = margin share $2.50 (old $1.50 was paid out)", prog.balance === 2.5);
+check("promoter balance = margin share $2.50 (old $1.50 was paid out)", prog.balance === 2.5 && prog.total_leads >= 4);
 r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }), env, ctx);
 check("visitor withdraw without visitor cookie 400", r.status === 400);
 const tgBeforeVWd = telegramCalls.length;
@@ -733,6 +741,46 @@ const shieldScripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map(m 
 let scriptsParse = shieldScripts.length > 0;
 for (const sc of shieldScripts) { try { new Function(sc); } catch { scriptsParse = false; } }
 check("shield client script parses cleanly", scriptsParse && html.includes("VPN / proxy detection"));
+
+
+// ---- one-offer visitor cap + promoter link stats ----
+const tgBeforeCap = telegramCalls.length;
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Second&payout=10.00&s1=gc_${promoTok}&s2=${visitorId}&lead_id=200000099&country_code=US`), env, ctx);
+check("promoted visitor second completion capped, stored uncredited, no telegram",
+  r.status === 200 && (await r.text()).includes("capped") && leads.get("200000099").credited === 0 &&
+  telegramCalls.length === tgBeforeCap);
+r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
+prog = await r.json();
+check("capped visitor progress stays 1/1 locked, balance unchanged", prog.completed === 1 && prog.goal === 1 && prog.locked === true && prog.balance === 0);
+const visitor2 = "abcdef123456";
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OtherVisitor&payout=10.00&s1=gc_${promoTok}&s2=${visitor2}&lead_id=200000100&country_code=US`), env, ctx);
+check("different visitor via same promoter link still credited", r.status === 200 && leads.get("200000100").credited === 1);
+r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
+prog = await r.json();
+check("promoter stats aggregate link leads + unique visitors, no progress cap",
+  prog.own === true && prog.total_leads >= 5 && prog.unique_visitors >= 2 && prog.today_leads >= 2);
+// s1 normal visitor identity + locked UI + shield gate
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
+html = await r.text();
+const s1Cookie = (r.headers.get("set-cookie") || "").split(";")[0];
+const s1VisitorId = s1Cookie.split("=")[1] || "";
+const s1ShieldTok = (html.match(/data-link="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
+check("s1 visitor gets cookie + 0/1 progress", /^[a-f0-9]{12}$/.test(s1VisitorId) && html.includes("0/1 offers completed") && !!s1ShieldTok);
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Offer&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000101&country_code=BD`), env, ctx);
+check("s1 visitor first completion credited", r.status === 200 && leads.get("200000101").credited === 1);
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Second&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000102&country_code=BD`), env, ctx);
+check("s1 visitor second completion capped uncredited", (await r.text()).includes("capped") && leads.get("200000102").credited === 0);
+r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: s1Cookie } }), env, ctx);
+html = await r.text();
+check("s1 visitor 1/1 locked offers UI + own balance only",
+  html.includes("1/1 offers completed") && html.includes("lockedOffer") && html.includes('id="balanceAmt">$1.00'));
+r = await worker.fetch(reqCf("/api/shield/pass/" + s1ShieldTok, { method: "POST", body: goodSignals }), env, ctx);
+gate = await r.json();
+check("shield pass blocked after visitor completed 1 offer", r.status === 403 && gate.detail.includes("1/1 completed"));
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("promoter own page stats, offers not locked by visitor cap",
+  html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes("offer lockedOffer") && !html.includes('id="progressText"'));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
