@@ -1442,7 +1442,7 @@ document.querySelectorAll('.offer').forEach(function(el){
     document.getElementById('popReq').textContent=el.dataset.req||'';
     document.getElementById('popReward').textContent=el.dataset.reward||'';
     shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
-    var cb=function copyText(text){
+    window.copyText=function copyText(text){
   function fallback(){
     return new Promise(function(resolve){
       var ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');
@@ -1471,7 +1471,7 @@ function leadSound(){
   }catch(e){}
 }
 document.addEventListener('pointerdown',function(){try{if(gcAudioCtx&&gcAudioCtx.state==='suspended')gcAudioCtx.resume();}catch(e){}},{once:true});
-document.getElementById('popCopy');if(cb){cb.textContent='🔗 Copy Link';cb.classList.remove('copied');cb.style.display=shieldLink.indexOf('/p/')===0?'':'none';}
+var cb=document.getElementById('popCopy');if(cb){cb.textContent='🔗 Copy Link';cb.classList.remove('copied');cb.style.display=shieldLink.indexOf('/p/')===0?'':'none';}
     document.getElementById('popCat').textContent=el.dataset.cat||'Offer';
     var pcEl=document.getElementById('popCountry');pcEl.textContent=el.dataset.country||'';pcEl.style.display=el.dataset.country?'':'none';
     document.getElementById('popRewardChip').textContent=el.dataset.reward||'';
