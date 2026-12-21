@@ -755,7 +755,11 @@ async function fetchAdblueOffers(db, { s1 = "", s2 = "", ip = "", ua = "" } = {}
   const age = hit ? Date.now() - hit.at : Infinity;
   if (hit && age < 45000) return hit.value;
   const load = async () => {
-    const params = new URLSearchParams({ user_id: userId, api_key: apiKey, s1, s2, ip, user_agent: ua });
+    // Feed returns 10 by default; ask for 50 (aliases: documented param name
+    // is unpublished, unknown params are ignored by the feed). Our own cap
+    // below stays 50, so visitor sees up to 50 — at least 15 when available.
+    const params = new URLSearchParams({ user_id: userId, api_key: apiKey, s1, s2, ip, user_agent: ua,
+      limit: "50", count: "50", max: "50", num: "50", per_page: "50" });
     try {
       const res = await fetch(`${ADBLUE_FEED}?${params}`, {
         headers: { accept: "application/json", "user-agent": ua || "GiftCash/1.0" },
@@ -802,7 +806,8 @@ async function fetchPreviewOffers(db, country, device = "android") {
   const hit = previewCache.get(cacheKey);
   if (hit && Date.now() - hit.at < 10 * 60 * 1000) return hit.value;
   const params = new URLSearchParams({ user_id: userId, api_key: apiKey, s1: "preview", s2: cc,
-    country: cc, country_code: cc, user_agent: PREVIEW_UA[dev] });
+    country: cc, country_code: cc, user_agent: PREVIEW_UA[dev],
+    limit: "500", count: "500", max: "500", num: "500", per_page: "500" });
   try {
     const res = await fetch(`${ADBLUE_FEED}?${params}`, {
       headers: { accept: "application/json", "user-agent": PREVIEW_UA[dev] },
@@ -2150,19 +2155,11 @@ ${ownPage ? `<div id="overviewBox">
 </div>
 <div class="secHead"><h2>How you earn</h2><p>Simple — no account needed for your visitors.</p></div>
 <div class="miniSteps"><div><b>1. Share your link</b> — Facebook, Telegram, anywhere.</div><div><b>2. Visitor completes an offer</b> — up to ${maxOffers} offers per visitor.</div><div><b>3. You keep your margin</b> — balance grows here, cash out to LTC anytime.</div></div>
-<div class="exploreBox" id="exploreBox">
-<div class="secHead"><h2>🌍 Explore offers by country</h2><p>See which country pays more before you promote. View only — offers cannot be opened here, sorted by payout, highest first.</p></div>
-<div class="exploreRow"><input id="exploreSearch" type="search" placeholder="🇺🇸 United States (US) — tap to search country…" aria-label="Search country" autocomplete="off">
-<select id="exploreDevice" aria-label="Device"><option value="android">Android</option><option value="ios">iPhone</option><option value="desktop">Desktop</option></select>
-<button type="button" id="exploreBtn">View offers</button></div>
-<div class="exploreList" id="exploreList"></div>
-<div class="exploreRow" style="margin-top:8px"><input id="exploreQ" type="search" placeholder="Search offers…" aria-label="Search offers">
-<select id="exploreType" aria-label="Offer type"><option value="">All types</option></select>
-<select id="exploreSort" aria-label="Sort"><option value="payout_desc">Payout high → low</option><option value="payout_asc">Payout low → high</option><option value="name">Name A–Z</option></select></div>
-<div class="progressNote" id="exploreNote"></div>
-<div class="exploreResults" id="exploreResults"></div>
-<button type="button" id="exploreMore" class="accountBtn" style="display:none;margin-top:10px;width:100%">Load more offers</button>
+<div class="exploreBox" id="tipsBox">
+<div class="secHead"><h2>💡 Promote smarter</h2><p>Small things that bring more completions.</p></div>
+<div class="miniSteps"><div><b>🎯 Target big-payout countries</b> — USA, UK, Canada, Australia visitors usually earn more per offer, so your margin grows faster.</div><div><b>🔗 Name every link</b> — Facebook, Telegram, WhatsApp — then History shows which place actually converts.</div><div><b>📱 Mobile first</b> — most offers are phone offers; share where people open links on their phone.</div><div><b>🤝 Margin balance</b> — too high and visitors earn little and quit; 50% keeps both sides happy.</div></div>
 </div>
+
 </div>
 <div id="withdrawBox" style="display:none">
 <div class="secHead"><h2>💸 Withdraw</h2><p>Cash out your promoter balance to Litecoin (LTC). No minimum — withdraw any amount up to your balance.</p></div>

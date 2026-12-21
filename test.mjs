@@ -415,6 +415,9 @@ html = (await r.text()) + assetText;
 check("feed called with user_id+key+s1", feedCalls.length >= 1 &&
   feedCalls.at(-1).includes("user_id=811786") && feedCalls.at(-1).includes("api_key=TESTKEY123456") &&
   feedCalls.at(-1).includes("s1=rahim"));
+check("feed asks for 50 offers (limit aliases, feed default is 10)",
+  feedCalls.at(-1).includes("limit=50") && feedCalls.at(-1).includes("count=50") &&
+  feedCalls.at(-1).includes("per_page=50"));
 check("landing offer list: name + requirement + cut reward $0.50, popup present, no Admin",
   html.includes("Available offers") && html.includes("Cool Survey") &&
   html.includes("Complete the survey to the end") && html.includes("$0.50") &&
@@ -1075,7 +1078,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;
   check("promoter dollar only: history $ no coins, visitor keeps coins", html.includes("Number(h.amount).toFixed(2)") && !html.includes("h.coins+' coins'"));
-  check("promoter explore UI: flag search + view only", html.includes('id="exploreBox"') && html.includes("Explore offers by country") && html.includes("/api/offers/preview"));
+  check("promoter overview: no explore, tips card instead", !html.includes('id="exploreBox"') && html.includes('id="tipsBox"') && html.includes("Promote smarter"));
   r = await worker.fetch(req("/admin"), env, ctx);
   html = await r.text();
   { const f = await (await worker.fetch(req("/api/offers/preview?country=US&q=survey&sort=payout_asc&per_page=1&page=1", { headers: { cookie: pcookie } }), env, ctx)).json();
