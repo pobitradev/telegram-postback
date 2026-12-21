@@ -1418,7 +1418,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v17.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v18.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1502,7 +1502,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .myLinkRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px}
 .myLinkInfo{flex:1;min-width:0;display:grid;gap:1px}.myLinkInfo b{font-size:14px}.myLinkInfo span{font-size:12px;color:#9db4dd}
 .myLinkInfo small{font-size:12px;color:#4ade80;word-break:break-all}
-.myLinkDel{flex:0 0 44px;min-height:44px;border:1px solid rgba(248,113,113,.45);border-radius:11px;background:rgba(248,113,113,.12);color:#fca5a5;font:inherit;font-weight:950;cursor:pointer}.delDanger{width:100%;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-weight:950;cursor:pointer}.delDanger:disabled{opacity:.45;cursor:not-allowed}.myLinkCopy{flex:0 0 76px;min-height:44px;border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
+.myLinkDel{flex:0 0 36px;width:36px;min-height:36px;font-size:14px;border:1px solid rgba(248,113,113,.45);border-radius:11px;background:rgba(248,113,113,.12);color:#fca5a5;font:inherit;font-weight:950;cursor:pointer}.delDanger{width:100%;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-weight:950;cursor:pointer}.delDanger:disabled{opacity:.45;cursor:not-allowed}.myLinkCopy{flex:0 0 104px;min-height:48px;font-size:15px;box-shadow:0 10px 22px rgba(34,197,94,.35);border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
 .promoLinkOut{user-select:all;-webkit-user-select:all;cursor:text;margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
@@ -1910,7 +1910,7 @@ var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',f
   if(page>=pages)page=pages-1;if(page<0)page=0;
   var slice=rows.slice(page*per,page*per+per);
   box.innerHTML=slice.length?slice.map(function(l){
-   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><span>your share '+esc2(l.margin)+'%</span><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'>Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
+   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'>Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
   }).join(''):'<div class="marginNote">No links match your search.</div>';
   pageEl.textContent='Page '+(page+1)+' / '+pages+' · '+rows.length+' links';
   prevB.disabled=page<=0;nextB.disabled=page>=pages-1;
@@ -2089,7 +2089,7 @@ else{rowsEl.innerHTML=items.slice(page*per,page*per+per).map(function(h){
 return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+'$'+Number(h.amount).toFixed(2)+'</span>'
 +'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+'</span>'
 +'<span class="hStatus" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+escH(h.status)+'</span>'
-+'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>Your share: $'+Number(h.amount).toFixed(2)+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
++'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
 var btns=rowsEl.querySelectorAll('.historyRow');for(var i=0;i<btns.length;i++)btns[i].addEventListener('click',function(){this.classList.toggle('open');});}
 pageEl.textContent='Page '+(page+1)+' / '+pages;prev.disabled=page<=0;next.disabled=page>=pages-1;}
 prev.addEventListener('click',function(){if(page>0){page--;render();}});
@@ -2174,11 +2174,11 @@ ${ownPage
 </div>`}
 ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 Promote Links</h2><p>Make up to 5 links. Your cut comes to you, visitor is paid automatically.</p></div>
-<label for="marginInput">🤝 Your share % — you keep this share, visitor gets the rest</label>
+<label for="marginInput">🤝 Your cut % — you keep this, visitor gets the rest</label>
 <div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
 <button type="button" id="genLinkBtn" class="genLinkFull" ${promoLinks.length>=5?"disabled aria-disabled=\"true\"":""}>${promoLinks.length>=5?"Max 5 links — delete one to make a new link":"Generate promote link"}</button>
 <div class="marginNote">Max 5 promote links. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from. Delete a link only if you no longer share it — a deleted link stops working.</div>
-<div class="marginNote">Example: your share 50% → visitor earns half, you keep half. Your username never shows in the link.</div>
+<div class="marginNote">Example: your cut 50% → visitor earns half, you keep half. Your username never shows in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
 <div class="myLinksHead"><b>🔗 Promote links (${promoLinks.length}/5)</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
 <div class="myLinks" id="myLinks"></div>
@@ -2186,7 +2186,7 @@ ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link, token: l.token }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
 ${ownPage ? `<div id="overviewBox">
-<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Your share <b>${escHtml(adminCut)}%</b> — 100% of it comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
+<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
 </div>
 <div id="withdrawBox" style="display:none">
 <div class="secHead"><h2>💸 Withdraw — Litecoin (LTC)</h2><p>No minimum — withdraw any amount up to your balance.</p></div>
@@ -2208,7 +2208,7 @@ ${ownPage ? `<div id="overviewBox">
 <div class="progressNote">No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Your share</span><b>${escHtml(marginPercent)}%</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
+<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
 <div class="progressSub">Promote links are in My Links — max 5, delete one to make a new link.</div>
 </div>` : ""}
 </section>`;
@@ -2256,8 +2256,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v17.css">
-<link rel="preload" as="script" href="/assets/gc-v17.js">
+<link rel="stylesheet" href="/assets/gc-v18.css">
+<link rel="preload" as="script" href="/assets/gc-v18.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2329,7 +2329,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v17.js" defer></script>
+<script src="/assets/gc-v18.js" defer></script>
 </body></html>`;
 }
 
@@ -2802,7 +2802,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v17.css" || url.pathname === "/assets/gc-v17.js") {
+    if (url.pathname === "/assets/gc-v18.css" || url.pathname === "/assets/gc-v18.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
