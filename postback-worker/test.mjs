@@ -992,5 +992,9 @@ html = await r.text();
 check("promoter header balance chip + compact link list search/pager",
   html.includes('id="headerBalance"') && html.includes('id="linkSearch"') &&
   html.includes('id="linkPrev"') && html.includes('id="linkNext"') && html.includes('id="myLinksData"'));
+r = await worker.fetch(req("/p/" + fbCode), env, ctx);
+html = await r.text();
+check("referrer origin only: header+meta, no promoter code in referer policy",
+  r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

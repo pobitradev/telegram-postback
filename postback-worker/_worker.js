@@ -942,6 +942,7 @@ function shieldBlockedPage(detail) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
 <title>GiftCash Shield — Blocked</title>
 <meta name="robots" content="noindex,nofollow">
 <style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
@@ -1227,6 +1228,7 @@ function shieldPage({ token, name, country }) {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
 <title>GiftCash Shield — Protected Offer Link</title>
 <meta name="robots" content="noindex,nofollow">
 <style>${SHIELD_CSS}</style></head><body>
@@ -1242,6 +1244,7 @@ function shieldExpiredPage() {
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
 <title>GiftCash Shield — Link Expired</title>
 <style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
 <div class="expired"><h1>🛡️ This protected link has expired</h1>
@@ -1385,6 +1388,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
 <style>
@@ -2061,6 +2065,7 @@ function maskToken(t){if(!t)return "";const a=t.slice(0,4),b=t.slice(-4);return 
 const PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="referrer" content="origin">
 <title>GiftCash Admin — Promoters & Postback</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;background:#070d1d;min-height:100vh}
@@ -2522,7 +2527,7 @@ export default {
     if (url.pathname.startsWith("/api/shield/open/") && request.method === "GET") {
       const token = cap(url.pathname.slice("/api/shield/open/".length), 64);
       const htmlHeadersOpen = { "content-type": "text/html; charset=utf-8", "cache-control": "no-store",
-        "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "no-referrer" };
+        "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "origin" };
       if (!(await rateLimit(db, `shieldopen:${ip}`, 30)))
         return new Response(shieldBlockedPage("Too many attempts — wait a minute and try again from the GiftCash page."), { status: 429, headers: htmlHeadersOpen });
       let row = null;
@@ -2553,7 +2558,7 @@ export default {
       const vpn = await vpnVerdict(request, db);
       if (vpn.status === "fail")
         return new Response(shieldBlockedPage(vpn.detail), { status: 403, headers: htmlHeadersOpen });
-      return new Response(null, { status: 302, headers: { location: row.link, "cache-control": "no-store", "referrer-policy": "no-referrer" } });
+      return new Response(null, { status: 302, headers: { location: row.link, "cache-control": "no-store", "referrer-policy": "origin" } });
     }
 
     if (url.pathname === "/api/live" && request.method === "GET") {
@@ -3041,7 +3046,7 @@ export default {
       "cache-control": "no-store",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
-      "referrer-policy": "no-referrer",
+      "referrer-policy": "origin",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'self'",
     };
     let shortPromoToken = "";
