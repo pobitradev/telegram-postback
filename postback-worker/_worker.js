@@ -1170,7 +1170,7 @@ function shieldOverlayHtml(country, mode = "overlay", open = false) {
 </div></div>`;
 }
 const SHIELD_CSS = `
-*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.18),transparent 65%),linear-gradient(180deg,#0b1734,#070d1d 420px)}
+*{box-sizing:border-box}html{background:#070d1d;scroll-padding-top:84px}section,.progressCard,.historyCard,.gateCard{scroll-margin-top:84px}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.18),transparent 65%),linear-gradient(180deg,#0b1734,#070d1d 420px)}
 .shieldOverlay{position:fixed;inset:0;display:none;align-items:flex-start;justify-content:center;z-index:90;padding:14px;overflow-y:auto}
 .shieldOverlay.open{display:flex}
 .shieldCard{width:100%;max-width:560px;margin:auto;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(148,184,255,.38);border-radius:24px;padding:22px;box-shadow:0 28px 70px rgba(0,0,0,.6)}
@@ -1500,6 +1500,9 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .offers.listView{grid-template-columns:1fr}
 .offers.listView .offer{flex-direction:row}
 .offers.listView .cover{flex:0 0 132px;aspect-ratio:auto;min-height:104px}
+.offers.listView .catChip{display:none}
+.offers.listView .flagChip{left:8px;right:auto;top:8px;padding:3px 8px;font-size:11px}
+.offers.listView .rewardBadge{left:8px;right:auto;bottom:8px;font-size:12px;padding:5px 9px;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .offers.listView .oname{min-height:0}
 @media(max-width:400px){.offers.listView .cover{flex-basis:104px}}
 .offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;align-items:stretch}
