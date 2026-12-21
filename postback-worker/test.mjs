@@ -785,6 +785,11 @@ check("toast at bottom, not covering ticker", html.includes("bottom:calc(18px + 
 check("promoted link copy only toasts success after real copy",
   html.includes("copyText(x.d.link).then(function(ok)") && html.includes("Copy failed — link selected") &&
   html.includes("navigator.clipboard.writeText(text)") && html.includes("document.execCommand('copy')"));
+check("copyText defined at top level before offer click (Copy my link works without offer click)",
+  html.indexOf("function copyText(text)") > -1 &&
+  html.indexOf("function copyText(text)") < html.indexOf("document.querySelectorAll('.offer')") &&
+  !html.includes("window.copyText=function") &&
+  html.includes("queueToast('✅ Link copied!'"));
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OtherPromo&payout=1.00&s1=other99&s2=fb-us&lead_id=200000200&country_code=US`), env, ctx);
 let liveAll = await (await worker.fetch(req("/api/live"), env, ctx)).json();
 let liveOwn = await (await worker.fetch(req("/api/live", { headers: { cookie: pcookie } }), env, ctx)).json();

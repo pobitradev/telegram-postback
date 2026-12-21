@@ -1434,15 +1434,7 @@ ${shieldOverlayHtml(country)}
 function setView(v){var list=v==='list';g.classList.toggle('listView',list);bG.classList.toggle('on',!list);bL.classList.toggle('on',list);try{localStorage.setItem('gc_view',v);}catch(e){}}
 bG.addEventListener('click',function(){setView('grid');});bL.addEventListener('click',function(){setView('list');});
 try{if(localStorage.getItem('gc_view')==='list')setView('list');}catch(e){}})();
-var overlay=document.getElementById('overlay');
-function closePop(){overlay.classList.remove('open');document.body.style.overflow='';}
-document.querySelectorAll('.offer').forEach(function(el){
-  el.addEventListener('click',function(){
-    document.getElementById('popName').textContent=el.dataset.name||'';
-    document.getElementById('popReq').textContent=el.dataset.req||'';
-    document.getElementById('popReward').textContent=el.dataset.reward||'';
-    shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
-    window.copyText=function copyText(text){
+function copyText(text){
   function fallback(){
     return new Promise(function(resolve){
       var ta=document.createElement('textarea');ta.value=text;ta.setAttribute('readonly','');
@@ -1457,6 +1449,14 @@ document.querySelectorAll('.offer').forEach(function(el){
   }
   return fallback();
 }
+var overlay=document.getElementById('overlay');
+function closePop(){overlay.classList.remove('open');document.body.style.overflow='';}
+document.querySelectorAll('.offer').forEach(function(el){
+  el.addEventListener('click',function(){
+    document.getElementById('popName').textContent=el.dataset.name||'';
+    document.getElementById('popReq').textContent=el.dataset.req||'';
+    document.getElementById('popReward').textContent=el.dataset.reward||'';
+    shieldLink=el.dataset.link||'';shieldName=el.dataset.name||'Offer';
 var gcAudioCtx=null;
 function leadSound(){
   try{
@@ -1588,7 +1588,7 @@ function genPromoLink(btn){
     if(!x.ok){queueToast('⚠️ '+(x.d.error||'Could not generate link'),'');return;}
     var out=document.getElementById('promoLinkOut');if(out)out.textContent=x.d.link;
     copyText(x.d.link).then(function(ok){
-      if(ok)queueToast('✅ Promoted link copied!','Margin '+x.d.margin_percent+'% — username stays hidden.');
+      if(ok)queueToast('✅ Link copied!','Margin '+x.d.margin_percent+'% — username stays hidden.');
       else{
         if(out){var range=document.createRange();range.selectNodeContents(out);
           var sel=window.getSelection();sel.removeAllRanges();sel.addRange(range);out.scrollIntoView({block:'center'});}
