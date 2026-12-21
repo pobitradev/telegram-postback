@@ -1418,7 +1418,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v18.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v19.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2160,7 +2160,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const canCashout = ownPage ? Number(progress.balance) > 0 : !!progress.canCashout;
     const coinPct = minCoins > 0 ? Math.min(100, Math.round(earnedCoins / minCoins * 100)) : 100;
     progressCard = `${ownPage ? `<nav class="promoTabs" id="promoTabs" aria-label="Promoter sections">
-<button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Settings</span></button>
+<button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>${ownPage ? "" : `<div class="balanceCoins" id="balanceCoins">${coins.toLocaleString("en-US")} coins · 1000 coins = $1</div>`}
 <div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
@@ -2256,8 +2256,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v18.css">
-<link rel="preload" as="script" href="/assets/gc-v18.js">
+<link rel="stylesheet" href="/assets/gc-v19.css">
+<link rel="preload" as="script" href="/assets/gc-v19.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2329,7 +2329,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v18.js" defer></script>
+<script src="/assets/gc-v19.js" defer></script>
 </body></html>`;
 }
 
@@ -2802,7 +2802,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v18.css" || url.pathname === "/assets/gc-v18.js") {
+    if (url.pathname === "/assets/gc-v19.css" || url.pathname === "/assets/gc-v19.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
