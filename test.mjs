@@ -1072,6 +1072,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("preview admin BD: only BD offer", r.status === 200 && pvBd.offers.length === 1 && pvBd.offers[0].name === "BD Only Offer");
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;
+  check("promoter dollar only: history $ no coins, visitor keeps coins", html.includes("Number(h.amount).toFixed(2)") && !html.includes("h.coins+' coins'"));
   check("promoter explore UI: flag search + view only", html.includes('id="exploreBox"') && html.includes("Explore offers by country") && html.includes("/api/offers/preview"));
   r = await worker.fetch(req("/admin"), env, ctx);
   html = await r.text();

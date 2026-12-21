@@ -2001,10 +2001,10 @@ function escH(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){retu
 function fmtDate(t){if(!t)return '—';var d=new Date(t);return d.toLocaleDateString(undefined,{day:'numeric',month:'short',year:'numeric'})+' '+d.toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'});}
 function render(){if(!items.length){rowsEl.innerHTML='<div class="historyEmpty">No completed offers yet. Share your promoter link — completions will show here.</div>';}
 else{rowsEl.innerHTML=items.slice(page*per,page*per+per).map(function(h){
-return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+h.coins+' coins</span>'
+return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+'$'+Number(h.amount).toFixed(2)+'</span>'
 +'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+'</span>'
 +'<span class="hStatus" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+escH(h.status)+'</span>'
-+'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>Your share: $'+Number(h.amount).toFixed(2)+' ('+h.coins+' coins)<br>Status: '+escH(h.status)+'</span></button>';}).join('');
++'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>Your share: $'+Number(h.amount).toFixed(2)+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
 var btns=rowsEl.querySelectorAll('.historyRow');for(var i=0;i<btns.length;i++)btns[i].addEventListener('click',function(){this.classList.toggle('open');});}
 pageEl.textContent='Page '+(page+1)+' / '+pages;prev.disabled=page<=0;next.disabled=page>=pages-1;}
 prev.addEventListener('click',function(){if(page>0){page--;render();}});
