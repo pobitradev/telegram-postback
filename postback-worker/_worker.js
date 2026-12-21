@@ -1308,7 +1308,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const canCashout = ownPage ? Number(progress.balance) > 0 : !!progress.canCashout;
     const coinPct = minCoins > 0 ? Math.min(100, Math.round(earnedCoins / minCoins * 100)) : 100;
     progressCard = `${ownPage ? `<nav class="promoTabs" id="promoTabs" aria-label="Promoter sections">
-<button type="button" data-tab="overview" class="on">Overview</button><button type="button" data-tab="links">My Links</button><button type="button" data-tab="history">Lead History</button><button type="button" data-tab="withdraw">Withdraw</button><button type="button" data-tab="settings">Settings</button>
+<button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Settings</span></button>
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">${ownPage ? "$" + bal : coins.toLocaleString("en-US") + " coins"}</b></div>
 <div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out your coins to LTC." : `Minimum withdraw <b>${minCoins.toLocaleString("en-US")} coins</b>.`}</div>
@@ -1395,10 +1395,10 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 *{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
 .wrap{position:relative;max-width:1280px;margin:0 auto;padding:22px 16px 30px;min-height:100dvh;display:flex;flex-direction:column}
 .wrap>footer{margin-top:auto;padding-top:30px}
-nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:flex-start;margin:-22px -16px 0;padding:12px 16px;background:rgba(8,16,36,.94);border-bottom:1px solid rgba(148,184,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.38);backdrop-filter:blur(10px)}
-nav .logo{font-size:20px}
+.wrap>nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:flex-start;margin:-22px -16px 0;padding:12px 16px;background:#081024;border-bottom:1px solid rgba(148,184,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.38);backdrop-filter:blur(10px)}
+.wrap>nav .logo{font-size:20px}
 .headerBalance{margin-left:auto;flex:0 0 auto;padding:8px 14px;border-radius:999px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.5);color:#4ade80;font-weight:950;font-size:15px;white-space:nowrap}
-nav .logoMark{width:36px;height:36px;border-radius:11px}
+.wrap>nav .logoMark{width:36px;height:36px;border-radius:11px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
 .logo .wordmark{white-space:nowrap}.logo .wordmark span{color:#4ade80}
@@ -1423,11 +1423,20 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .amountRow{display:flex;gap:9px}.amountRow input{flex:1;min-height:48px}.maxBtn{flex:0 0 84px;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}.cashOutBtn:disabled{opacity:1;background:#2b3a55;color:#8fa3c4;cursor:not-allowed;box-shadow:none}.progressNote{margin-top:8px;color:#7d90b8;font-size:12px;line-height:1.55}.gateCard{margin:26px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:24px 22px;text-align:center}.gateCard h2{margin:0 0 10px;font-size:22px}.gateCard p{color:#b9c9ea;line-height:1.65;margin:0}.gateRow{margin-top:18px}.gateRow .accountBtn{min-height:48px}.cashOutBtn{display:block;min-height:50px;width:100%;margin-top:14px;padding:15px;border:0;border-radius:14px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;font-size:16.5px;cursor:pointer;box-shadow:0 14px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5)}
 .cashOutBtn:active{transform:scale(.98)}
 .progressMini{margin-top:18px;font-size:13.5px}
-.promoTabs{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:18px auto 0;max-width:760px;padding:4px 2px}
-.promoTabs::-webkit-scrollbar{display:none}
-.promoTabs button{flex:1 0 auto;min-height:44px;padding:10px 16px;border-radius:999px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.72);color:#dbeafe;font:inherit;font-weight:850;font-size:14px;cursor:pointer}
+.promoTabs{display:flex;gap:8px;width:100%;margin:18px auto 0;max-width:860px;padding:4px 2px}
+.promoTabs button{flex:1 1 0;min-width:0;min-height:48px;display:flex;align-items:center;justify-content:center;gap:7px;padding:10px 8px;border-radius:999px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.72);color:#dbeafe;font:inherit;font-weight:850;font-size:13.5px;cursor:pointer}
+.promoTabs button svg{width:18px;height:18px;flex:0 0 18px}
 .promoTabs button.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;border-color:transparent}
-@media(min-width:900px){.promoTabs{max-width:860px}.promoTabs button{flex:1}}
+@media(max-width:899px){
+.promoTabs{position:fixed;top:auto;left:0;right:0;bottom:0;z-index:70;margin:0;max-width:none;padding:6px 6px calc(6px + env(safe-area-inset-bottom));gap:2px;background:rgba(7,13,29,.97);border-top:1px solid rgba(148,184,255,.3);box-shadow:0 -12px 32px rgba(0,0,0,.45);backdrop-filter:blur(12px)}
+.promoTabs button{flex:1 1 0;min-height:56px;flex-direction:column;gap:3px;padding:7px 2px;border:0;border-radius:14px;background:transparent;color:#9db0d6;font-size:10.5px;line-height:1.1}
+.promoTabs button svg{width:21px;height:21px;flex-basis:21px}
+.promoTabs button.on{background:rgba(34,197,94,.16);color:#4ade80}
+.wrap.ownPage{padding-bottom:calc(96px + env(safe-area-inset-bottom))}
+.wrap.ownPage~.toast{bottom:calc(92px + env(safe-area-inset-bottom))}
+.wrap>nav .logo{font-size:19px;min-width:0}
+.headerBalance{padding:7px 11px;font-size:13.5px}
+}
 .settingsBox{margin-top:18px;padding-top:16px;border-top:1px solid rgba(148,184,255,.22)}
 .promoStats{margin-top:18px;padding-top:16px;border-top:1px solid rgba(148,184,255,.22)}
 .promoStatsHead{display:flex;justify-content:space-between;gap:12px;font-weight:900;font-size:15px}.promoStatsHead b{color:#4ade80;white-space:nowrap}
@@ -1637,11 +1646,11 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 button.start{width:100%;border:0;cursor:pointer;font:inherit}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
-@media(min-width:900px){.wrap{padding:22px 28px 38px}nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
+@media(min-width:900px){.wrap{padding:22px 28px 38px}.wrap>nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
 @media(min-width:980px){.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
 @media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
-</style></head><body><div class="wrap">
+</style></head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate ? "" : tickerHtml}
 <section class="hero">

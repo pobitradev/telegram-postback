@@ -466,8 +466,8 @@ check("live ticker shows who completed + cut amount",
   html.includes('class="ticker"') && html.includes("liveDot") && html.includes("rahim") && html.includes("completed"));
 check("live ticker: no-username lead hidden (no Admin)", !html.includes("<b>Admin</b> completed"));
 check("normal sticky top bar, no floating pill",
-  html.includes("nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
-  !html.includes("nav{position:sticky;top:12px"));
+  html.includes(".wrap>nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
+  !html.includes("position:sticky;top:12px"));
 check("live leads right under GiftCash bar, green not red (BulletCash style)",
   html.indexOf('id="liveTicker"') > html.indexOf("</nav>") &&
   html.indexOf('id="liveTicker"') < html.indexOf('class="hero"') &&
@@ -957,10 +957,14 @@ check("old long ?p= link still works", r.status === 200 && html.includes("Availa
 // ---- promoter section tabs ----
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
-check("promoter tabs: Overview/My Links/Lead History/Withdraw/Settings, one section at a time",
+check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section at a time",
   html.includes('id="promoTabs"') && html.includes('data-tab="overview"') && html.includes('data-tab="links"') &&
   html.includes('data-tab="history"') && html.includes('data-tab="withdraw"') && html.includes('data-tab="settings"') &&
-  html.includes("My Links") && html.includes("Lead History") && html.includes('id="settingsBox"'));
+  html.includes("My Links") && html.includes(">History<") && html.includes('id="settingsBox"'));
+check("promoter mobile bottom nav: fixed bottom, 5 equal, safe-area, content padding, solid header",
+  html.includes("@media(max-width:899px)") && html.includes(".promoTabs{position:fixed;top:auto;left:0;right:0;bottom:0") &&
+  html.includes("env(safe-area-inset-bottom)") && html.includes(".wrap.ownPage{padding-bottom:") &&
+  html.includes('class="wrap ownPage"') && html.includes("background:#081024;border-bottom"));
 
 // ---- admin leads full detail + filters + shield log/settings ----
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
