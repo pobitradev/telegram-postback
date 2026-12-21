@@ -1339,7 +1339,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v8.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v9.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1369,7 +1369,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .balanceTop{display:flex;justify-content:space-between;align-items:center;gap:12px}
 .balanceLabel{font-size:15px;font-weight:850}
 .balanceAmt{font-size:30px;line-height:1;color:#4ade80;font-weight:950;white-space:nowrap}
-.balanceSub{margin-top:7px;color:#b9c9ea;font-size:13.5px;line-height:1.55}
+.balanceCoins{color:#7d90b8;font-size:12px;font-weight:700}.rewardBadge small{font-size:11px;font-weight:800;opacity:.75;margin-left:5px}.balanceSub{margin-top:7px;color:#b9c9ea;font-size:13.5px;line-height:1.55}
 .amountRow{display:flex;gap:9px}.amountRow input{flex:1;min-height:48px}.maxBtn{flex:0 0 84px;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}.cashOutBtn:disabled{opacity:1;background:#2b3a55;color:#8fa3c4;cursor:not-allowed;box-shadow:none}.progressNote{margin-top:8px;color:#7d90b8;font-size:12px;line-height:1.55}.gateCard{margin:26px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:24px 22px;text-align:center}.gateCard h2{margin:0 0 10px;font-size:22px}.gateCard p{color:#b9c9ea;line-height:1.65;margin:0}.gateRow{margin-top:18px}.gateRow .accountBtn{min-height:48px}.cashOutBtn{display:block;min-height:50px;width:100%;margin-top:14px;padding:15px;border:0;border-radius:14px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;font-size:16.5px;cursor:pointer;box-shadow:0 14px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5)}
 .cashOutBtn:active{transform:scale(.98)}
 .progressMini{margin-top:18px;font-size:13.5px}
@@ -1868,16 +1868,16 @@ function fmtCoins(n){return Math.max(0,Math.floor(Number(n)||0)).toLocaleString(
 function setBalance(b,pending,coins,canCashout){
   var own=pc&&pc.dataset.own;
   var coinVal=coins!==undefined?coins:Math.floor((Number(b)||0)*1000);
-  var el=document.getElementById('balanceAmt');if(el)el.textContent=own?fmtMoney(b):fmtCoins(coinVal);
+  var el=document.getElementById('balanceAmt');if(el)el.textContent=fmtMoney(b);var bc=document.getElementById('balanceCoins');if(bc)bc.textContent=own?'':fmtCoins(coinVal)+' · 1000 coins = $1';
   var hb=document.getElementById('headerBalance');if(hb&&own)hb.textContent='💰 '+fmtMoney(b);
-  var cb=document.getElementById('cashBalance');if(cb)cb.textContent=own?fmtMoney(b):fmtCoins(coinVal);
+  var cb=document.getElementById('cashBalance');if(cb)cb.textContent=fmtMoney(b);
   if(pc){pc.dataset.balance=(Math.round((Number(b)||0)*100)/100).toFixed(2);pc.dataset.coins=coinVal;
     if(canCashout!==undefined)pc.dataset.canCashout=canCashout?'1':'';}
   var btn=document.getElementById('cashOutBtn');
   if(btn&&pc&&!own){var minC=Number(pc.dataset.minCoins||500);var can=canCashout!==undefined?!!canCashout:coinVal>=minC;
     btn.disabled=!can;btn.setAttribute('aria-disabled',can?'false':'true');btn.textContent='Cash Out →';}
   var sub=document.getElementById('balanceSub');
-  if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out your coins to LTC.':'Minimum withdraw '+Number(pc.dataset.minCoins||500).toLocaleString('en-US')+' coins.'));
+  if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
 }
 function loadCashRate(){
   var rateEl=document.getElementById('cashRate'),recEl=document.getElementById('cashReceive'),note=document.getElementById('cashNote');
@@ -1888,7 +1888,7 @@ function loadCashRate(){
   var amount=Number(pc.dataset.balance||0);
   if(pc.dataset.own&&amountInput&&Number(amountInput.value)>0)amount=Math.min(amount,Number(amountInput.value));
   if(note&&pc.dataset.own)note.innerHTML='Withdraw any amount up to your balance, or tap <b>MAX</b> for the full balance. Admin checks and pays in LTC.';
-  if(note&&!pc.dataset.own)note.innerHTML='Minimum withdraw <b>'+Number(pc.dataset.minCoins||500).toLocaleString('en-US')+' coins</b>. Your full balance will be withdrawn to LTC; admin checks and pays.';
+  if(note&&!pc.dataset.own)note.innerHTML='Minimum withdraw <b>'+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'</b> (1000 coins = $1). Your full balance will be withdrawn to LTC; admin checks and pays.';
   rateEl.textContent='…';if(recEl)recEl.textContent='≈ — LTC';
   fetch('/api/ltc-rate?amount='+encodeURIComponent(amount),{headers:{accept:'application/json'}})
   .then(function(r){return r.json();}).then(function(d){
@@ -2022,8 +2022,8 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     progressCard = `${ownPage ? `<nav class="promoTabs" id="promoTabs" aria-label="Promoter sections">
 <button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M18.5 5.5l-2.1 2.1M7.6 16.4l-2.1 2.1"/></svg><span>Settings</span></button>
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
-<div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">${ownPage ? "$" + bal : coins.toLocaleString("en-US") + " coins"}</b></div>
-<div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out your coins to LTC." : `Minimum withdraw <b>${minCoins.toLocaleString("en-US")} coins</b>.`}</div>
+<div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>${ownPage ? "" : `<div class="balanceCoins" id="balanceCoins">${coins.toLocaleString("en-US")} coins · 1000 coins = $1</div>`}
+<div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
 ${ownPage ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
 ${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
 ${ownPage
@@ -2072,7 +2072,7 @@ ${ownPage ? `<div id="overviewBox">
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
 <div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
-<div class="progressNote">No account needed. Your coins stay in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
+<div class="progressNote">No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>
 <div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Your margin</span><b>${escHtml(marginPercent)}%</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Links</span><b>${promoLinks.length} link${promoLinks.length === 1 ? "" : "s"} — old links never break</b></div></div>
@@ -2090,14 +2090,16 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   if (offers.length) {
     const rows = offers.map((o, i) => {
       const rewardUsd = o.payout > 0 ? (visitorMode ? (o.payout * cutPercent / 100) : Number(displayPayout(String(o.payout), cutPercent))) : 0;
-      const reward = o.payout > 0 ? (ownPage ? "$" + rewardUsd.toFixed(2) : Math.floor(rewardUsd * COINS_PER_USD).toLocaleString("en-US") + " coins") : "Reward";
+      const rewardCoins = Math.floor(rewardUsd * COINS_PER_USD);
+      const reward = o.payout > 0 ? (ownPage ? "$" + rewardUsd.toFixed(2) : "$" + rewardUsd.toFixed(2) + " · " + rewardCoins.toLocaleString("en-US") + " coins") : "Reward";
+      const rewardHtml = o.payout > 0 && !ownPage ? "$" + rewardUsd.toFixed(2) + "<small>" + rewardCoins.toLocaleString("en-US") + " coins</small>" : escHtml(reward);
       const req = o.requirement || "Complete the offer steps to earn your reward.";
       let hue = 0; for (const ch of o.name) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
       const cover = o.image
         ? `<img class="coverImg" src="${escAttr(o.image)}" alt="${escAttr(o.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noImg');this.remove()">`
         : "";
       return `<button type="button" class="offer${offersLocked ? " lockedOffer" : ""}" ${offersLocked ? "disabled aria-disabled=\"true\"" : ""} data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(offersLocked ? "" : (o.goLink || ""))}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
-<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : escHtml(reward)}</span></span>
+<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : rewardHtml}</span></span>
 <span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
 </button>`;
     }).join("\n");
@@ -2119,8 +2121,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v8.css">
-<link rel="preload" as="script" href="/assets/gc-v8.js">
+<link rel="stylesheet" href="/assets/gc-v9.css">
+<link rel="preload" as="script" href="/assets/gc-v9.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate ? "" : tickerHtml}
@@ -2184,7 +2186,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v8.js" defer></script>
+<script src="/assets/gc-v9.js" defer></script>
 </body></html>`;
 }
 
@@ -2587,7 +2589,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v8.css" || url.pathname === "/assets/gc-v8.js") {
+    if (url.pathname === "/assets/gc-v9.css" || url.pathname === "/assets/gc-v9.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",

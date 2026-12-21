@@ -234,8 +234,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v8.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v8.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v9.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v9.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -623,7 +623,7 @@ r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "pai
 check("double decide 409", r.status === 409);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
-check("s1 visitor balance 0 coins after promoter paid", html.includes('id="balanceAmt">0 coins'));
+check("s1 visitor balance $0.00 after promoter paid", html.includes('id="balanceAmt">$0.00') && html.includes("0 coins · 1000 coins = $1"));
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: LTC }, pcookie), env, ctx);
 check("withdraw with $0 balance rejected (no threshold, but nothing to send)", r.status === 400 && (await r.json()).error.includes("No balance"));
 r = await worker.fetch(req("/"), env, ctx);
@@ -668,7 +668,7 @@ check("split lead stored normalized s1=rahim s2=gc1_token_visitor",
 r = await worker.fetch(req("/?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("visitor balance 2500 coins on promoted link, 1/2 offers, not locked yet",
-  html.includes('id="balanceAmt">2,500 coins') && html.includes("1/2 offers") && !html.includes("offer lockedOffer"));
+  html.includes('id="balanceAmt">$2.50') && html.includes("2,500 coins · 1000 coins = $1") && html.includes("1/2 offers") && !html.includes("offer lockedOffer"));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 prog = await r.json();
 check("visitor progress api balance 2.50 completed 1", prog.balance === 2.5 && prog.completed === 1);
@@ -695,7 +695,7 @@ r = await worker.fetch(post("/api/account/link", { margin_percent: 20 }, pcookie
 const gen2 = await r.json();
 r = await worker.fetch(req("/?p=" + ([...promoLinks.values()].find(x => x.short_code === (gen2.link||"").split("/p/")[1]) || {}).token), env, ctx);
 html = (await r.text()) + assetText;
-check("margin 20 link: visitor reward 400 coins on $1 offer", html.includes("400 coins"));
+check("margin 20 link: visitor reward $0.40 + 400 coins on $1 offer", html.includes("$0.40<small>400 coins</small>"));
 r = await worker.fetch(req("/?p=deadbeefdeadbeef"), env, ctx);
 html = (await r.text()) + assetText;
 check("invalid promo token -> guest page with account option", r.status === 200 && html.includes('id="signupBtn"'));
@@ -828,7 +828,7 @@ check("s1 visitor second completion credited (max 2)", leads.get("200000102").cr
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: s1Cookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("s1 visitor 2/2 locked offers UI + own coins balance",
-  html.includes("2/2 offers") && html.includes("lockedOffer") && html.includes('id="balanceAmt">2,000 coins'));
+  html.includes("2/2 offers") && html.includes("lockedOffer") && html.includes('id="balanceAmt">$2.00'));
 r = await worker.fetch(reqCf("/api/shield/pass/" + s1ShieldTok, { method: "POST", body: goodSignals }), env, ctx);
 gate = await r.json();
 check("shield pass blocked after visitor reached max offers", r.status === 403 && gate.detail.includes("Offer limit reached"));
@@ -880,7 +880,7 @@ check("visitor page short wording: no duplicate 0/500 progress, tip, browser-dat
   html.includes("1 big offer or 2 offers max") &&
   html.includes("Tip: try a bigger offer to withdraw faster") &&
   html.includes("clearing browser data can lose them") &&
-  html.includes("gc_visitor_token") && html.includes("Minimum withdraw <b>500 coins</b>"));
+  html.includes("gc_visitor_token") && html.includes("Minimum withdraw <b>$0.50</b>") && html.includes("1000 coins = $1") && html.includes("$0.25<small>250 coins</small>"));
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Small&payout=1.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000001&country_code=US&ip=9.9.9.1`), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: v2cookie } }), env, ctx);
@@ -1034,8 +1034,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v8.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v8.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v9.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v9.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1043,7 +1043,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v8.css") && gateHtml.includes("/assets/gc-v8.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v9.css") && gateHtml.includes("/assets/gc-v9.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
