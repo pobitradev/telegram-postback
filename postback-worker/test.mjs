@@ -234,8 +234,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v6.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v6.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v7.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v7.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -984,6 +984,13 @@ check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section a
   html.includes('id="promoTabs"') && html.includes('data-tab="overview"') && html.includes('data-tab="links"') &&
   html.includes('data-tab="history"') && html.includes('data-tab="withdraw"') && html.includes('data-tab="settings"') &&
   html.includes("My Links") && html.includes(">History<") && html.includes('id="settingsBox"'));
+check("promoter simplify: clean URL no hash, filled sections, centered column, compact nav",
+  !html.includes("'#tab-'+name") && html.includes("location.pathname+location.search") &&
+  html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && html.includes("How you earn") &&
+  html.includes("Cash out your promoter balance to Litecoin") && html.includes("Your promoter account at a glance") &&
+  html.includes("Every completed offer under your links") &&
+  html.includes(".wrap.ownPage .hero{display:block") && html.includes("max-width:720px") &&
+  html.includes(".wrap.ownPage .promoTabs button{min-height:40px"));
 check("promoter mobile bottom nav: fixed bottom, 5 equal, safe-area, content padding, solid header",
   html.includes("@media(max-width:899px)") && html.includes(".promoTabs{position:fixed;top:auto;left:0;right:0;bottom:0") &&
   html.includes("env(safe-area-inset-bottom)") && html.includes(".wrap.ownPage{padding-bottom:") &&
@@ -1025,8 +1032,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v6.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v6.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v7.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v7.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1034,7 +1041,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v6.css") && gateHtml.includes("/assets/gc-v6.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v7.css") && gateHtml.includes("/assets/gc-v7.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);

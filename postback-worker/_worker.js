@@ -1339,7 +1339,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v6.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v7.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1613,6 +1613,29 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade
 @media(min-width:980px){.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
 @media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
+
+/* Promoter dashboard simplify: one centered column, compact nav, filled sections */
+.wrap.ownPage .hero{display:block;text-align:center;padding:16px 0 0;max-width:720px;margin:0 auto;width:100%}
+.wrap.ownPage .hero h1{font-size:26px;margin:0}
+.wrap.ownPage .hero .chip{margin:10px auto 0}
+.wrap.ownPage .progressCard{max-width:720px;width:100%;margin:12px auto 0;text-align:left;padding:18px;display:flex;flex-direction:column}.wrap.ownPage #accountRow{order:99;margin-top:14px}
+.wrap.ownPage .promoTabs{max-width:720px;margin:12px auto 0;gap:6px}
+.wrap.ownPage .promoTabs button{min-height:40px;padding:8px 6px;font-size:13px}
+.wrap.ownPage .promoTabs button svg{width:16px;height:16px;flex-basis:16px}
+.wrap.ownPage .listHead,.wrap.ownPage .offers,.wrap.ownPage .warning,.wrap.ownPage .steps{max-width:720px;width:100%;margin-left:auto;margin-right:auto}
+.wrap.ownPage .historyCard{max-width:none;margin:0;padding:0;background:none;border:0;box-shadow:none}
+.secHead{margin:16px 0 4px;padding-top:14px;border-top:1px solid rgba(148,184,255,.22)}
+.secHead h2{margin:0;font-size:17px}
+.secHead p{margin:5px 0 0;color:#9db0d6;font-size:13.5px;line-height:1.55}
+.quickRow{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}
+.quickRow .accountBtn,.quickRow .cashOutBtn{margin-top:0;min-height:48px}
+.infoRows{margin-top:12px;display:grid;gap:8px}
+.infoRow{display:flex;justify-content:space-between;gap:14px;background:rgba(9,17,36,.55);border:1px solid rgba(148,184,255,.18);border-radius:12px;padding:11px 13px;font-size:13.5px}
+.infoRow span{color:#9db0d6}.infoRow b{text-align:right;overflow-wrap:anywhere}
+.miniSteps{margin-top:12px;display:grid;gap:8px;color:#c7d6f5;font-size:13.5px;line-height:1.55}
+.miniSteps div{background:rgba(9,17,36,.45);border:1px solid rgba(148,184,255,.15);border-radius:12px;padding:10px 13px}
+@media(min-width:760px){.wrap.ownPage .offers{grid-template-columns:repeat(2,1fr)}.wrap.ownPage .offers.listView{grid-template-columns:1fr}}
+@media(max-width:899px){.wrap.ownPage .promoTabs{max-width:none;margin:0}.wrap.ownPage .promoTabs button{min-height:50px;font-size:10px}.wrap.ownPage .promoTabs button svg{width:19px;height:19px;flex-basis:19px}.wrap.ownPage{padding-bottom:calc(84px + env(safe-area-inset-bottom))}}
 `;
 const LANDING_JS = `(function(){var g=document.getElementById('offersGrid'),bG=document.getElementById('viewGrid'),bL=document.getElementById('viewList');if(!g||!bG||!bL)return;
 function setView(v){var list=v==='list';g.classList.toggle('listView',list);bG.classList.toggle('on',!list);bL.classList.toggle('on',list);try{localStorage.setItem('gc_view',v);}catch(e){}}
@@ -1893,26 +1916,26 @@ var rowsEl=document.getElementById('historyRows'),pageEl=document.getElementById
 (function(){
  var tabs=document.getElementById('promoTabs');if(!tabs)return;
  var sections={
-  overview:['promoStats'],
+  overview:['overviewBox'],
   links:['marginBox'],
   history:['historyCard'],
-  withdraw:[],
+  withdraw:['withdrawBox'],
   settings:['settingsBox','accountRow']
  };
  function show(id,el){var e=document.getElementById(id);if(e)e.style.display=el?'':'none';}
  function setTab(name){
   tabs.querySelectorAll('button').forEach(function(b){b.classList.toggle('on',b.dataset.tab===name);});
-  var all=['promoStats','marginBox','historyCard','settingsBox','accountRow'];
+  var all=['overviewBox','marginBox','historyCard','withdrawBox','settingsBox','accountRow'];
   all.forEach(function(id){show(id,(sections[name]||[]).indexOf(id)>=0);});
-  var cash=document.getElementById('cashOutBtn');if(cash)cash.style.display=(name==='overview'||name==='withdraw')?'':'none';
   var offers=document.querySelector('.listHead');if(offers)offers.style.display=name==='overview'?'':'none';
   var grid=document.getElementById('offersGrid');if(grid)grid.style.display=name==='overview'?'':'none';
   var warn=document.querySelector('.warning');if(warn)warn.style.display=name==='overview'?'':'none';
   var steps=document.querySelector('.steps');if(steps)steps.style.display=name==='overview'?'':'none';
   try{localStorage.setItem('gc_promo_tab',name);}catch(e){}
-  if(location.hash!=='#tab-'+name)history.replaceState(null,'','#tab-'+name);
+  if(location.hash)history.replaceState(null,'',location.pathname+location.search);
  }
  tabs.addEventListener('click',function(e){var b=e.target.closest('button[data-tab]');if(b)setTab(b.dataset.tab);});
+ document.querySelectorAll('[data-goto]').forEach(function(b){b.addEventListener('click',function(){setTab(b.dataset.goto);window.scrollTo({top:0,behavior:'smooth'});});});
  var start='overview';
  var m=String(location.hash||'').match(/^#tab-(overview|links|history|withdraw|settings)$/);
  if(m)start=m[1];else{try{var saved=localStorage.getItem('gc_promo_tab');if(saved&&sections[saved]!==undefined)start=saved;}catch(e){}}
@@ -2001,15 +2024,16 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">${ownPage ? "$" + bal : coins.toLocaleString("en-US") + " coins"}</b></div>
 <div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out your coins to LTC." : `Minimum withdraw <b>${minCoins.toLocaleString("en-US")} coins</b>.`}</div>
-<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>${ownPage || canCashout ? "Cash Out →" : `Cash Out · ${minCoins.toLocaleString("en-US")} coins minimum`}</button>
-${visitorMode ? "" : `<div class="accountRow" id="accountRow" data-account="${escAttr(account ? account.username : "")}">
+${ownPage ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>${canCashout ? "Cash Out →" : `Cash Out · ${minCoins.toLocaleString("en-US")} coins minimum`}</button>`}
+${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
 ${ownPage
-  ? `<button type="button" class="accountBtn" id="copyMyLinkBtn">🔗 Copy my link</button><button type="button" class="accountBtn ghost" id="logoutBtn2">Logout (${escHtml(account.username)})</button>`
+  ? `<button type="button" class="accountBtn ghost" id="logoutBtn2">Logout (${escHtml(account.username)})</button>`
   : account
     ? `<button type="button" class="accountBtn" id="myPageBtn">My page (${escHtml(account.username)})</button><button type="button" class="accountBtn ghost" id="logoutBtn2">Logout</button>`
     : `<button type="button" class="accountBtn" id="signupBtn">Create account</button><button type="button" class="accountBtn ghost" id="loginBtn2">Login</button>`}
 </div>`}
-${ownPage ? `<div class="marginBox" id="marginBox">
+${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
+<div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 My Links</h2><p>Share your link anywhere. Visitors complete offers, you keep your margin share. Name each link to see where completions come from.</p></div>
 <label for="marginInput">🤝 Your margin % — you keep this share, visitor gets the rest</label>
 <div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
 <button type="button" id="genLinkBtn" class="genLinkFull">Generate promoted link</button>
@@ -2021,7 +2045,9 @@ ${ownPage ? `<div class="marginBox" id="marginBox">
 <div class="historyPager" id="linkPager"><button type="button" id="linkPrev">‹ Prev</button><span id="linkPage"></span><button type="button" id="linkNext">Next ›</button></div>
 <script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
-${ownPage ? `<div class="promoStats" id="promoStats">
+${ownPage ? `<div id="overviewBox">
+<div class="quickRow"><button type="button" class="accountBtn" id="copyMyLinkBtn">🔗 Copy my link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div>
+<div class="promoStats" id="promoStats">
 <div class="promoStatsHead"><span>📊 Your link stats</span><b id="statTotalLeads">${Number(progress.totalLeads) || 0} leads</b></div>
 <div class="promoStatsGrid">
 <div><small>Completed via your link</small><b id="statCompleted">${Number(progress.totalLeads) || 0}</b></div>
@@ -2030,14 +2056,27 @@ ${ownPage ? `<div class="promoStats" id="promoStats">
 <div><small>Visitors earned</small><b id="statVisitorEarned">$${money(progress.visitorEarned).toFixed(2)}</b></div>
 </div>
 <div class="progressSub">Each visitor can complete up to ${maxOffers} offers. Many visitors can complete through your link.</div>
+</div>
+<div class="secHead"><h2>How you earn</h2><p>Simple — no account needed for your visitors.</p></div>
+<div class="miniSteps"><div><b>1. Share your link</b> — Facebook, Telegram, anywhere.</div><div><b>2. Visitor completes an offer</b> — up to ${maxOffers} offers per visitor.</div><div><b>3. You keep your margin</b> — balance grows here, cash out to LTC anytime.</div></div>
+</div>
+<div id="withdrawBox" style="display:none">
+<div class="secHead"><h2>💸 Withdraw</h2><p>Cash out your promoter balance to Litecoin (LTC). No minimum — withdraw any amount up to your balance.</p></div>
+<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
+<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
+<div class="miniSteps"><div><b>1.</b> Tap Cash Out and enter amount + your LTC address.</div><div><b>2.</b> Rate is shown before you confirm — that exact LTC amount is locked.</div><div><b>3.</b> Admin checks and sends payment. Pending requests show here.</div></div>
+</div>
+<div class="historyCard" id="historyCard" style="display:none">
+<div class="secHead"><h2>🕘 History</h2><p>Every completed offer under your links — offer, source link, country, date and what you earned. Tap a row for details.</p></div>
+<div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${earnedCoins.toLocaleString("en-US")}/${minCoins.toLocaleString("en-US")} coins · ${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
 <div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `${minCoins.toLocaleString("en-US")} coins to withdraw · 1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">No account needed. Your coins stay in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
-<div class="promoStatsHead"><span>⚙️ Settings</span></div>
-<div class="progressSub">Promoter: <b>${escHtml(account.username)}</b> · Margin: <b>${escHtml(marginPercent)}%</b> (change it in My Links when generating a link)</div>
-<div class="progressSub">Your short link works forever — generating a new link never breaks old links.</div>
+<div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>
+<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Your margin</span><b>${escHtml(marginPercent)}%</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Links</span><b>${promoLinks.length} link${promoLinks.length === 1 ? "" : "s"} — old links never break</b></div></div>
+<div class="progressSub">Change margin in My Links when generating a link. Your short link works forever — generating a new link never breaks old links.</div>
 </div>` : ""}
 </section>`;
   }
@@ -2080,18 +2119,17 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v6.css">
-<link rel="preload" as="script" href="/assets/gc-v6.js">
+<link rel="stylesheet" href="/assets/gc-v7.css">
+<link rel="preload" as="script" href="/assets/gc-v7.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate ? "" : tickerHtml}
 <section class="hero">
-<h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>
+<h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : ownPage && account ? `Hi, ${escHtml(account.username)} 👋` : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>${ownPage ? `<p class="lead" style="font-size:14px">Your promoter dashboard — balance, links, history and withdraw, all in one place.</p>` : ""}
 ${chip}
 ${gate ? "" : progressCard}
 </section>
 ${body}
-${ownPage ? `<section class="historyCard" id="historyCard"><div class="historyHead"><h2>History</h2><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script></section>` : ""}
 ${gate ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
 <ul>
 <li><b>No VPN or proxy</b> — turn them off before opening any offer.</li>
@@ -2146,7 +2184,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v6.js" defer></script>
+<script src="/assets/gc-v7.js" defer></script>
 </body></html>`;
 }
 
@@ -2549,7 +2587,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v6.css" || url.pathname === "/assets/gc-v6.js") {
+    if (url.pathname === "/assets/gc-v7.css" || url.pathname === "/assets/gc-v7.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
