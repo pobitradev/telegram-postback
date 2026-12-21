@@ -168,7 +168,8 @@ async function rateLimit(db, key, limit) {
 function json(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", ...extraHeaders },
+    headers: { "content-type": "application/json; charset=utf-8", "cache-control": "no-store",
+      "strict-transport-security": "max-age=31536000; includeSubDomains", ...extraHeaders },
   });
 }
 
@@ -2794,6 +2795,22 @@ load();
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    // Force HTTPS + canonical apex host. Over plain HTTP the browser shows
+    // "Not Secure" and silently drops our Secure session cookie, so signup
+    // created the account but auto-login (and login) never stuck.
+    if (url.hostname === "giftcash.fun" || url.hostname === "www.giftcash.fun") {
+      let scheme = url.protocol.replace(":", "");
+      try { scheme = JSON.parse(request.headers.get("cf-visitor") || "{}").scheme || scheme; } catch {}
+      if (scheme !== "https" || url.hostname !== "giftcash.fun") {
+        url.protocol = "https:";
+        url.hostname = "giftcash.fun";
+        return new Response(null, { status: 308, headers: {
+          location: url.toString(),
+          "strict-transport-security": "max-age=31536000; includeSubDomains",
+          "cache-control": "no-store",
+        } });
+      }
+    }
     // Static shell/assets/health never touch D1 — instant even on cold isolate.
     if (request.method === "POST" && url.pathname.startsWith("/api/")) {
       const origin = request.headers.get("origin") || "";
@@ -3499,6 +3516,7 @@ export default {
     const htmlHeaders = {
       "content-type": "text/html; charset=utf-8",
       "cache-control": "no-store",
+      "strict-transport-security": "max-age=31536000; includeSubDomains",
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "origin",

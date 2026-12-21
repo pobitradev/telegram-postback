@@ -1145,5 +1145,35 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(post("/api/account/link", { margin_percent: 50, name: "Again" }, lc), env, ctx);
   check("generate again after delete", rr.status === 200);
 }
+// ---- HTTPS force + signup auto-login / logout / login ----
+{
+  let rr = await worker.fetch(new Request("http://giftcash.fun/?x=1", { headers: { "cf-visitor": '{"scheme":"http"}' } }), env, ctx);
+  check("http redirects 308 to https apex", rr.status === 308 && rr.headers.get("location") === "https://giftcash.fun/?x=1");
+  rr = await worker.fetch(new Request("https://www.giftcash.fun/admin", { headers: { "cf-visitor": '{"scheme":"https"}' } }), env, ctx);
+  check("www redirects to apex https", rr.status === 308 && rr.headers.get("location") === "https://giftcash.fun/admin");
+  rr = await worker.fetch(new Request("https://giftcash.fun/health", { headers: { "cf-visitor": '{"scheme":"https"}' } }), env, ctx);
+  check("https apex no redirect + HSTS", rr.status === 200 && (rr.headers.get("strict-transport-security") || "").includes("max-age=31536000"));
+  const postGc = (path, body, cookie) => new Request("https://giftcash.fun" + path, {
+    method: "POST", headers: { "content-type": "application/json", origin: "https://giftcash.fun", ...(cookie ? { cookie } : {}) },
+    body: JSON.stringify(body) });
+  rr = await worker.fetch(postGc("/api/account/signup", { username: "autologin1", password: "password123", confirm_password: "password123", terms: true }), env, ctx);
+  const sc = rr.headers.get("set-cookie") || "";
+  check("signup sets Secure SameSite=Lax session cookie", rr.status === 200 && sc.startsWith("gc_promoter=") && sc.includes("Secure") && sc.includes("SameSite=Lax") && sc.includes("Path=/"));
+  const ck = sc.split(";")[0];
+  rr = await worker.fetch(new Request("https://giftcash.fun/api/account/me", { headers: { cookie: ck } }), env, ctx);
+  let mj = await rr.json();
+  check("signup auto-login: /me returns account", mj.account && mj.account.username === "autologin1");
+  rr = await worker.fetch(postGc("/api/account/logout", {}, ck), env, ctx);
+  check("logout ok", rr.status === 200);
+  rr = await worker.fetch(new Request("https://giftcash.fun/api/account/me", { headers: { cookie: ck } }), env, ctx);
+  mj = await rr.json();
+  check("after logout session dead", mj.account === null);
+  rr = await worker.fetch(postGc("/api/account/login", { username: "autologin1", password: "password123" }), env, ctx);
+  const ck2 = (rr.headers.get("set-cookie") || "").split(";")[0];
+  check("login again sets cookie", rr.status === 200 && !!ck2);
+  rr = await worker.fetch(new Request("https://giftcash.fun/api/account/me", { headers: { cookie: ck2 } }), env, ctx);
+  mj = await rr.json();
+  check("login again: /me returns account", mj.account && mj.account.username === "autologin1");
+}
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
