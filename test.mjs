@@ -1222,6 +1222,16 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const vh = await rr.text();
   check("visitor: no $0.00 / 0 coins offer shown", !vh.includes('data-reward="$0.00') && !vh.includes("· 0 coins") && !vh.includes("Zero Reward Offer"));
   check("visitor: tiny $0.04 payout parsed not zero", vh.includes("Tiny BD Offer"));
+  // regression: new promoter default cut_percent=0 (= full pool) opening
+  // My Link must see real rewards, not $0.00 / "No offers available"
+  users.get("settings1").cut_percent = 0;
+  const ownTok = "0123456789abcdef";
+  promoLinks.set(ownTok, { token: ownTok, username_lower: "settings1", margin_percent: 100, created_at: Date.now(), name: "My Link", short_code: "ownLnk", kind: "own" });
+  rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
+  const oh = await rr.text();
+  check("My Link cut 0: offers show with full-pool reward, no zero filter wipeout",
+    oh.includes("Tiny BD Offer") && oh.includes('data-reward="$0.04 · 40 coins"') &&
+    !oh.includes("No offers available") && !oh.includes('data-reward="$0.00 ·'));
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

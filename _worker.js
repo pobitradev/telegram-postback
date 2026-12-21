@@ -3029,7 +3029,7 @@ export default {
       if (!countryInfo(cc)) return json({ error: "Pick a valid country." }, 400);
       const dev = cap(url.searchParams.get("device") || "android", 10).toLowerCase();
       const feed = await fetchPreviewOffers(db, cc, dev);
-      const cut = account ? parseCutPercent(account.cut_percent) : 100;
+      const cut = account ? (parseCutPercent(account.cut_percent) || 100) : 100;
       const info = countryInfo(cc);
       const q = cap(url.searchParams.get("q") || "", 80).toLowerCase();
       const type = cap(url.searchParams.get("type") || "", 40);
@@ -3663,6 +3663,11 @@ export default {
       if (visitorMode && promo.kind !== "own") {
         const poolPercent = cutPercent || 100;
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
+      } else if (visitorMode) {
+        // My Link: cut_percent 0 means full pool (100%), same as splitForLead.
+        // Without this a new promoter (default cut 0) showed $0.00 rewards
+        // and the zero-reward filter hid every offer ("No offers available").
+        cutPercent = cutPercent || 100;
       }
       const feedS1 = visitorMode ? `gc_${promo.token}` : s1;
       const feedS2 = visitorMode ? visitorId : ownPage ? "promoter_self" : visitorId;
