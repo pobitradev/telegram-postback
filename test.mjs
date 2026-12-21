@@ -38,6 +38,8 @@ globalThis.fetch = async (url, opts) => {
       { anchor: "BD Only Offer", url: "https://offers.example.com/bd", payout: 5,
         conversion: "BD only", countries: ["BD"], device: "Android" },
       { anchor: "Bad Link Offer", url: "javascript:alert(3)", payout: 9, conversion: "x" },
+      { anchor: "Tiny BD Offer", url: "https://offers.example.com/tiny", payout: "0.00", amount: "$0.04", conversion: "Install", countries: ["BD"], device: "Android" },
+      { anchor: "Zero Reward Offer", url: "https://offers.example.com/zero", payout: 0.001, conversion: "Install", countries: ["BD"], device: "Android" },
     ] }) };
   }
   telegramCalls.push({ url: String(url), body: JSON.parse(opts.body) });
@@ -58,7 +60,7 @@ function stmt(sql) {
         const sess = promoterSessions.get(this._args[0]);
         if (!sess) return null;
         const u = users.get(sess.username_lower) || {};
-        return { ...sess, username: u.username, cut_percent: u.cut_percent, margin_percent: u.margin_percent };
+        return { ...sess, username: u.username, cut_percent: u.cut_percent, margin_percent: u.margin_percent, ltc_address: u.ltc_address || null, created_at: u.created_at || 0 };
       }
       if (sql.startsWith("INSERT INTO rate")) {
         const c = (rate.get(this._args[0]) || 0) + 1;
@@ -171,7 +173,9 @@ function stmt(sql) {
       }
       else if (sql.includes("INSERT INTO promoter_sessions"))
         promoterSessions.set(this._args[0], { username_lower: this._args[1], exp: this._args[2] });
+      else if (sql.startsWith("DELETE FROM promoter_sessions WHERE username_lower")) { for (const [k,v] of promoterSessions) if (v.username_lower === this._args[0]) promoterSessions.delete(k); }
       else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
+      else if (sql.startsWith("UPDATE users SET ltc_address")) { const u = users.get(this._args[1]); if (u) u.ltc_address = this._args[0]; }
       else if (sql.includes("INSERT INTO promo_links"))
         promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '', short_code: this._args[5] || null, kind: this._args[6] || 'promote' });
       else if (sql.startsWith("UPDATE users SET margin_percent")) {
@@ -241,8 +245,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v19.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v19.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v22.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v22.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -1010,7 +1014,7 @@ check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section a
 check("promoter simplify: clean URL no hash, filled sections, centered column, compact nav",
   !html.includes("'#tab-'+name") && html.includes("location.pathname+location.search") &&
   html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && !html.includes("How you earn") &&
-  html.includes("Withdraw — Litecoin (LTC)") && html.includes('id="wdAddress"') && html.includes("Your promoter account at a glance") &&
+  html.includes("Withdraw — Litecoin (LTC)") && html.includes('id="wdAddress"') && html.includes("Your account, payout address and password") &&
   html.includes("Every completed offer under your links") &&
   html.includes(".wrap.ownPage .hero{display:block") && html.includes("max-width:720px") &&
   html.includes(".wrap.ownPage .promoTabs button{min-height:40px"));
@@ -1055,8 +1059,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v19.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v19.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v22.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v22.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1064,8 +1068,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v19.css") && gateHtml.includes("/assets/gc-v19.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "4");
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v22.css") && gateHtml.includes("/assets/gc-v22.js"));
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "5");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1090,7 +1094,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const pvBd = await r.json();
   { const sh = await worker.fetch(req("/api/offers/preview?country=US", { headers: { cookie: pcookie, "user-agent": "HeadlessChrome/126" } }), env, ctx);
     check("preview shield blocks headless promoter", sh.status === 403); }
-  check("preview admin BD: only BD offer", r.status === 200 && pvBd.offers.length === 1 && pvBd.offers[0].name === "BD Only Offer");
+  check("preview admin BD: only BD offer", r.status === 200 && pvBd.offers.length === 3 && pvBd.offers[0].name === "BD Only Offer" && pvBd.offers.some(o=>o.name==="Tiny BD Offer" && o.payout===0.04));
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;
   check("promoter dollar only: history $ no coins, visitor keeps coins", html.includes("Number(h.amount).toFixed(2)") && !html.includes("h.coins+' coins'"));
@@ -1137,6 +1141,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v22.js"), env, ctx)).text();
+  check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v22.js"));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
   check("delete blocked without DELETE", rr.status === 400);
@@ -1175,5 +1182,47 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   mj = await rr.json();
   check("login again: /me returns account", mj.account && mj.account.username === "autologin1");
 }
+
+// ---- Settings enrich + zero-reward offers hidden ----
+{
+  let rr = await worker.fetch(post("/api/account/signup", { username: "settings1", password: "password123", confirm_password: "password123", terms: true }), env, ctx);
+  let ck = (rr.headers.get("set-cookie") || "").split(";")[0];
+  check("settings signup", rr.status === 200 && !!ck);
+  rr = await worker.fetch(req("/", { headers: { cookie: ck } }), env, ctx);
+  let html = await rr.text();
+  check("settings rich: info/My Link/LTC/password/support/logout",
+    html.includes('id="settingsBox"') && html.includes("Member since") && html.includes("Total income") &&
+    html.includes('id="copyMyLinkSettings"') && html.includes('id="setLtcAddress"') && html.includes('id="saveLtcBtn"') &&
+    html.includes('id="curPassword"') && html.includes('id="changePwBtn"') && html.includes("admin@giftcash.fun") &&
+    html.includes('id="settingsLogout"'));
+  rr = await worker.fetch(post("/api/account/ltc-address", { ltc_address: "not-an-address" }, ck), env, ctx);
+  check("save LTC invalid rejected", rr.status === 400);
+  rr = await worker.fetch(post("/api/account/ltc-address", { ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }, ck), env, ctx);
+  check("save LTC address ok", rr.status === 200);
+  rr = await worker.fetch(req("/", { headers: { cookie: ck } }), env, ctx);
+  html = await rr.text();
+  check("saved LTC prefilled settings + withdraw", (html.match(/ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh/g) || []).length >= 2);
+  rr = await worker.fetch(post("/api/account/change-password", { current_password: "wrongwrong", new_password: "newpassword123" }, ck), env, ctx);
+  check("change password wrong current rejected", rr.status === 401);
+  rr = await worker.fetch(post("/api/account/change-password", { current_password: "password123", new_password: "short" }, ck), env, ctx);
+  check("change password short rejected", rr.status === 400);
+  rr = await worker.fetch(post("/api/account/change-password", { current_password: "password123", new_password: "newpassword123" }, ck), env, ctx);
+  const ckNew = (rr.headers.get("set-cookie") || "").split(";")[0];
+  check("change password ok + fresh session", rr.status === 200 && !!ckNew);
+  rr = await worker.fetch(post("/api/account/login", { username: "settings1", password: "password123" }), env, ctx);
+  check("old password dead", rr.status === 401);
+  rr = await worker.fetch(post("/api/account/login", { username: "settings1", password: "newpassword123" }), env, ctx);
+  check("new password logs in", rr.status === 200);
+  // visitor page via own promote link: tiny payout parsed, zero-reward hidden
+  const linkTok = (html.match(/giftcash\.fun\/p\/([A-Za-z0-9]{6,8})/) || [])[1];
+  rr = await worker.fetch(req("/", { headers: { cookie: ckNew } }), env, ctx);
+  html = await rr.text();
+  const tok2 = (html.match(/"token":"([a-f0-9]{16})"/) || [])[1];
+  rr = await worker.fetch(req("/?p=" + tok2), env, ctx);
+  const vh = await rr.text();
+  check("visitor: no $0.00 / 0 coins offer shown", !vh.includes('data-reward="$0.00') && !vh.includes("· 0 coins") && !vh.includes("Zero Reward Offer"));
+  check("visitor: tiny $0.04 payout parsed not zero", vh.includes("Tiny BD Offer"));
+}
+
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

@@ -84,7 +84,7 @@ async function initDb(db) {
   ]);
 }
 async function ensureAccountColumns(db) {
-  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50"]) {
+  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50", "ltc_address TEXT"]) {
     try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
@@ -107,11 +107,12 @@ async function promoterFromCookie(request, db) {
   if (!m) return null;
   const hash = await sha256hex(m[1]);
   const row = await db.prepare(`SELECT s.username_lower AS username_lower, s.exp AS exp,
-      u.username AS username, u.cut_percent AS cut_percent, u.margin_percent AS margin_percent
+      u.username AS username, u.cut_percent AS cut_percent, u.margin_percent AS margin_percent,
+      u.ltc_address AS ltc_address, u.created_at AS created_at
     FROM promoter_sessions s JOIN users u ON u.username_lower = s.username_lower
     WHERE s.token_hash=?`).bind(hash).first().catch(() => null);
   if (!row || Date.now() > Number(row.exp)) return null;
-  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent) };
+  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), ltc_address: row.ltc_address || "", created_at: Number(row.created_at) || 0 };
 }
 async function makePromoterSession(db, usernameLower) {
   const token = randToken(32);
@@ -719,6 +720,20 @@ function pickField(o, names) {
   for (const n of names) if (o && o[n] !== undefined && o[n] !== null && o[n] !== "") return o[n];
   return null;
 }
+function parsePayout(o) {
+  // AdBlue payout can arrive as number, "$0.05", "0.05 USD", or nested
+  // {usd:..}/{amount:..}; a literal 0 in one field must not hide a real
+  // amount in another. Take the first field that parses > 0.
+  const fields = ["payout", "payout_usd", "usd", "amount_usd", "amount", "reward_usd", "reward", "price", "epc"];
+  for (const f of fields) {
+    let v = o ? o[f] : null;
+    if (v && typeof v === "object") v = v.usd ?? v.amount ?? v.value ?? v.payout;
+    if (v === null || v === undefined || v === "") continue;
+    const n = parseFloat(String(v).replace(/[^0-9.]/g, ""));
+    if (Number.isFinite(n) && n > 0) return Math.min(10000, n);
+  }
+  return 0;
+}
 function normalizeOffers(raw) {
   let list = Array.isArray(raw) ? raw : null;
   if (!list && raw && typeof raw === "object") {
@@ -742,7 +757,7 @@ function normalizeOffers(raw) {
     out.push({
       key: oid ? "id:" + oid : "name:" + name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
       name, link,
-      payout: Math.max(0, Math.min(10000, parseFloat(pickField(o, ["payout", "amount", "reward", "price"])) || 0)),
+      payout: parsePayout(o),
       image: /^https:\/\//i.test(img) ? img : "",
       requirement: cap(pickField(o, ["conversion", "description", "requirements", "requirement"]), 1200),
       category: cap(pickField(o, ["category", "type"]) || "Offer", 40),
@@ -1419,7 +1434,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v19.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v22.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1897,6 +1912,35 @@ function genPromoLink(btn){
 }
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
 var co=document.getElementById('copyOwnLinkBtn');if(co)co.addEventListener('click',function(){copyText(co.dataset.copy||'').then(function(ok){queueToast(ok?'✅ My Link copied!':'⚠️ Copy failed',ok?'Share it with your own users.':'Long-press the link to copy.');});});
+var cms=document.getElementById('copyMyLinkSettings');if(cms)cms.addEventListener('click',function(){copyText(cms.dataset.copy||'').then(function(ok){queueToast(ok?'✅ My Link copied!':'⚠️ Copy failed',ok?'Share it with your own users.':'Long-press the link to copy.');});});
+var slb=document.getElementById('saveLtcBtn');if(slb)slb.addEventListener('click',function(){
+ var addr=(document.getElementById('setLtcAddress')||{}).value||'';var msg=document.getElementById('ltcMsg');
+ slb.disabled=true;
+ fetch('/api/account/ltc-address',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({ltc_address:addr.trim()})})
+ .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+ .then(function(x){slb.disabled=false;
+  if(!x.ok){msg.textContent=x.d.error||'Could not save — try again.';msg.className='cashMsg err';return;}
+  msg.textContent='✅ LTC address saved — Withdraw page will use it.';msg.className='cashMsg ok';
+  var wd=document.getElementById('wdAddress');if(wd)wd.value=addr.trim();})
+ .catch(function(){slb.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});});
+var cpb=document.getElementById('changePwBtn');if(cpb)cpb.addEventListener('click',function(){
+ var cur=(document.getElementById('curPassword')||{}).value||'';
+ var np=(document.getElementById('newPassword')||{}).value||'';
+ var np2=(document.getElementById('newPassword2')||{}).value||'';
+ var msg=document.getElementById('pwMsg');
+ if(np.length<8){msg.textContent='New password must be at least 8 characters.';msg.className='cashMsg err';return;}
+ if(np!==np2){msg.textContent='New passwords do not match — type the same password twice.';msg.className='cashMsg err';return;}
+ cpb.disabled=true;
+ fetch('/api/account/change-password',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({current_password:cur,new_password:np})})
+ .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+ .then(function(x){cpb.disabled=false;
+  if(!x.ok){msg.textContent=x.d.error||'Could not change — try again.';msg.className='cashMsg err';return;}
+  msg.textContent='✅ Password changed.';msg.className='cashMsg ok';
+  ['curPassword','newPassword','newPassword2'].forEach(function(id){var el=document.getElementById(id);if(el)el.value='';});})
+ .catch(function(){cpb.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});});
+var slo=document.getElementById('settingsLogout');if(slo)slo.addEventListener('click',function(){
+ fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
+ .then(function(){location.href='/';}).catch(function(){location.href='/';});});
 var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',function(){genPromoLink(gl);});
 (function(){
  var box=document.getElementById('myLinks');if(!box)return;
@@ -1911,12 +1955,12 @@ var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',f
   if(page>=pages)page=pages-1;if(page<0)page=0;
   var slice=rows.slice(page*per,page*per+per);
   box.innerHTML=slice.length?slice.map(function(l){
-   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'>Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
+   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'">🔗 Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
   }).join(''):'<div class="marginNote">No links match your search.</div>';
   pageEl.textContent='Page '+(page+1)+' / '+pages+' · '+rows.length+' links';
   prevB.disabled=page<=0;nextB.disabled=page>=pages-1;
  }
- box.addEventListener('click',function(e){var b=e.target.closest('.myLinkCopy');if(b){copyText(b.dataset.copy||'');return;}
+ box.addEventListener('click',function(e){var b=e.target.closest('.myLinkCopy');if(b){copyText(b.dataset.copy||'').then(function(ok){b.textContent=ok?'✅ Copied':'⚠️ Failed';queueToast(ok?'✅ Link copied!':'⚠️ Copy failed',ok?'Share it anywhere.':'Long-press the link to copy.');setTimeout(function(){b.textContent='🔗 Copy';},1800);});return;}
   var d=e.target.closest('.myLinkDel');if(d)openDelLink(d.dataset.del||'',d.dataset.name||'');});
  var delOverlay=document.getElementById('delLinkOverlay'),delToken='';
  function openDelLink(token,name){delToken=token;var t=document.getElementById('delLinkName');if(t)t.textContent=name;
@@ -2193,7 +2237,7 @@ ${ownPage ? `<div id="overviewBox">
 <div class="secHead"><h2>💸 Withdraw — Litecoin (LTC)</h2><p>No minimum — withdraw any amount up to your balance.</p></div>
 <div class="wdForm">
 <div class="cashField"><label>Amount (USD)</label><div class="amountRow"><input id="wdAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${bal}"><button type="button" class="maxBtn" id="wdMaxBtn">MAX</button></div></div>
-<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="wdAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
+<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="wdAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
 <div class="infoRows"><div class="infoRow"><span>Available balance</span><b id="wdBalance">$${bal}</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Balance after</span><b id="wdAfter">$0.00</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
 <button type="button" class="cashOutBtn" id="wdSubmit" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
 <div class="cashMsg" id="wdMsg"></div>
@@ -2208,9 +2252,24 @@ ${ownPage ? `<div id="overviewBox">
 <div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
-<div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
-<div class="progressSub">Promote links are in My Links — max 5, delete one to make a new link.</div>
+<div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your account, payout address and password.</p></div>
+<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Member since</span><b>${account.created_at ? new Date(account.created_at).toISOString().slice(0,10) : "—"}</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Total leads</span><b>${Number(progress.totalLeads)||0}</b></div><div class="infoRow"><span>Total income</span><b>$${money(progress.earned).toFixed(2)}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
+<div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance.</p></div>
+<div class="promoLinkOut">${escHtml(myLink)}</div>
+<button type="button" class="accountBtn" id="copyMyLinkSettings" data-copy="${escAttr(myLink)}" style="width:100%;margin-top:9px">🔗 Copy My Link</button>
+<div class="secHead"><h2>💸 Saved LTC address</h2><p>Withdraw page will use this address automatically.</p></div>
+<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="setLtcAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
+<button type="button" class="genLinkFull" id="saveLtcBtn">Save LTC address</button>
+<div class="cashMsg" id="ltcMsg"></div>
+<div class="secHead"><h2>🔑 Change password</h2><p>Use at least 8 characters.</p></div>
+<div class="cashField"><label>Current password</label><input id="curPassword" type="password" autocomplete="current-password"></div>
+<div class="cashField" style="margin-top:9px"><label>New password</label><input id="newPassword" type="password" autocomplete="new-password"></div>
+<div class="cashField" style="margin-top:9px"><label>New password again</label><input id="newPassword2" type="password" autocomplete="new-password"></div>
+<button type="button" class="genLinkFull" id="changePwBtn">Change password</button>
+<div class="cashMsg" id="pwMsg"></div>
+<div class="secHead"><h2>💬 Support</h2><p>Problem with a lead or payment? Mail us with your promoter name.</p></div>
+<a class="accountBtn" href="mailto:admin@giftcash.fun" style="display:block;text-align:center;text-decoration:none">✉️ admin@giftcash.fun</a>
+<button type="button" class="accountBtn ghost" id="settingsLogout" style="width:100%;margin-top:14px">Logout (${escHtml(account.username)})</button>
 </div>` : ""}
 </section>`;
   }
@@ -2221,14 +2280,18 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => t.id || "")))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
   const offersLocked = !ownPage && progress && !!progress.locked;
   let body = "";
+  // Never show a $0.00 / 0-coins offer: BD payouts are tiny and the split
+  // can round to nothing — those offers are dropped, not displayed as zero.
+  const rewardOf = (o) => o.payout > 0 ? (visitorMode ? (o.payout * cutPercent / 100) : Number(displayPayout(String(o.payout), cutPercent))) : 0;
+  const fmtUsd = (v) => "$" + (v >= 0.01 ? v.toFixed(2) : v.toFixed(4).replace(/0+$/, "").replace(/\.$/, ".00"));
+  offers = offers.filter(o => Math.floor(rewardOf(o) * COINS_PER_USD) >= 1);
   if (ownPage) { /* Promoter dashboard: NO offers anywhere — offers only via own promote link. */ }
-  else
-  if (offers.length) {
+  else if (offers.length) {
     const rows = offers.map((o, i) => {
-      const rewardUsd = o.payout > 0 ? (visitorMode ? (o.payout * cutPercent / 100) : Number(displayPayout(String(o.payout), cutPercent))) : 0;
+      const rewardUsd = rewardOf(o);
       const rewardCoins = Math.floor(rewardUsd * COINS_PER_USD);
-      const reward = o.payout > 0 ? (ownPage ? "$" + rewardUsd.toFixed(2) : "$" + rewardUsd.toFixed(2) + " · " + rewardCoins.toLocaleString("en-US") + " coins") : "Reward";
-      const rewardHtml = o.payout > 0 && !ownPage ? "$" + rewardUsd.toFixed(2) + "<small>" + rewardCoins.toLocaleString("en-US") + " coins</small>" : escHtml(reward);
+      const reward = ownPage ? fmtUsd(rewardUsd) : fmtUsd(rewardUsd) + " · " + rewardCoins.toLocaleString("en-US") + " coins";
+      const rewardHtml = !ownPage ? fmtUsd(rewardUsd) + "<small>" + rewardCoins.toLocaleString("en-US") + " coins</small>" : escHtml(reward);
       const req = o.requirement || "Complete the offer steps to earn your reward.";
       let hue = 0; for (const ch of o.name) hue = (hue * 31 + ch.charCodeAt(0)) % 360;
       const cover = o.image
@@ -2257,8 +2320,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v19.css">
-<link rel="preload" as="script" href="/assets/gc-v19.js">
+<link rel="stylesheet" href="/assets/gc-v22.css">
+<link rel="preload" as="script" href="/assets/gc-v22.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2330,7 +2393,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v19.js" defer></script>
+<script src="/assets/gc-v22.js" defer></script>
 </body></html>`;
 }
 
@@ -2819,7 +2882,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v19.css" || url.pathname === "/assets/gc-v19.js") {
+    if (url.pathname === "/assets/gc-v22.css" || url.pathname === "/assets/gc-v22.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -2833,7 +2896,7 @@ export default {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "public, max-age=60, stale-while-revalidate=600",
         "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "origin",
-        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'self'",
+        "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src https: data:; base-uri 'none'; form-action 'self'",
       } });
     }
     const db = env.DB;
@@ -2843,11 +2906,11 @@ export default {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "4") return;
+        if (row && row.v === "5") return;
         await initDb(db);
         await ensureAccountColumns(db);
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "4").run().catch(() => {});
+          .bind("__schema_version", "5").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3128,6 +3191,36 @@ export default {
       await db.prepare(`DELETE FROM promo_links WHERE token=? AND username_lower=? AND COALESCE(kind,'promote')='promote'`)
         .bind(token, account.username_lower).run();
       return json({ ok: true });
+    }
+    if (url.pathname === "/api/account/ltc-address" && request.method === "POST") {
+      if (!(await rateLimit(db, `ltcaddr:${ip}`, 30))) return json({ error: "Too many requests — try again later" }, 429);
+      const account = await promoterFromCookie(request, db);
+      if (!account) return json({ error: "Login to your promoter account first" }, 401);
+      const body = await request.json().catch(() => ({}));
+      const addr = cap(body.ltc_address || "", 100).trim();
+      if (addr && !validLtcAddress(addr)) return json({ error: "Enter a valid LTC (Litecoin) address" }, 400);
+      await db.prepare(`UPDATE users SET ltc_address=? WHERE username_lower=?`).bind(addr || null, account.username_lower).run();
+      return json({ ok: true, ltc_address: addr });
+    }
+    if (url.pathname === "/api/account/change-password" && request.method === "POST") {
+      if (!(await rateLimit(db, `chpw:${ip}`, 20))) return json({ error: "Too many attempts — try again later" }, 429);
+      const account = await promoterFromCookie(request, db);
+      if (!account) return json({ error: "Login to your promoter account first" }, 401);
+      const body = await request.json().catch(() => ({}));
+      const cur = String(body.current_password || ""), np = String(body.new_password || "");
+      if (np.length < 8) return json({ error: "New password must be at least 8 characters" }, 400);
+      const user = await db.prepare(`SELECT pw_salt, pw_hash FROM users WHERE username_lower=?`)
+        .bind(account.username_lower).first().catch(() => null);
+      if (!user || !user.pw_hash) return json({ error: "Account not found" }, 401);
+      if (!timingSafeEqual(await pbkdf2(cur, user.pw_salt), user.pw_hash))
+        return json({ error: "Current password is wrong" }, 401);
+      const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
+      await db.prepare(`UPDATE users SET pw_salt=?, pw_hash=? WHERE username_lower=?`)
+        .bind(salt, await pbkdf2(np, salt), account.username_lower).run();
+      // Other sessions die; this browser gets a fresh session.
+      await db.prepare(`DELETE FROM promoter_sessions WHERE username_lower=?`).bind(account.username_lower).run().catch(() => {});
+      const cookie = await makePromoterSession(db, account.username_lower);
+      return json({ ok: true }, 200, { "set-cookie": cookie });
     }
     if (url.pathname === "/api/withdraw" && request.method === "POST") {
       if (!(await rateLimit(db, `withdraw:${ip}`, 20))) return json({ error: "Too many requests — try again later" }, 429);
@@ -3520,7 +3613,7 @@ export default {
       "x-content-type-options": "nosniff",
       "x-frame-options": "DENY",
       "referrer-policy": "origin",
-      "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'self'",
+      "content-security-policy": "default-src 'none'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src https: data:; base-uri 'none'; form-action 'self'",
     };
     let shortPromoToken = "";
     const shortMatch = url.pathname.match(/^\/p\/([A-Za-z0-9]{6,8})$/);
