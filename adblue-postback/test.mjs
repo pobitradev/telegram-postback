@@ -236,8 +236,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v12.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v12.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v14.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v14.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -841,6 +841,14 @@ r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("promoter own page stats, offers not locked by visitor cap",
   html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes("offer lockedOffer") && !html.includes('id="progressText"'));
+const promoPageOnly = html.slice(0, html.length - assetText.length);
+check("promoter pages show NO offers anywhere (overview/links/history/withdraw/settings)",
+  !promoPageOnly.includes("Available offers") && !promoPageOnly.includes('id="offersGrid"') &&
+  !promoPageOnly.includes("Open Offer") && !promoPageOnly.includes('id="exploreBox"') &&
+  !promoPageOnly.includes("Explore offers by country") && !promoPageOnly.includes('id="liveTicker"') &&
+  promoPageOnly.includes('id="overviewBox"') && promoPageOnly.includes('id="marginBox"') &&
+  promoPageOnly.includes('id="historyCard"') && promoPageOnly.includes('id="withdrawBox"') && promoPageOnly.includes('id="settingsBox"'));
+check("promoter withdraw visible Rate + approx LTC rows", promoPageOnly.includes('<span>Rate</span><b id="promoRate">') && promoPageOnly.includes('id="promoReceive"') && promoPageOnly.includes('id="cashRate"') && promoPageOnly.includes('id="cashReceive"'));
 
 
 // ---- copy fallback + bottom toast + live lead visibility ----
@@ -1039,8 +1047,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v12.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v12.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v14.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v14.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1048,7 +1056,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v12.css") && gateHtml.includes("/assets/gc-v12.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v14.css") && gateHtml.includes("/assets/gc-v14.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1092,7 +1100,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r = await worker.fetch(post("/api/offers/boost", { action: "boost", key: "name:cool survey", name: "Cool Survey" }, cookie2), env, ctx);
   let bj = await r.json();
   check("admin boost offer", r.status === 200 && bj.boosted.length === 1 && bj.boosted[0].name === "Cool Survey");
-  r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
+  r = await worker.fetch(req("/?s1=rahim"), env, ctx);
   html = await r.text();
   check("boosted offer first on visitor page", html.indexOf("🚀 Boosted") > -1 && html.indexOf("Cool Survey") < html.indexOf("BD Only Offer"));
   check("boosted badge shown", html.includes("🚀 Boosted"));

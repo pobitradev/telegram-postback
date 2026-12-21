@@ -1407,7 +1407,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v12.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v14.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1945,6 +1945,7 @@ function setBalance(b,pending,coins,canCashout){
   var btn=document.getElementById('cashOutBtn');
   if(btn&&pc&&!own){var minC=Number(pc.dataset.minCoins||500);var can=canCashout!==undefined?!!canCashout:coinVal>=minC;
     btn.disabled=!can;btn.setAttribute('aria-disabled',can?'false':'true');btn.textContent='Cash Out →';}
+  if(typeof loadPromoRate==='function')loadPromoRate();
   var sub=document.getElementById('balanceSub');
   if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
 }
@@ -1966,6 +1967,18 @@ function loadCashRate(){
     else{rateEl.textContent='—';if(recEl)recEl.textContent='≈ — LTC';}
   }).catch(function(){rateEl.textContent='—';});
 }
+function loadPromoRate(){
+  var rateEl=document.getElementById('promoRate'),recEl=document.getElementById('promoReceive');
+  if(!rateEl||!pc||!pc.dataset.own)return;
+  var amount=Number(pc.dataset.balance||0);
+  fetch('/api/ltc-rate?amount='+encodeURIComponent(amount),{headers:{accept:'application/json'}})
+  .then(function(r){return r.json();}).then(function(d){
+    if(d&&d.rate>0){rateEl.textContent='$'+Number(d.rate).toFixed(2)+' / LTC';
+      if(recEl)recEl.textContent='≈ '+Number(d.ltc_amount||0).toFixed(8)+' LTC';}
+    else{rateEl.textContent='—';if(recEl)recEl.textContent='≈ — LTC';}
+  }).catch(function(){rateEl.textContent='—';});
+}
+loadPromoRate();setInterval(loadPromoRate,60000);
 function closeCash(){cashOverlay.classList.remove('open');document.body.style.overflow='';}
 var cashBtn=document.getElementById('cashOutBtn');
 if(cashBtn)cashBtn.addEventListener('click',function(){
@@ -2071,42 +2084,6 @@ if(pc){
   }
   setInterval(pollProgress,5000);
 }
-(function(){
- var box=document.getElementById('exploreBox');if(!box)return;
- var COUNTRIES=[["US","United States"],["GB","United Kingdom"],["CA","Canada"],["AU","Australia"],["DE","Germany"],["FR","France"],["BD","Bangladesh"],["IN","India"],["PK","Pakistan"],["ID","Indonesia"],["PH","Philippines"],["BR","Brazil"],["MX","Mexico"],["NG","Nigeria"],["KE","Kenya"],["ZA","South Africa"],["EG","Egypt"],["TR","Türkiye"],["AE","UAE"],["SA","Saudi Arabia"],["ES","Spain"],["IT","Italy"],["NL","Netherlands"],["PL","Poland"],["SE","Sweden"],["NO","Norway"],["DK","Denmark"],["FI","Finland"],["IE","Ireland"],["NZ","New Zealand"],["SG","Singapore"],["MY","Malaysia"],["TH","Thailand"],["VN","Vietnam"],["JP","Japan"],["KR","South Korea"],["NP","Nepal"],["LK","Sri Lanka"],["MM","Myanmar"],["KH","Cambodia"],["GH","Ghana"],["TZ","Tanzania"],["UG","Uganda"],["MA","Morocco"],["DZ","Algeria"],["IQ","Iraq"],["UZ","Uzbekistan"],["KZ","Kazakhstan"],["RO","Romania"],["PT","Portugal"],["GR","Greece"],["CZ","Czechia"],["HU","Hungary"],["CH","Switzerland"],["AT","Austria"],["BE","Belgium"],["AR","Argentina"],["CL","Chile"],["CO","Colombia"],["PE","Peru"]];
- function flag(cc){return String.fromCodePoint.apply(null,cc.split('').map(function(c){return 127397+c.charCodeAt(0);}));}
- function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
- var page=1,pages=1;);var input=document.getElementById('exploreSearch'),list=document.getElementById('exploreList'),
-     dev=document.getElementById('exploreDevice'),btn=document.getElementById('exploreBtn'),
-     out=document.getElementById('exploreResults'),note=document.getElementById('exploreNote'),sel='US';
- function renderList(q){q=(q||'').toLowerCase();var rows=COUNTRIES.filter(function(c){return !q||c[1].toLowerCase().indexOf(q)>-1||c[0].toLowerCase()===q;});
-  list.innerHTML=rows.map(function(c){return '<button type="button" data-cc="'+c[0]+'"><span>'+flag(c[0])+'</span><b>'+esc(c[1])+'</b><small>'+c[0]+'</small></button>';}).join('')||'<button type="button" disabled>No country found</button>';
-  list.style.display='block';}
- input.addEventListener('focus',function(){renderList('');});
- input.addEventListener('input',function(){renderList(input.value);});
- list.addEventListener('click',function(e){var b=e.target.closest('button[data-cc]');if(!b)return;sel=b.dataset.cc;
-  var c=COUNTRIES.filter(function(x){return x[0]===sel;})[0];input.value=flag(sel)+' '+c[1]+' ('+sel+')';list.style.display='none';load();});
- document.addEventListener('click',function(e){if(!box.contains(e.target))list.style.display='none';});
- function load(append){if(!append)page=1;btn.disabled=true;if(!append){out.innerHTML='<div class="progressNote">Loading offers…</div>';note.textContent='';}
-  var q=document.getElementById('exploreQ').value,ty=document.getElementById('exploreType').value,so=document.getElementById('exploreSort').value;
-  fetch('/api/offers/preview?country='+encodeURIComponent(sel)+'&device='+encodeURIComponent(dev.value)+'&q='+encodeURIComponent(q)+'&type='+encodeURIComponent(ty)+'&sort='+encodeURIComponent(so)+'&page='+page+'&per_page=20',{headers:{accept:'application/json'}})
-  .then(function(r){return r.json();}).then(function(d){btn.disabled=false;
-   if(d.error){out.innerHTML='<div class="progressNote">'+esc(d.error)+'</div>';return;}
-   pages=d.pages||1;
-   var typeSel=document.getElementById('exploreType'),cur=typeSel.value;
-   typeSel.innerHTML='<option value="">All types</option>'+(d.types||[]).map(function(t){return '<option'+(t===cur?' selected':'')+'>'+esc(t)+'</option>';}).join('');
-   note.textContent='👁️ View only — offers cannot be opened here. Showing '+(d.offers?d.offers.length:0)+' of '+(d.total||0)+' offers. '+(d.note||'');
-   var more=document.getElementById('exploreMore');more.style.display=page<pages?'block':'none';
-   if(!d.offers||!d.offers.length){if(!append)out.innerHTML='<div class="progressNote">No offers match for '+esc(d.country.name)+'.</div>';return;}
-   var html=d.offers.map(function(o){return '<div class="exploreOffer">'+(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'<img alt="">')
-    +'<div><b>'+esc(o.name)+'</b><small>'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'Complete the offer steps.')+'</small></div>'
-    +'<div class="explorePay">$'+Number(o.pool).toFixed(2)+'<small>after Admin cut '+Number(d.cut_percent||100)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</small></div></div>';}).join('');
-   if(append)out.insertAdjacentHTML('beforeend',html);else out.innerHTML=html;
-  }).catch(function(){btn.disabled=false;out.innerHTML='<div class="progressNote">Connection failed — try again.</div>';});}
- document.getElementById('exploreMore').addEventListener('click',function(){if(page<pages){page++;load(true);}});
- ['exploreQ','exploreType','exploreSort'].forEach(function(id){document.getElementById(id).addEventListener('change',function(){load();});});
- btn.addEventListener('click',function(){load();});
-})();
 `;
 function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [] } = {}) {
   const visitorCountry = countryInfo(country);
@@ -2173,7 +2150,7 @@ ${ownPage ? `<div id="overviewBox">
 </div>
 <div id="withdrawBox" style="display:none">
 <div class="secHead"><h2>💸 Withdraw</h2><p>Cash out your promoter balance to Litecoin (LTC). No minimum — withdraw any amount up to your balance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
+<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
 <button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
 <div class="miniSteps"><div><b>1.</b> Tap Cash Out and enter amount + your LTC address.</div><div><b>2.</b> Rate is shown before you confirm — that exact LTC amount is locked.</div><div><b>3.</b> Admin checks and sends payment. Pending requests show here.</div></div>
 </div>
@@ -2197,7 +2174,9 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   const tickDur = Math.max(18, ticker.length * 7);
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => t.id || "")))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
   const offersLocked = !ownPage && progress && !!progress.locked;
-  let body;
+  let body = "";
+  if (ownPage) { /* Promoter dashboard: NO offers anywhere — offers only via own promote link. */ }
+  else
   if (offers.length) {
     const rows = offers.map((o, i) => {
       const rewardUsd = o.payout > 0 ? (visitorMode ? (o.payout * cutPercent / 100) : Number(displayPayout(String(o.payout), cutPercent))) : 0;
@@ -2232,18 +2211,18 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v12.css">
-<link rel="preload" as="script" href="/assets/gc-v12.js">
+<link rel="stylesheet" href="/assets/gc-v14.css">
+<link rel="preload" as="script" href="/assets/gc-v14.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
-${gate ? "" : tickerHtml}
+${gate || ownPage ? "" : tickerHtml}
 <section class="hero">
 <h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : ownPage && account ? `Hi, ${escHtml(account.username)} 👋` : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>${ownPage ? `<p class="lead" style="font-size:14px">Your promoter dashboard — balance, links, history and withdraw, all in one place.</p>` : ""}
 ${chip}
 ${gate ? "" : progressCard}
 </section>
 ${body}
-${gate ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
+${gate || ownPage ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
 <ul>
 <li><b>No VPN or proxy</b> — turn them off before opening any offer.</li>
 <li><b>No bots or automation</b> — complete every step yourself, by hand.</li>
@@ -2297,7 +2276,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v12.js" defer></script>
+<script src="/assets/gc-v14.js" defer></script>
 </body></html>`;
 }
 
@@ -2678,7 +2657,8 @@ $('addUserBtn').onclick=async()=>{try{
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
   $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">Promoter saved ✓ link is ready below</span>';load();
 }catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
-window.copyUserLink=async(username,link)=>{const l=link||('https://giftcash.fun/?s1='+encodeURIComponent(username));await navigator.clipboard.writeText(l);$('userMsg').innerHTML='<span class="ok">Link copied ✓ '+esc(l)+'</span>'};
+async function copySafe(t){try{await navigator.clipboard.writeText(t);return true}catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();return ok}}
+window.copyUserLink=async(username,link)=>{const l=link||('https://giftcash.fun/?s1='+encodeURIComponent(username));const ok=await copySafe(l);$('userMsg').innerHTML=ok?'<span class="ok">Link copied ✓ '+esc(l)+'</span>':'<span class="err">Copy failed — copy manually: '+esc(l)+'</span>'};
 window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
@@ -2690,12 +2670,12 @@ async function decideWd(id,action){
   catch(e){$('wdMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}
 }
 $('withdrawals').addEventListener('click',async e=>{
-  const cp=e.target.closest('[data-copy-ltc]');if(cp){await navigator.clipboard.writeText(cp.dataset.copyLtc);$('wdMsg').innerHTML='<span class="ok">LTC address copied ✓</span>';return}
+  const cp=e.target.closest('[data-copy-ltc]');if(cp){const ok=await copySafe(cp.dataset.copyLtc);$('wdMsg').innerHTML=ok?'<span class="ok">LTC address copied ✓</span>':'<span class="err">Copy failed</span>';return}
   const pd=e.target.closest('[data-wd-paid]');if(pd){decideWd(pd.dataset.wdPaid,'paid');return}
   const rj=e.target.closest('[data-wd-reject]');if(rj)decideWd(rj.dataset.wdReject,'rejected');
 });
-$('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
-  $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
+$('copyBtn').onclick=async()=>{const ok=await copySafe($('postbackLink').textContent);
+  $('copyMsg').innerHTML=ok?'<span class="ok">Copied ✓</span>':'<span class="err">Copy failed — select the link and copy manually</span>'};
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
   await api('/api/regen',{method:'POST',body:'{}'});load()};
 
@@ -2722,7 +2702,7 @@ function boostApi(body){return api('/api/offers/boost',{method:'POST',body:JSON.
 document.addEventListener('click',function(e){var b=e.target.closest('[data-boost],[data-boost-off],[data-boost-move]');if(!b)return;
  if(b.dataset.boost)boostApi({action:'boost',key:b.dataset.boost,name:b.dataset.name||''});
  else if(b.dataset.boostOff)boostApi({action:'unboost',key:b.dataset.key});
- else boostApi({action:'move',key:b.dataset.key,dir:Number(b.dataset.boostMove)});}
+ else boostApi({action:'move',key:b.dataset.key,dir:Number(b.dataset.boostMove)});});
 function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="sub">Loading offers…</div>';note.textContent='';}
  api('/api/offers/preview?country='+encodeURIComponent(sel)+'&device='+encodeURIComponent($('adminExploreDevice').value)
   +'&q='+encodeURIComponent($('adminExploreQ').value)+'&type='+encodeURIComponent($('adminExploreType').value)
@@ -2769,7 +2749,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v12.css" || url.pathname === "/assets/gc-v12.js") {
+    if (url.pathname === "/assets/gc-v14.css" || url.pathname === "/assets/gc-v14.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3508,6 +3488,7 @@ export default {
       // AdBlue fetch, progress/balance, ticker, history and links all run in
       // parallel — render waits for the slowest one, not the sum of all.
       const feedPromise = (async () => {
+        if (ownPage) return { configured: true, offers: [] }; // promoter page: never load offers
         if (await rateLimit(db, `feed:${ip}`, 60)) {
           return fetchAdblueOffers(db, {
             s1: feedS1, s2: feedS2,
@@ -3535,7 +3516,7 @@ export default {
         const goLinks = await makeProtectedLinks(db, feed.offers, feedS1, identityKey);
         feed.offers.forEach((o, i) => { o.goLink = goLinks[i] || ""; });
       }
-      let offerUrl = feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
+      let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
       return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks }), { headers });
