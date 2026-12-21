@@ -1117,10 +1117,10 @@ function shieldBlockedPage(detail) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="origin">
-<title>GiftCash Shield — Blocked</title>
+<title>Bullet Shield — Blocked</title>
 <meta name="robots" content="noindex,nofollow">
 <style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
-<div class="expired"><h1>🛡️ Offer blocked by GiftCash Shield</h1>
+<div class="expired"><h1>🛡️ Offer blocked by Bullet Shield</h1>
 <p>${escHtml(detail || "A protection check failed. Turn off VPN/proxy and try again from the GiftCash page.")}</p>
 <a href="/">← Back to GiftCash</a></div>
 </body></html>`;
@@ -1228,7 +1228,7 @@ function runShield(link,name){
  fill=document.getElementById('shieldFill'),cont=document.getElementById('shieldContinue'),
  icon=document.getElementById('shieldIcon');
  card.classList.remove('ok','blocked','redirecting');badge.className='shieldBadge run';badge.textContent='● Checking';
- title.textContent='Checking your device…';
+ title.textContent='Bullet Shield Activated — checking your device…';
  sub.textContent='Offer: '+(name||'Offer')+' — real checks on this device and browser before it opens.';
  cont.disabled=true;cont.textContent='Checking…';
  var checks=shieldChecks();
@@ -1246,7 +1246,7 @@ function runShield(link,name){
        if(!out.j||!out.j.ok){
          failed=1;card.classList.remove('ok','redirecting');card.classList.add('blocked');
          badge.className='shieldBadge block';badge.textContent='● Blocked';
-         title.textContent='Offer blocked by GiftCash Shield';
+         title.textContent='Offer blocked by Bullet Shield';
          sub.textContent=(out.j&&out.j.detail)||'Server protection check failed. Turn off VPN/proxy and try again.';
          cont.disabled=true;cont.textContent='Blocked';
          icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9.5 9.5 5 5m0-5-5 5"/></svg>';
@@ -1257,7 +1257,7 @@ function runShield(link,name){
        verified();
      }).catch(function(){
        failed=1;card.classList.add('blocked');badge.className='shieldBadge block';badge.textContent='● Blocked';
-       title.textContent='Offer blocked by GiftCash Shield';
+       title.textContent='Offer blocked by Bullet Shield';
        sub.textContent='Server protection check could not finish. Check your connection and try again.';
        cont.disabled=true;cont.textContent='Blocked';
      });
@@ -1276,8 +1276,8 @@ function runShield(link,name){
  }
  function verified(){
      card.classList.add('ok');card.classList.add('redirecting');
-     badge.className='shieldBadge pass';badge.textContent='● Verified';
-     title.textContent=warned>0?'Checks passed with warnings':'✅ All checks passed';
+     badge.className='shieldBadge pass';badge.textContent='● Bullet Shield Verified';
+     title.textContent=warned>0?'Bullet Shield: checks passed with warnings':'✅ Bullet Shield Activated — all checks passed';
      cont.disabled=false;
      icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4"/></svg>';
      var left=warned>0?5:3;
@@ -1329,11 +1329,11 @@ function shieldOverlayHtml(country, mode = "overlay", open = false) {
   return `<div class="shieldOverlay${open ? " open" : ""}" id="shieldOverlay" role="dialog" aria-modal="true" aria-labelledby="shieldTitle" data-mode="${mode}" data-cc="${escAttr(vc ? vc.code : "")}" data-country="${escAttr(vc ? vc.flag + " " + vc.name : "")}">
 <div class="shieldCard" id="shieldCard">
 <div class="shieldTop"><div class="shieldMark"><svg width="25" height="25" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4"/></svg></div>
-<div class="shieldBrand"><small>GIFTCASH SHIELD</small><b>Protected Offer Link</b></div>
+<div class="shieldBrand"><small>🛡️ BULLET SHIELD</small><b>Bullet Shield Activated</b></div>
 <span class="shieldBadge run" id="shieldBadge">● Checking</span></div>
 <div class="shieldHero">
 <div class="shieldIcon" id="shieldIcon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M12 8v5"/><circle cx="12" cy="16.4" r=".6" fill="#fbbf24"/></svg></div>
-<h3 id="shieldTitle">Checking your device…</h3>
+<h3 id="shieldTitle">Bullet Shield Activated — checking your device…</h3>
 <p id="shieldSub">Real checks on this device and browser before the offer opens. Nothing is faked — if a check fails, the offer stays blocked.</p>
 </div>
 <div class="shieldProg"><span id="shieldCount">0 of 9 checks passed</span><b id="shieldPct">0%</b></div>
@@ -1354,7 +1354,7 @@ const SHIELD_CSS = `
 @keyframes shieldGlow{0%,100%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.3),0 0 30px rgba(34,197,94,.25)}50%{box-shadow:0 28px 70px rgba(0,0,0,.6),0 0 0 1px rgba(74,222,128,.55),0 0 54px rgba(34,197,94,.45)}}
 .shieldTop{display:flex;align-items:center;gap:12px}
 .shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
-.shieldBrand{flex:1;min-width:0}.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}.shieldBrand b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
+.shieldBrand{flex:1;min-width:0}.shieldBrand small{display:inline-block;font-size:13px;font-weight:950;letter-spacing:1.6px;color:#04160a;background:linear-gradient(135deg,#4ade80,#22d3ee);padding:4px 10px;border-radius:999px;box-shadow:0 0 18px rgba(74,222,128,.55)}.shieldBrand b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
 .shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
 .shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
 .shieldBadge.pass{color:#bbf7d0;border-color:rgba(74,222,128,.6);background:rgba(20,83,45,.55)}
@@ -1403,7 +1403,7 @@ function shieldPage({ token, name, country }) {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="origin">
-<title>GiftCash Shield — Protected Offer Link</title>
+<title>Bullet Shield — Protected Offer Link</title>
 <meta name="robots" content="noindex,nofollow">
 <style>${SHIELD_CSS}</style></head><body>
 ${shieldOverlayHtml(country, "page", true)}
@@ -1419,7 +1419,7 @@ function shieldExpiredPage() {
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="referrer" content="origin">
-<title>GiftCash Shield — Link Expired</title>
+<title>Bullet Shield — Link Expired</title>
 <style>${SHIELD_CSS}.expired{max-width:520px;margin:12vh auto;padding:28px 24px;text-align:center;background:linear-gradient(180deg,#101f3d,#0a1428);border:1px solid rgba(248,113,113,.4);border-radius:22px}.expired h1{font-size:22px;margin:0 0 10px}.expired p{color:#a9bde0;line-height:1.65}.expired a{display:inline-block;margin-top:16px;padding:14px 26px;border-radius:13px;background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;font-weight:950;text-decoration:none}</style></head><body>
 <div class="expired"><h1>🛡️ This protected link has expired</h1>
 <p>Offer links stay valid for 7 days. Go back to GiftCash and open the offer again to get a fresh protected link.</p>
@@ -1698,7 +1698,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 .shieldTop{display:flex;align-items:center;gap:12px}
 .shieldMark{width:48px;height:48px;border-radius:15px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 28px rgba(34,197,94,.35);flex:0 0 48px}
 .shieldBrand{flex:1;min-width:0}
-.shieldBrand small{display:block;font-size:11px;font-weight:950;letter-spacing:1.6px;color:#4ade80}
+.shieldBrand small{display:inline-block;font-size:13px;font-weight:950;letter-spacing:1.6px;color:#04160a;background:linear-gradient(135deg,#4ade80,#22d3ee);padding:4px 10px;border-radius:999px;box-shadow:0 0 18px rgba(74,222,128,.55)}
 .shieldBrand b{display:block;font-size:16px;line-height:1.2;white-space:nowrap}
 .shieldBadge{flex:0 0 auto;font-size:12px;font-weight:950;padding:7px 13px;border-radius:999px;border:1px solid rgba(148,184,255,.4);color:#dbeafe;background:rgba(15,28,56,.8)}
 .shieldBadge.run{color:#fde68a;border-color:rgba(251,191,36,.55)}
@@ -2395,7 +2395,7 @@ ${gate || ownPage ? "" : `<section class="warning"><div class="warnHead">⚠️ 
 <div class="sheetReward"><span>Your reward</span><b id="popReward"></b></div>
 <div class="popCopyRow"><button type="button" class="popCopy" id="popCopy">🔗 Copy Link</button></div>
 <button type="button" class="start" id="popStart">Start Offer →</button>
-<div class="sheetNote">🛡️ Protected by <b>GiftCash Shield</b> — a quick device &amp; country check runs before the offer opens. Complete the steps exactly as described so your reward can be verified.</div>
+<div class="sheetNote">🛡️ Protected by <b>Bullet Shield</b> — a quick device &amp; country check runs before the offer opens. Complete the steps exactly as described so your reward can be verified.</div>
 </div></div>
 ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
 <div class="sheet authSheet">

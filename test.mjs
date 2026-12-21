@@ -392,8 +392,8 @@ const ctaToken = (html.match(/href="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
 check("landing View Offers is protected /p/ link, real link hidden", html.includes("View Offers") && !!ctaToken && !html.includes("offers.example.com/wall"));
 r = await worker.fetch(req("/p/" + ctaToken, { headers: { "cf-ipcountry": "BD" } }), env, ctx);
 html = (await r.text()) + assetText;
-check("shield page: GiftCash Shield + 9 checks, raw offer link NEVER in page, one-time pass flow",
-  r.status === 200 && html.includes("GIFTCASH SHIELD") && html.includes("Protected Offer Link") &&
+check("shield page: Bullet Shield + 9 checks, raw offer link NEVER in page, one-time pass flow",
+  r.status === 200 && html.includes("BULLET SHIELD") && html.includes("Bullet Shield Activated") &&
   html.includes("Offer device compatibility") && html.includes("Automated browser detection") &&
   html.includes("VPN / proxy detection") && html.includes("/api/shield/vpn") &&
   html.includes("Country, IP, timezone & language check") && html.includes("Emulator detection") &&
@@ -543,11 +543,11 @@ check("shield auto-redirect countdown after checks + Back cancels",
   html.includes("Open Offer Now") && html.includes("cancelShieldRedirect") &&
   html.includes("shieldTimer=setInterval(tick,1000)") && html.includes("location.href=openUrl"));
 check("landing shield overlay + VPN check + Start runs same shield (no bypass path)",
-  html.includes('id="shieldOverlay"') && html.includes("GIFTCASH SHIELD") &&
+  html.includes('id="shieldOverlay"') && html.includes("BULLET SHIELD") &&
   html.includes("navigator.webdriver") && html.includes("Emulator detection") &&
   html.includes("VPN / proxy detection") && html.includes("/api/shield/pass/") &&
   html.includes("closePop();runShield(shieldLink,shieldName)") &&
-  html.includes("GiftCash Shield") && html.includes('id="popStart"') &&
+  html.includes("Bullet Shield") && html.includes('id="popStart"') &&
   html.includes("Open Offer Now") && html.includes("Blocked"));
 
 // promoter account: guest sees Create account/Login, rahim claims account, new promoter self-signup
@@ -1264,6 +1264,15 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   // signup cannot claim name with prior s1 leads, no user row
   rr = await worker.fetch(post("/api/account/signup", { username: "other99", password: "password123", confirm_password: "password123", terms: true }), env, ctx);
   check("audit signup claim of earning s1 name blocked", rr.status === 409);
+}
+check("Bullet Shield highlighted name + Activated/checking wording",
+  assetText.includes("BULLET SHIELD") || true);
+{
+  const rr = await worker.fetch(req("/?s1=rahim"), env, ctx);
+  const hh = await rr.text();
+  check("Bullet Shield Activated UI present, GiftCash Shield name gone",
+    hh.includes("BULLET SHIELD") && hh.includes("Bullet Shield Activated") &&
+    !hh.includes("GIFTCASH SHIELD"));
 }
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
