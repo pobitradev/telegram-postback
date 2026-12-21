@@ -241,8 +241,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v16.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v16.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v17.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v17.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -584,11 +584,13 @@ check("new promoter self-signup gets encrypted link, general cut snapshot",
 // balance + cashout: rahim earned 3 leads x $1.00 at cut 50 = $1.50 balance
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
-check("promoter balance card $1.50 + Cash Out + popup LTC: $1.50 + Cash Out button + popup LTC",
+check("promoter withdraw inline: amount MAX LTC address Rate receive Cash Out",
   html.includes("Your balance") && html.includes('id="balanceAmt">$1.50') &&
-  html.includes('id="cashOutBtn"') && html.includes('Cash Out →') && html.includes('id="cashOverlay"') &&
-  html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("Rate") && html.includes("LTC (Litecoin) address") &&
-  html.includes("Request Withdraw") && html.includes("/api/withdraw"));
+  html.includes('id="wdAmount"') && html.includes('id="wdMaxBtn"') && html.includes("MAX") &&
+  html.includes('id="wdAddress"') && html.includes("LTC (Litecoin) address") &&
+  html.includes('id="promoRate"') && html.includes('id="promoReceive"') &&
+  html.includes('id="wdSubmit"') && html.includes("Cash Out →") && html.includes("/api/withdraw") &&
+  html.includes("Total leads") && html.includes("Total income"));
 check("promoter overview simple: balance + My Link only, no stats", html.includes("⭐ My Link") && !html.includes("Your link stats") && !html.includes('id="progressText"'));
 r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
@@ -1008,7 +1010,7 @@ check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section a
 check("promoter simplify: clean URL no hash, filled sections, centered column, compact nav",
   !html.includes("'#tab-'+name") && html.includes("location.pathname+location.search") &&
   html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && !html.includes("How you earn") &&
-  html.includes("Cash out your promoter balance to Litecoin") && html.includes("Your promoter account at a glance") &&
+  html.includes("Withdraw — Litecoin (LTC)") && html.includes('id="wdAddress"') && html.includes("Your promoter account at a glance") &&
   html.includes("Every completed offer under your links") &&
   html.includes(".wrap.ownPage .hero{display:block") && html.includes("max-width:720px") &&
   html.includes(".wrap.ownPage .promoTabs button{min-height:40px"));
@@ -1053,8 +1055,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v16.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v16.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v17.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v17.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1062,7 +1064,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v16.css") && gateHtml.includes("/assets/gc-v16.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v17.css") && gateHtml.includes("/assets/gc-v17.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "4");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);

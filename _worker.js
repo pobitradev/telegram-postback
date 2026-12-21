@@ -1418,7 +1418,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v16.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v17.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1716,6 +1716,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade
 @media(min-width:760px){.wrap.ownPage .offers{grid-template-columns:repeat(2,1fr)}.wrap.ownPage .offers.listView{grid-template-columns:1fr}}
 @media(max-width:899px){.wrap.ownPage .promoTabs{max-width:none;margin:0}.wrap.ownPage .promoTabs button{min-height:50px;font-size:10px}.wrap.ownPage .promoTabs button svg{width:19px;height:19px;flex-basis:19px}.wrap.ownPage{padding-bottom:calc(84px + env(safe-area-inset-bottom))}}
 .exploreBox{margin-top:16px;text-align:left}.exploreRow{display:flex;gap:8px;flex-wrap:wrap}.exploreRow input{flex:1 1 170px;min-height:46px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(8,16,36,.7);color:#eef4ff;padding:0 13px;font:inherit}.exploreRow select{min-height:46px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:#0d1a38;color:#eef4ff;padding:0 10px;font:inherit}.exploreRow button{min-height:46px;border:0;border-radius:12px;padding:0 18px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:900;cursor:pointer}.exploreList{display:none;margin-top:8px;max-height:240px;overflow:auto;border:1px solid rgba(148,184,255,.3);border-radius:12px;background:#0a1530}.exploreList button{display:flex;width:100%;gap:9px;align-items:center;background:none;border:0;color:#eef4ff;padding:11px 13px;font:inherit;cursor:pointer;text-align:left}.exploreList button:hover{background:rgba(74,222,128,.12)}.exploreResults{margin-top:12px;display:grid;gap:9px}.exploreOffer{display:flex;gap:11px;align-items:flex-start;background:rgba(8,16,36,.55);border:1px solid rgba(148,184,255,.22);border-radius:14px;padding:11px}.exploreOffer img{width:52px;height:52px;border-radius:11px;object-fit:cover;flex:0 0 52px;background:#16264d}.exploreOffer b{display:block}.exploreOffer small{color:#9db4dd;line-height:1.45}.explorePay{margin-left:auto;text-align:right;color:#4ade80;font-weight:950;white-space:nowrap}.explorePay small{display:block;color:#9db4dd;font-weight:600}
+.ovStats{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.ovStat{background:rgba(9,17,36,.62);border:1px solid rgba(148,184,255,.2);border-radius:14px;padding:13px}.ovStat small{display:block;color:#8fa5cc;font-size:11px;font-weight:900;text-transform:uppercase;letter-spacing:.5px}.ovStat b{display:block;margin-top:5px;font-size:22px;color:#4ade80}.wdForm{margin-top:6px}.wdForm .cashField:first-child{margin-top:8px}
 `;
 const LANDING_JS = `(function(){var g=document.getElementById('offersGrid'),bG=document.getElementById('viewGrid'),bL=document.getElementById('viewList');if(!g||!bG||!bL)return;
 function setView(v){var list=v==='list';g.classList.toggle('listView',list);bG.classList.toggle('on',!list);bL.classList.toggle('on',list);try{localStorage.setItem('gc_view',v);}catch(e){}}
@@ -2004,7 +2005,11 @@ function loadCashRate(){
 function loadPromoRate(){
   var rateEl=document.getElementById('promoRate'),recEl=document.getElementById('promoReceive');
   if(!rateEl||!pc||!pc.dataset.own)return;
-  var amount=Number(pc.dataset.balance||0);
+  var bal=Number(pc.dataset.balance||0);var amtEl=document.getElementById('wdAmount');
+  var amount=amtEl&&Number(amtEl.value)>0?Math.min(bal,Number(amtEl.value)):bal;
+  var after=document.getElementById('wdAfter');if(after)after.textContent=fmtMoney(Math.max(0,bal-amount));
+  var wdb=document.getElementById('wdBalance');if(wdb)wdb.textContent=fmtMoney(bal);
+  var ws=document.getElementById('wdSubmit');if(ws)ws.disabled=!(bal>0&&amount>0&&amount<=bal);
   fetch('/api/ltc-rate?amount='+encodeURIComponent(amount),{headers:{accept:'application/json'}})
   .then(function(r){return r.json();}).then(function(d){
     if(d&&d.rate>0){rateEl.textContent='$'+Number(d.rate).toFixed(2)+' / LTC';
@@ -2013,6 +2018,24 @@ function loadPromoRate(){
   }).catch(function(){rateEl.textContent='—';});
 }
 loadPromoRate();setInterval(loadPromoRate,60000);
+var wdAmt=document.getElementById('wdAmount');if(wdAmt)wdAmt.addEventListener('input',loadPromoRate);
+var wdMax=document.getElementById('wdMaxBtn');if(wdMax)wdMax.addEventListener('click',function(){var a=document.getElementById('wdAmount');if(a&&pc)a.value=Number(pc.dataset.balance||0).toFixed(2);loadPromoRate();});
+var wdSub=document.getElementById('wdSubmit');if(wdSub)wdSub.addEventListener('click',function(){
+  var msg=document.getElementById('wdMsg');var address=document.getElementById('wdAddress').value.trim();
+  var amount=Number(document.getElementById('wdAmount').value||0);var bal=Number(pc?pc.dataset.balance:0);
+  if(!(amount>0)){msg.textContent='Enter an amount.';msg.className='cashMsg err';return;}
+  if(amount>bal){msg.textContent='Amount is more than your balance.';msg.className='cashMsg err';return;}
+  if(!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';document.getElementById('wdAddress').focus();return;}
+  var btn=this;btn.disabled=true;msg.textContent='Sending request…';msg.className='cashMsg';
+  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:pc?pc.dataset.s1:'',p:pc?pc.dataset.p:'',ltc_address:address,visitor_id:gcVisitorId,amount:amount})})
+  .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+  .then(function(x){btn.disabled=false;
+    if(!x.ok){msg.textContent=x.d.error||'Request failed — try again.';msg.className='cashMsg err';return;}
+    setBalance(x.d.balance,x.d.pending,x.d.coins,false);
+    msg.textContent='✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
+    document.getElementById('wdAddress').value='';var a=document.getElementById('wdAmount');if(a)a.value=Number(x.d.balance||0).toFixed(2);loadPromoRate();
+  }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
+});
 function closeCash(){cashOverlay.classList.remove('open');document.body.style.overflow='';}
 var cashBtn=document.getElementById('cashOutBtn');
 if(cashBtn)cashBtn.addEventListener('click',function(){
@@ -2105,7 +2128,7 @@ if(pc){
         var set=function(id,v){var e=document.getElementById(id);if(e)e.textContent=v;};
         set('statTotalLeads',(d.total_leads||0)+' leads');set('statCompleted',d.total_leads||0);
         set('statToday',d.today_leads||0);set('statVisitors',d.unique_visitors||0);
-        set('statVisitorEarned',fmtMoney(d.visitor_earned||0));
+        set('statVisitorEarned',fmtMoney(d.visitor_earned||0));set('ovTotalLeads',d.total_leads||0);if(d.earned!==undefined)set('ovTotalIncome',fmtMoney(d.earned));
       }else{
         var done=d.completed||0,maxO=d.max_offers||2,minC=d.min_coins||500,earnC=d.earned_coins||0;
         var pt=document.getElementById('progressText');if(pt)pt.textContent=Math.min(done,maxO)+'/'+maxO+' offers';
@@ -2163,13 +2186,18 @@ ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link, token: l.token }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
 ${ownPage ? `<div id="overviewBox">
-<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Your share <b>${escHtml(adminCut)}%</b> — 100% of it comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div></div>
+<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Your share <b>${escHtml(adminCut)}%</b> — 100% of it comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
 </div>
 <div id="withdrawBox" style="display:none">
-<div class="secHead"><h2>💸 Withdraw</h2><p>Cash out your promoter balance to Litecoin (LTC). No minimum — withdraw any amount up to your balance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
-<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
-<div class="miniSteps"><div><b>1.</b> Tap Cash Out and enter amount + your LTC address.</div><div><b>2.</b> Rate is shown before you confirm — that exact LTC amount is locked.</div><div><b>3.</b> Admin checks and sends payment. Pending requests show here.</div></div>
+<div class="secHead"><h2>💸 Withdraw — Litecoin (LTC)</h2><p>No minimum — withdraw any amount up to your balance.</p></div>
+<div class="wdForm">
+<div class="cashField"><label>Amount (USD)</label><div class="amountRow"><input id="wdAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${bal}"><button type="button" class="maxBtn" id="wdMaxBtn">MAX</button></div></div>
+<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="wdAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
+<div class="infoRows"><div class="infoRow"><span>Available balance</span><b id="wdBalance">$${bal}</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Balance after</span><b id="wdAfter">$0.00</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
+<button type="button" class="cashOutBtn" id="wdSubmit" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
+<div class="cashMsg" id="wdMsg"></div>
+<div class="progressSub">Admin checks and sends payment to your LTC address. The Rate above is locked when you request.</div>
+</div>
 </div>
 <div class="historyCard" id="historyCard" style="display:none">
 <div class="secHead"><h2>🕘 History</h2><p>Every completed offer under your links — offer, source link, country, date and what you earned. Tap a row for details.</p></div>
@@ -2228,8 +2256,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v16.css">
-<link rel="preload" as="script" href="/assets/gc-v16.js">
+<link rel="stylesheet" href="/assets/gc-v17.css">
+<link rel="preload" as="script" href="/assets/gc-v17.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2301,7 +2329,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v16.js" defer></script>
+<script src="/assets/gc-v17.js" defer></script>
 </body></html>`;
 }
 
@@ -2774,7 +2802,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v16.css" || url.pathname === "/assets/gc-v16.js") {
+    if (url.pathname === "/assets/gc-v17.css" || url.pathname === "/assets/gc-v17.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
