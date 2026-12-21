@@ -160,7 +160,7 @@ async function rateLimit(db, key, limit) {
     ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count`).bind(bucket).first().catch(() => null);
   const count = row ? Number(row.count) || 1 : 1;
   if (Math.random() < 0.02) {
-    await db.prepare(`DELETE FROM rate WHERE bucket < ?`).bind(`${key}:${minute - 5}`).run().catch(() => {});
+    await db.prepare(`DELETE FROM rate WHERE bucket LIKE ? AND bucket < ?`).bind(`${key}:%`, `${key}:${minute - 5}`).run().catch(() => {});
   }
   return count <= limit;
 }
@@ -612,7 +612,7 @@ async function handlePostback(request, env, ctx, url) {
     s1: q("s1", 128),
     s2: q("s2", 128),
     click_id: q("click_id", 64),
-    status: q("status", 8),
+    status: q("status", 32),
     source: q("source", 64),
     unix_ts: q("unix", 20),
     ip: q("ip", 64),
@@ -726,7 +726,9 @@ function normalizeOffers(raw) {
     if (!imgRaw) { const arr = pickField(o, ["creatives","images","banners"]); const first = Array.isArray(arr) ? arr[0] : null;
       imgRaw = first && typeof first === "object" ? pickField(first, ["url","src","href","image"]) : first; }
     let img = cap(imgRaw, 800); if (img.startsWith("//")) img = "https:" + img; if (/^http:\/\//i.test(img)) img = "https://" + img.slice(7);
+    const oid = cap(pickField(o, ["offer_id","id","campaign_id","offerId"]) || "", 80).trim();
     out.push({
+      key: oid ? "id:" + oid : "name:" + name.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim(),
       name, link,
       payout: Math.max(0, Math.min(10000, parseFloat(pickField(o, ["payout", "amount", "reward", "price"])) || 0)),
       image: /^https:\/\//i.test(img) ? img : "",
@@ -790,6 +792,14 @@ async function fetchAdblueOffers(db, { s1 = "", s2 = "", ip = "", ua = "" } = {}
 // country list when the feed provides one. Offers whose country list does
 // not include the selected country are dropped. Links are stripped here —
 // preview can never start an offer. No fake IP, no VPN spoofing.
+// ---- Admin boosted/pinned offers: shown first on visitor page, in order ----
+async function getBoosted(db){try{const v=JSON.parse(await getSetting(db,"boosted_offers")||"[]");
+ return Array.isArray(v)?v.filter(x=>x&&x.key).slice(0,20).map(x=>({key:cap(x.key,120),name:cap(x.name||"",200)})):[];}catch{return[];}}
+function applyBoost(offers,boosted){if(!boosted.length)return offers;
+ const rank=new Map(boosted.map((b,i)=>[b.key,i]));
+ return offers.map((o,i)=>({...o,boosted:rank.has(o.key),boost_order:rank.has(o.key)?rank.get(o.key):null,_i:i}))
+  .sort((a,b)=>(a.boosted&&b.boosted)?a.boost_order-b.boost_order:a.boosted?-1:b.boosted?1:a._i-b._i)
+  .map(({_i,...o})=>o);}
 const previewCache = new Map();
 const PREVIEW_UA = {
   android: "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36",
@@ -826,7 +836,7 @@ async function fetchPreviewOffers(db, country, device = "android") {
       }
       return true;
     }).sort((a, b) => b.payout - a.payout).slice(0, 500)
-      .map(o => ({ name: o.name, payout: o.payout, image: o.image, requirement: o.requirement,
+      .map(o => ({ key: o.key, name: o.name, payout: o.payout, image: o.image, requirement: o.requirement,
         category: o.category, device: o.device || dev, countries: o.countries || [] }));
     const value = { configured: true, offers, verified };
     if (previewCache.size > 200) previewCache.clear();
@@ -1321,8 +1331,8 @@ const SHIELD_CSS = `
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 `;
 function shieldPage({ token, name, country }) {
-  const safeLink = JSON.stringify("/p/" + String(token || ""));
-  const safeName = JSON.stringify(cap(name || "Offer", 160));
+  const safeLink = JSON.stringify("/p/" + String(token || "")).replace(/</g, "\\u003c");
+  const safeName = JSON.stringify(cap(name || "Offer", 160)).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1397,7 +1407,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v11.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v13.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1525,14 +1535,14 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px;white-space:nowrap}
 .headRight{display:inline-flex;align-items:center;gap:9px}
 .viewToggle{display:inline-flex;background:rgba(15,28,56,.8);border:1px solid rgba(148,184,255,.35);border-radius:999px;padding:3px;gap:2px}
-.vtBtn{display:grid;place-items:center;width:34px;height:30px;border:0;border-radius:999px;background:transparent;color:#9db0d6;cursor:pointer}
+.vtBtn{display:grid;place-items:center;width:40px;height:38px;border:0;border-radius:999px;background:transparent;color:#9db0d6;cursor:pointer}
 .vtBtn.on{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 6px 16px rgba(34,197,94,.4)}
 .offers.listView{grid-template-columns:1fr}
 .offers.listView .offer{flex-direction:row}
 .offers.listView .cover{flex:0 0 132px;aspect-ratio:auto;min-height:104px}
 .offers.listView .catChip{display:none}
 .offers.listView .flagChip{left:8px;right:auto;top:8px;padding:3px 8px;font-size:11px}
-.offers.listView .rewardBadge{left:8px;right:auto;bottom:8px;font-size:12px;padding:5px 9px;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.offers.listView .rewardBadge{left:8px;right:auto;bottom:8px;font-size:12px;padding:5px 9px;white-space:nowrap}.offers.listView .rewardBadge small{display:none}
 .offers.listView .oname{min-height:0}
 @media(max-width:400px){.offers.listView .cover{flex-basis:104px}}
 .offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;align-items:stretch}
@@ -1668,7 +1678,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 button.start{width:100%;border:0;cursor:pointer;font:inherit}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
 @media(min-width:900px){.wrap{padding:22px 28px 38px}.wrap>nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
-@media(min-width:980px){.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
+@media(min-width:980px){.wrap:has(.gateCard) .hero{display:block;text-align:center}.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
 @media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
 
@@ -2061,42 +2071,6 @@ if(pc){
   }
   setInterval(pollProgress,5000);
 }
-(function(){
- var box=document.getElementById('exploreBox');if(!box)return;
- var COUNTRIES=[["US","United States"],["GB","United Kingdom"],["CA","Canada"],["AU","Australia"],["DE","Germany"],["FR","France"],["BD","Bangladesh"],["IN","India"],["PK","Pakistan"],["ID","Indonesia"],["PH","Philippines"],["BR","Brazil"],["MX","Mexico"],["NG","Nigeria"],["KE","Kenya"],["ZA","South Africa"],["EG","Egypt"],["TR","Türkiye"],["AE","UAE"],["SA","Saudi Arabia"],["ES","Spain"],["IT","Italy"],["NL","Netherlands"],["PL","Poland"],["SE","Sweden"],["NO","Norway"],["DK","Denmark"],["FI","Finland"],["IE","Ireland"],["NZ","New Zealand"],["SG","Singapore"],["MY","Malaysia"],["TH","Thailand"],["VN","Vietnam"],["JP","Japan"],["KR","South Korea"],["NP","Nepal"],["LK","Sri Lanka"],["MM","Myanmar"],["KH","Cambodia"],["GH","Ghana"],["TZ","Tanzania"],["UG","Uganda"],["MA","Morocco"],["DZ","Algeria"],["IQ","Iraq"],["UZ","Uzbekistan"],["KZ","Kazakhstan"],["RO","Romania"],["PT","Portugal"],["GR","Greece"],["CZ","Czechia"],["HU","Hungary"],["CH","Switzerland"],["AT","Austria"],["BE","Belgium"],["AR","Argentina"],["CL","Chile"],["CO","Colombia"],["PE","Peru"]];
- function flag(cc){return String.fromCodePoint.apply(null,cc.split('').map(function(c){return 127397+c.charCodeAt(0);}));}
- function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
- var page=1,pages=1;var input=document.getElementById('exploreSearch'),list=document.getElementById('exploreList'),
-     dev=document.getElementById('exploreDevice'),btn=document.getElementById('exploreBtn'),
-     out=document.getElementById('exploreResults'),note=document.getElementById('exploreNote'),sel='US';
- function renderList(q){q=(q||'').toLowerCase();var rows=COUNTRIES.filter(function(c){return !q||c[1].toLowerCase().indexOf(q)>-1||c[0].toLowerCase()===q;});
-  list.innerHTML=rows.map(function(c){return '<button type="button" data-cc="'+c[0]+'"><span>'+flag(c[0])+'</span><b>'+esc(c[1])+'</b><small>'+c[0]+'</small></button>';}).join('')||'<button type="button" disabled>No country found</button>';
-  list.style.display='block';}
- input.addEventListener('focus',function(){renderList('');});
- input.addEventListener('input',function(){renderList(input.value);});
- list.addEventListener('click',function(e){var b=e.target.closest('button[data-cc]');if(!b)return;sel=b.dataset.cc;
-  var c=COUNTRIES.filter(function(x){return x[0]===sel;})[0];input.value=flag(sel)+' '+c[1]+' ('+sel+')';list.style.display='none';load();});
- document.addEventListener('click',function(e){if(!box.contains(e.target))list.style.display='none';});
- function load(append){if(!append)page=1;btn.disabled=true;if(!append){out.innerHTML='<div class="progressNote">Loading offers…</div>';note.textContent='';}
-  var q=document.getElementById('exploreQ').value,ty=document.getElementById('exploreType').value,so=document.getElementById('exploreSort').value;
-  fetch('/api/offers/preview?country='+encodeURIComponent(sel)+'&device='+encodeURIComponent(dev.value)+'&q='+encodeURIComponent(q)+'&type='+encodeURIComponent(ty)+'&sort='+encodeURIComponent(so)+'&page='+page+'&per_page=20',{headers:{accept:'application/json'}})
-  .then(function(r){return r.json();}).then(function(d){btn.disabled=false;
-   if(d.error){out.innerHTML='<div class="progressNote">'+esc(d.error)+'</div>';return;}
-   pages=d.pages||1;
-   var typeSel=document.getElementById('exploreType'),cur=typeSel.value;
-   typeSel.innerHTML='<option value="">All types</option>'+(d.types||[]).map(function(t){return '<option'+(t===cur?' selected':'')+'>'+esc(t)+'</option>';}).join('');
-   note.textContent='👁️ View only — offers cannot be opened here. Showing '+(d.offers?d.offers.length:0)+' of '+(d.total||0)+' offers. '+(d.note||'');
-   var more=document.getElementById('exploreMore');more.style.display=page<pages?'block':'none';
-   if(!d.offers||!d.offers.length){if(!append)out.innerHTML='<div class="progressNote">No offers match for '+esc(d.country.name)+'.</div>';return;}
-   var html=d.offers.map(function(o){return '<div class="exploreOffer">'+(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer">':'<img alt="">')
-    +'<div><b>'+esc(o.name)+'</b><small>'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'Complete the offer steps.')+'</small></div>'
-    +'<div class="explorePay">$'+Number(o.pool).toFixed(2)+'<small>after Admin cut '+Number(d.cut_percent||100)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</small></div></div>';}).join('');
-   if(append)out.insertAdjacentHTML('beforeend',html);else out.innerHTML=html;
-  }).catch(function(){btn.disabled=false;out.innerHTML='<div class="progressNote">Connection failed — try again.</div>';});}
- document.getElementById('exploreMore').addEventListener('click',function(){if(page<pages){page++;load(true);}});
- ['exploreQ','exploreType','exploreSort'].forEach(function(id){document.getElementById(id).addEventListener('change',function(){load();});});
- btn.addEventListener('click',function(){load();});
-})();
 `;
 function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [] } = {}) {
   const visitorCountry = countryInfo(country);
@@ -2187,7 +2161,9 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   const tickDur = Math.max(18, ticker.length * 7);
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => t.id || "")))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
   const offersLocked = !ownPage && progress && !!progress.locked;
-  let body;
+  let body = "";
+  if (ownPage) { /* Promoter dashboard: NO offers anywhere — offers only via own promote link. */ }
+  else
   if (offers.length) {
     const rows = offers.map((o, i) => {
       const rewardUsd = o.payout > 0 ? (visitorMode ? (o.payout * cutPercent / 100) : Number(displayPayout(String(o.payout), cutPercent))) : 0;
@@ -2200,7 +2176,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
         ? `<img class="coverImg" src="${escAttr(o.image)}" alt="${escAttr(o.name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentNode.classList.add('noImg');this.remove()">`
         : "";
       return `<button type="button" class="offer${offersLocked ? " lockedOffer" : ""}" ${offersLocked ? "disabled aria-disabled=\"true\"" : ""} data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(offersLocked ? "" : (o.goLink || ""))}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
-<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : rewardHtml}</span></span>
+<span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${o.boosted ? "🚀 Boosted" : escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : rewardHtml}</span></span>
 <span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
 </button>`;
     }).join("\n");
@@ -2222,18 +2198,18 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v11.css">
-<link rel="preload" as="script" href="/assets/gc-v11.js">
+<link rel="stylesheet" href="/assets/gc-v13.css">
+<link rel="preload" as="script" href="/assets/gc-v13.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
-${gate ? "" : tickerHtml}
+${gate || ownPage ? "" : tickerHtml}
 <section class="hero">
 <h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : ownPage && account ? `Hi, ${escHtml(account.username)} 👋` : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>${ownPage ? `<p class="lead" style="font-size:14px">Your promoter dashboard — balance, links, history and withdraw, all in one place.</p>` : ""}
 ${chip}
 ${gate ? "" : progressCard}
 </section>
 ${body}
-${gate ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
+${gate || ownPage ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning — read before you start</div>
 <ul>
 <li><b>No VPN or proxy</b> — turn them off before opening any offer.</li>
 <li><b>No bots or automation</b> — complete every step yourself, by hand.</li>
@@ -2287,7 +2263,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v11.js" defer></script>
+<script src="/assets/gc-v13.js" defer></script>
 </body></html>`;
 }
 
@@ -2322,7 +2298,7 @@ button:active{transform:scale(.98)}
 .row{display:flex;gap:10px;flex-wrap:wrap}.row button{flex:1}
 .linkbox{background:rgba(9,17,36,.85);border:1px dashed #2c3d66;border-radius:12px;padding:13px;word-break:break-all;font-size:13px;line-height:1.65}
 .msg{margin-top:12px;font-size:14px;min-height:20px}.ok{color:#4ade80}.err{color:#f87171}
-.tableWrap{overflow-x:auto;margin-top:6px}
+.tableWrap{overflow-x:auto;margin-top:6px;-webkit-overflow-scrolling:touch}@media(max-width:700px){table{min-width:0}th,td{padding:8px 6px;font-size:12.5px}th:nth-child(6),td:nth-child(6){max-width:110px}}
 table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
 td,th{padding:10px 7px;border-bottom:1px solid rgba(148,184,255,.16);text-align:left;vertical-align:top}
 th{color:#8fa5cc;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
@@ -2481,7 +2457,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 
   <div class="card" id="exploreCard">
     <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><span style="font-size:19px">🌍</span></div><h2>Explore offers by country</h2></div>
-    <div class="sub">View-only catalog — see which country pays more. Offers cannot be opened here. Sorted by payout, highest first.</div>
+    <div class="sub">View-only catalog — see which country pays more. Offers cannot be opened here. 🚀 Boost an offer and it shows first on the visitor page.</div>
     <label>Country</label>
     <div class="row"><input id="adminExploreSearch" type="search" placeholder="🇺🇸 United States (US) — tap to search…" autocomplete="off" style="flex:1">
     <select id="adminExploreDevice"><option value="android">Android</option><option value="ios">iPhone</option><option value="desktop">Desktop</option></select>
@@ -2491,6 +2467,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <select id="adminExploreType"><option value="">All types</option></select>
     <select id="adminExploreSort"><option value="payout_desc">Payout high → low</option><option value="payout_asc">Payout low → high</option><option value="name">Name A–Z</option></select></div>
     <div class="sub" id="adminExploreNote" style="margin-top:8px"></div>
+    <div id="adminBoostedBox" style="margin-top:10px"></div>
     <div id="adminExploreResults" style="margin-top:10px;display:grid;gap:8px"></div>
     <button id="adminExploreMore" type="button" class="secondary hidden" style="width:100%;margin-top:10px">Load more offers</button>
   </div>
@@ -2667,7 +2644,8 @@ $('addUserBtn').onclick=async()=>{try{
   await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
   $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">Promoter saved ✓ link is ready below</span>';load();
 }catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
-window.copyUserLink=async(username,link)=>{const l=link||('https://giftcash.fun/?s1='+encodeURIComponent(username));await navigator.clipboard.writeText(l);$('userMsg').innerHTML='<span class="ok">Link copied ✓ '+esc(l)+'</span>'};
+async function copySafe(t){try{await navigator.clipboard.writeText(t);return true}catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();return ok}}
+window.copyUserLink=async(username,link)=>{const l=link||('https://giftcash.fun/?s1='+encodeURIComponent(username));const ok=await copySafe(l);$('userMsg').innerHTML=ok?'<span class="ok">Link copied ✓ '+esc(l)+'</span>':'<span class="err">Copy failed — copy manually: '+esc(l)+'</span>'};
 window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
@@ -2679,12 +2657,12 @@ async function decideWd(id,action){
   catch(e){$('wdMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}
 }
 $('withdrawals').addEventListener('click',async e=>{
-  const cp=e.target.closest('[data-copy-ltc]');if(cp){await navigator.clipboard.writeText(cp.dataset.copyLtc);$('wdMsg').innerHTML='<span class="ok">LTC address copied ✓</span>';return}
+  const cp=e.target.closest('[data-copy-ltc]');if(cp){const ok=await copySafe(cp.dataset.copyLtc);$('wdMsg').innerHTML=ok?'<span class="ok">LTC address copied ✓</span>':'<span class="err">Copy failed</span>';return}
   const pd=e.target.closest('[data-wd-paid]');if(pd){decideWd(pd.dataset.wdPaid,'paid');return}
   const rj=e.target.closest('[data-wd-reject]');if(rj)decideWd(rj.dataset.wdReject,'rejected');
 });
-$('copyBtn').onclick=async()=>{await navigator.clipboard.writeText($('postbackLink').textContent);
-  $('copyMsg').innerHTML='<span class="ok">Copied ✓</span>'};
+$('copyBtn').onclick=async()=>{const ok=await copySafe($('postbackLink').textContent);
+  $('copyMsg').innerHTML=ok?'<span class="ok">Copied ✓</span>':'<span class="err">Copy failed — select the link and copy manually</span>'};
 $('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
   await api('/api/regen',{method:'POST',body:'{}'});load()};
 
@@ -2699,12 +2677,24 @@ input.addEventListener('focus',function(){render('');});
 input.addEventListener('input',function(){render(input.value);});
 list.addEventListener('click',function(e){var b=e.target.closest('button[data-cc]');if(!b)return;sel=b.dataset.cc;
  var c=COUNTRIES.filter(function(x){return x[0]===sel;})[0];input.value=flag(sel)+' '+c[1]+' ('+sel+')';list.classList.add('hidden');load();});
-var page=1,pages=1;
+var page=1,pages=1,boosted=[];
+function renderBoosted(){var box=$('adminBoostedBox');if(!box)return;
+ box.innerHTML=boosted.length?'<div class="sub" style="margin-bottom:6px"><b>🚀 Boosted — visitor page-এ সবার আগে, এই order-এ:</b></div>'+boosted.map(function(b,i){
+  return '<div style="display:flex;gap:8px;align-items:center;border:1px solid rgba(74,222,128,.45);border-radius:12px;padding:8px 10px;margin:4px 0"><b>'+(i+1)+'.</b><span style="flex:1">'+esc(b.name||b.key)+'</span>'
+  +'<button type="button" class="secondary" data-boost-move="-1" data-key="'+esc(b.key)+'">↑</button>'
+  +'<button type="button" class="secondary" data-boost-move="1" data-key="'+esc(b.key)+'">↓</button>'
+  +'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(b.key)+'">Unboost</button></div>';}).join('')
+ :'<div class="sub">No boosted offers yet — Boost button দিলে offer visitor page-এ সবার আগে দেখাবে।</div>';}
+function boostApi(body){return api('/api/offers/boost',{method:'POST',body:JSON.stringify(body)}).then(function(d){boosted=d.boosted||[];renderBoosted();load();});}
+document.addEventListener('click',function(e){var b=e.target.closest('[data-boost],[data-boost-off],[data-boost-move]');if(!b)return;
+ if(b.dataset.boost)boostApi({action:'boost',key:b.dataset.boost,name:b.dataset.name||''});
+ else if(b.dataset.boostOff)boostApi({action:'unboost',key:b.dataset.key});
+ else boostApi({action:'move',key:b.dataset.key,dir:Number(b.dataset.boostMove)});});
 function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="sub">Loading offers…</div>';note.textContent='';}
  api('/api/offers/preview?country='+encodeURIComponent(sel)+'&device='+encodeURIComponent($('adminExploreDevice').value)
   +'&q='+encodeURIComponent($('adminExploreQ').value)+'&type='+encodeURIComponent($('adminExploreType').value)
   +'&sort='+encodeURIComponent($('adminExploreSort').value)+'&page='+page+'&per_page=20')
- .then(function(d){pages=d.pages||1;
+ .then(function(d){pages=d.pages||1;if(d.boosted){boosted=d.boosted;renderBoosted();}
   var typeSel=$('adminExploreType'),cur=typeSel.value;
   typeSel.innerHTML='<option value="">All types</option>'+(d.types||[]).map(function(t){return '<option'+(t===cur?' selected':'')+'>'+esc(t)+'</option>';}).join('');
   note.textContent='👁️ View only — offers cannot be opened here. Showing '+(d.offers?d.offers.length:0)+' of '+(d.total||0)+' offers. '+(d.note||'');
@@ -2713,7 +2703,10 @@ function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="s
   var html=d.offers.map(function(o){return '<div style="display:flex;gap:10px;align-items:flex-start;border:1px solid rgba(148,184,255,.25);border-radius:12px;padding:10px">'
    +(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:10px;object-fit:cover">':'')
    +'<div style="flex:1"><b>'+esc(o.name)+'</b><div class="sub">'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'')+'</div></div>'
-   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">after Admin cut '+Number(d.cut_percent||100)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div></div></div>';}).join('');
+   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">after Admin cut '+Number(d.cut_percent||100)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
+   +(o.boosted?'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(o.key)+'">🚀 Boosted ✓ Unboost</button>'
+              :'<button type="button" data-boost="'+esc(o.key)+'" data-name="'+esc(o.name)+'">🚀 Boost</button>')
+   +'</div></div>';}).join('');
   if(append)out.insertAdjacentHTML('beforeend',html);else out.innerHTML=html;
  }).catch(function(e){out.innerHTML='<div class="sub">'+esc(e.message||'Failed')+'</div>';});}
 $('adminExploreMore').onclick=function(){if(page<pages){page++;load(true);}};
@@ -2736,10 +2729,14 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // Static shell/assets/health never touch D1 — instant even on cold isolate.
+    if (request.method === "POST" && url.pathname.startsWith("/api/")) {
+      const origin = request.headers.get("origin") || "";
+      if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
+    }
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v11.css" || url.pathname === "/assets/gc-v11.js") {
+    if (url.pathname === "/assets/gc-v13.css" || url.pathname === "/assets/gc-v13.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -2900,13 +2897,17 @@ export default {
       if (sort === "payout_asc") filtered.sort((a, b) => a.payout - b.payout);
       else if (sort === "name") filtered.sort((a, b) => a.name.localeCompare(b.name));
       else filtered.sort((a, b) => b.payout - a.payout);
+      const boostedList = await getBoosted(db);
+      if (admin) filtered = applyBoost(filtered, boostedList);
       const total = filtered.length, pages = Math.max(1, Math.ceil(total / perPage));
       filtered = filtered.slice((page - 1) * perPage, page * perPage);
       return json({ country: info, device: PREVIEW_UA[dev] ? dev : "android", configured: feed.configured,
         verified: feed.verified, view_only: true,
         note: feed.verified ? "Catalog filtered by each offer's own country list. Live visitor eligibility can still differ."
           : "AdBlue feed has no official country parameter, so this catalog could not be country-verified. Treat payouts as a guide — live visitor eligibility can differ.",
-        cut_percent: cut, total, page, pages, per_page: perPage, types, offers: filtered.map(o => ({ ...o, pool: money(o.payout * cut / 100) })) });
+        cut_percent: cut, total, page, pages, per_page: perPage, types,
+        boosted: admin ? boostedList : [],
+        offers: filtered.map(o => ({ ...o, pool: money(o.payout * cut / 100) })) });
     }
     if (url.pathname === "/api/live" && request.method === "GET") {
       if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
@@ -2963,6 +2964,13 @@ export default {
         .bind(lower).first().catch(() => null);
       if (existing && existing.pw_hash)
         return json({ error: "This username is taken — login instead" }, 409);
+      if (existing) {
+        const claimed = await db.prepare(
+          `SELECT (SELECT COUNT(*) FROM promo_links WHERE username_lower=?) +
+                  (SELECT COUNT(*) FROM leads WHERE lower(s1)=?) AS c`).bind(lower, lower).first().catch(() => null);
+        if (claimed && Number(claimed.c) > 0)
+          return json({ error: "This username is reserved — contact admin to claim it" }, 409);
+      }
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const hash = await pbkdf2(password, salt);
       if (existing) {
@@ -3252,6 +3260,21 @@ export default {
       if (!(await isAuthed(request, db))) return json({ error: "Login required" }, 401);
       const body = request.method === "POST" ? await request.json().catch(() => ({})) : {};
 
+      if (url.pathname === "/api/offers/boost" && request.method === "POST") {
+        const key = cap(body.key || "", 120).trim();
+        if (!key) return json({ error: "Offer key required" }, 400);
+        let list = await getBoosted(db);
+        if (body.action === "boost") {
+          if (!list.some(b => b.key === key)) list.push({ key, name: cap(body.name || "", 200) });
+          if (list.length > 20) return json({ error: "Max 20 boosted offers" }, 400);
+        } else if (body.action === "unboost") list = list.filter(b => b.key !== key);
+        else if (body.action === "move") {
+          const i = list.findIndex(b => b.key === key), j = i + (Number(body.dir) < 0 ? -1 : 1);
+          if (i >= 0 && j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]];
+        } else return json({ error: "Unknown action" }, 400);
+        await setSetting(db, "boosted_offers", JSON.stringify(list));
+        return json({ ok: true, boosted: list });
+      }
       if (url.pathname === "/api/settings" && request.method === "POST") {
         const token = cap(body.bot_token || "", 200).trim();
         const chatId = cap(body.chat_id || "", 64).trim();
@@ -3452,6 +3475,7 @@ export default {
       // AdBlue fetch, progress/balance, ticker, history and links all run in
       // parallel — render waits for the slowest one, not the sum of all.
       const feedPromise = (async () => {
+        if (ownPage) return { configured: true, offers: [] }; // promoter page: never load offers
         if (await rateLimit(db, `feed:${ip}`, 60)) {
           return fetchAdblueOffers(db, {
             s1: feedS1, s2: feedS2,
@@ -3471,6 +3495,7 @@ export default {
         ownPage ? ensurePromoLink(db, account) : Promise.resolve(null),
         ownPage ? allPromoLinks(db, account.username_lower) : Promise.resolve([]),
       ]);
+      feed.offers = applyBoost(feed.offers, await getBoosted(db));
       const offersLocked = !ownPage && !!progress.locked;
       if (offersLocked) {
         for (const o of feed.offers) o.goLink = "";
@@ -3478,7 +3503,7 @@ export default {
         const goLinks = await makeProtectedLinks(db, feed.offers, feedS1, identityKey);
         feed.offers.forEach((o, i) => { o.goLink = goLinks[i] || ""; });
       }
-      let offerUrl = feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
+      let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
       return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks }), { headers });
