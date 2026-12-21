@@ -1875,7 +1875,7 @@ function setBalance(b,pending,coins,canCashout){
     if(canCashout!==undefined)pc.dataset.canCashout=canCashout?'1':'';}
   var btn=document.getElementById('cashOutBtn');
   if(btn&&pc&&!own){var minC=Number(pc.dataset.minCoins||500);var can=canCashout!==undefined?!!canCashout:coinVal>=minC;
-    btn.disabled=!can;btn.textContent=can?'Cash Out →':'Cash Out · '+minC.toLocaleString('en-US')+' coins minimum';}
+    btn.disabled=!can;btn.setAttribute('aria-disabled',can?'false':'true');btn.textContent='Cash Out →';}
   var sub=document.getElementById('balanceSub');
   if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out your coins to LTC.':'Minimum withdraw '+Number(pc.dataset.minCoins||500).toLocaleString('en-US')+' coins.'));
 }
@@ -1992,9 +1992,9 @@ if(pc){
         set('statVisitorEarned',fmtMoney(d.visitor_earned||0));
       }else{
         var done=d.completed||0,maxO=d.max_offers||2,minC=d.min_coins||500,earnC=d.earned_coins||0;
-        var pt=document.getElementById('progressText');if(pt)pt.textContent=earnC.toLocaleString('en-US')+'/'+minC.toLocaleString('en-US')+' coins · '+Math.min(done,maxO)+'/'+maxO+' offers';
+        var pt=document.getElementById('progressText');if(pt)pt.textContent=Math.min(done,maxO)+'/'+maxO+' offers';
         var bf=document.getElementById('barFill');if(bf)bf.style.width=Math.min(100,Math.round(earnC/minC*100))+'%';
-        var ps=document.getElementById('progressSub');if(ps)ps.textContent=d.locked?'✅ Offer limit reached for this visitor.':(minC.toLocaleString('en-US')+' coins to withdraw · 1 big offer or '+maxO+' offers max. Tip: try a bigger offer to withdraw faster.');
+        var ps=document.getElementById('progressSub');if(ps)ps.textContent=d.locked?'✅ Offer limit reached for this visitor.':('1 big offer or '+maxO+' offers max. Tip: try a bigger offer to withdraw faster.');
         if(d.locked&&!pc.dataset.locked){pc.dataset.locked='1';setTimeout(function(){location.reload();},1200);}
       }
       if(typeof d.balance==='number')setBalance(d.balance,d.pending,d.coins,d.can_cashout);
@@ -2024,7 +2024,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">${ownPage ? "$" + bal : coins.toLocaleString("en-US") + " coins"}</b></div>
 <div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out your coins to LTC." : `Minimum withdraw <b>${minCoins.toLocaleString("en-US")} coins</b>.`}</div>
-${ownPage ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>${canCashout ? "Cash Out →" : `Cash Out · ${minCoins.toLocaleString("en-US")} coins minimum`}</button>`}
+${ownPage ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
 ${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
 ${ownPage
   ? `<button type="button" class="accountBtn ghost" id="logoutBtn2">Logout (${escHtml(account.username)})</button>`
@@ -2069,9 +2069,9 @@ ${ownPage ? `<div id="overviewBox">
 <div class="historyCard" id="historyCard" style="display:none">
 <div class="secHead"><h2>🕘 History</h2><p>Every completed offer under your links — offer, source link, country, date and what you earned. Tap a row for details.</p></div>
 <div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
-</div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${earnedCoins.toLocaleString("en-US")}/${minCoins.toLocaleString("en-US")} coins · ${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
+</div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
-<div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `${minCoins.toLocaleString("en-US")} coins to withdraw · 1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
+<div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">No account needed. Your coins stay in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>

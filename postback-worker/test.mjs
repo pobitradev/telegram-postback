@@ -476,7 +476,7 @@ check("progress bad s1 safe", prog.completed === 0 && prog.last_lead === null);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
 check("s1 visitor landing progress 0/1 + bar + toast + poll",
-  html.includes("0/500 coins") && html.includes('id="barFill"') &&
+  !html.includes("0/500 coins") && html.includes('id="progressText">0/2 offers</b>') && html.includes('id="barFill"') &&
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
@@ -820,7 +820,7 @@ html = (await r.text()) + assetText;
 const s1Cookie = (r.headers.get("set-cookie") || "").split(";")[0];
 const s1VisitorId = s1Cookie.split("=")[1] || "";
 const s1ShieldTok = (html.match(/data-link="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
-check("s1 visitor gets cookie + 0 coins progress", /^[a-f0-9]{12}$/.test(s1VisitorId) && html.includes("0/500 coins") && !!s1ShieldTok);
+check("s1 visitor gets cookie + 0 coins progress", /^[a-f0-9]{12}$/.test(s1VisitorId) && !html.includes("0/500 coins") && html.includes("0 coins") && !!s1ShieldTok);
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Offer&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000101&country_code=BD`), env, ctx);
 check("s1 visitor first completion credited", r.status === 200 && leads.get("200000101").credited === 1);
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Second&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000102&country_code=BD`), env, ctx);
@@ -874,8 +874,10 @@ r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = (await r.text()) + assetText;
 const v2cookie = (r.headers.get("set-cookie") || "").split(";")[0];
 const v2id = v2cookie.split("=")[1] || "";
-check("visitor page short wording: 500 coins to withdraw, tip, browser-data note, localStorage token",
-  html.includes("500 coins to withdraw · 1 big offer or 2 offers max") &&
+check("visitor page short wording: no duplicate 0/500 progress, tip, browser-data note, localStorage token",
+  !html.includes("coins to withdraw") && !/id="progressText">[^<]*coins/.test(html) &&
+  html.includes('id="progressText">0/2 offers</b>') &&
+  html.includes("1 big offer or 2 offers max") &&
   html.includes("Tip: try a bigger offer to withdraw faster") &&
   html.includes("clearing browser data can lose them") &&
   html.includes("gc_visitor_token") && html.includes("Minimum withdraw <b>500 coins</b>"));
