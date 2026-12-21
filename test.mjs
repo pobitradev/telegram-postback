@@ -236,8 +236,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v10.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v10.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v11.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v11.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -1036,8 +1036,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v10.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v10.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v11.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v11.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1045,7 +1045,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v10.css") && gateHtml.includes("/assets/gc-v10.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v11.css") && gateHtml.includes("/assets/gc-v11.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1078,6 +1078,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("promoter explore UI: flag search + view only", html.includes('id="exploreBox"') && html.includes("Explore offers by country") && html.includes("/api/offers/preview"));
   r = await worker.fetch(req("/admin"), env, ctx);
   html = await r.text();
+  { const f = await (await worker.fetch(req("/api/offers/preview?country=US&q=survey&sort=payout_asc&per_page=1&page=1", { headers: { cookie: pcookie } }), env, ctx)).json();
+    check("preview search+sort+pagination+types", f.total === 1 && f.offers[0].name === "Cool Survey" && f.pages === 1 && Array.isArray(f.types)); }
   check("admin explore UI present", html.includes('id="adminExploreSearch"') && html.includes("Explore offers by country"));
 }
 console.log(`\n${pass} pass, ${fail} fail`);
