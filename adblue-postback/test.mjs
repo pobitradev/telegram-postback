@@ -236,8 +236,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v14.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v14.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v15.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v15.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -570,7 +570,7 @@ r = await worker.fetch(req("/api/account/me", { headers: { cookie: pcookie } }),
 check("account me returns rahim link", (await r.json()).account?.username === "rahim");
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
-check("own page: Copy my link + Logout + margin box", html.includes('id="copyMyLinkBtn"') && html.includes("Copy my link") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promoted link"));
+check("own page: Copy my link + Logout + margin box", html.includes('id="copyMyLinkBtn"') && html.includes("Copy My Link") && html.includes("My Link — 100% yours") && html.includes("Promote Links") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promoted link"));
 r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123", terms: true }), env, ctx);
 acct = await r.json();
 check("new promoter self-signup gets encrypted link, general cut snapshot",
@@ -849,6 +849,7 @@ check("promoter pages show NO offers anywhere (overview/links/history/withdraw/s
   promoPageOnly.includes('id="overviewBox"') && promoPageOnly.includes('id="marginBox"') &&
   promoPageOnly.includes('id="historyCard"') && promoPageOnly.includes('id="withdrawBox"') && promoPageOnly.includes('id="settingsBox"'));
 check("promoter withdraw visible Rate + approx LTC rows", promoPageOnly.includes('<span>Rate</span><b id="promoRate">') && promoPageOnly.includes('id="promoReceive"') && promoPageOnly.includes('id="cashRate"') && promoPageOnly.includes('id="cashReceive"'));
+check("two link sections separate accounting", promoPageOnly.includes('id="myLinkBox"') && promoPageOnly.includes("My Link earned (100%)") && promoPageOnly.includes("Promote links earned (Admin cut"));
 
 
 // ---- copy fallback + bottom toast + live lead visibility ----
@@ -954,7 +955,7 @@ html = (await r.text()) + assetText;
 check("promoter history box: rows data, 5/page pager, source/country/status, footer",
   html.includes('id="historyCard"') && html.includes('id="historyRows"') &&
   html.includes('id="historyPrev"') && html.includes('id="historyNext"') &&
-  html.includes("Promoter link") && html.includes('"status":"Credited"') &&
+  html.includes("Promote link") && html.includes('"status":"Credited"') &&
   html.includes("GiftCash by Pobitra Biswas") && html.includes("by bulletcash.top"));
 r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = (await r.text()) + assetText;
@@ -980,7 +981,7 @@ await new Promise((res) => setTimeout(res, 50));
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("history shows named link source + link list with name/default + placeholder",
-  html.includes("Link: Facebook") && html.includes('id="linkNameInput"') &&
+  html.includes("Promote: Facebook") && html.includes('id="linkNameInput"') &&
   html.includes("Facebook") && html.includes("Default link") &&
   html.includes("never breaks your old links"));
 
@@ -1047,8 +1048,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v14.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v14.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v15.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v15.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1056,7 +1057,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v14.css") && gateHtml.includes("/assets/gc-v14.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v15.css") && gateHtml.includes("/assets/gc-v15.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
