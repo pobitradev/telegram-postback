@@ -65,6 +65,10 @@ function stmt(sql) {
         rate.set(this._args[0], c);
         return { count: c };
       }
+      if (sql.includes("FROM promo_links") && sql.includes("token=?") && sql.includes("username_lower=?")) {
+        const row = promoLinks.get(this._args[0]);
+        return row && row.username_lower === this._args[1] && (row.kind||"promote") === "promote" ? row : null;
+      }
       if (sql.includes("FROM promo_links") && sql.includes("username_lower=?")) {
         const mine = [...promoLinks.values()].filter(x => x.username_lower === this._args[0]);
         return mine.length ? mine[mine.length - 1] : null;
@@ -128,7 +132,7 @@ function stmt(sql) {
       if (sql.includes("FROM shield_attempts"))
         return { results: [...shieldAttempts].reverse().slice(0, 30) };
       if (sql.includes("FROM promo_links"))
-        return { results: [...promoLinks.values()].filter(x => x.username_lower === this._args[0]) };
+        return { results: [...promoLinks.values()].filter(x => x.username_lower === this._args[0] && (!sql.includes("'promote'") || (x.kind||"promote")==="promote") && (!sql.includes("kind='own'") || x.kind==="own")) };
       if (sql.includes("FROM leads") && sql.includes("s1 IN"))
         return { results: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase() || this._args.slice(1).includes(l.s1)).reverse() };
       if (sql.includes("FROM leads") && sql.includes("lower(s1)"))
@@ -169,10 +173,11 @@ function stmt(sql) {
         promoterSessions.set(this._args[0], { username_lower: this._args[1], exp: this._args[2] });
       else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
       else if (sql.includes("INSERT INTO promo_links"))
-        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '', short_code: this._args[5] || null });
+        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '', short_code: this._args[5] || null, kind: this._args[6] || 'promote' });
       else if (sql.startsWith("UPDATE users SET margin_percent")) {
         const u = users.get(this._args[1]); if (u) u.margin_percent = this._args[0];
       }
+      else if (sql.startsWith("DELETE FROM promo_links")) promoLinks.delete(this._args[0]);
       else if (sql.startsWith("DELETE FROM users")) users.delete(this._args[0]);
       else if (sql.includes("INSERT INTO withdrawals")) {
         const [id, username_lower, username, amount, ltc_address, created_at, ltc_rate, ltc_amount, coins] = this._args;
@@ -236,8 +241,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v13.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v13.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v16.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v16.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -570,7 +575,7 @@ r = await worker.fetch(req("/api/account/me", { headers: { cookie: pcookie } }),
 check("account me returns rahim link", (await r.json()).account?.username === "rahim");
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
-check("own page: Copy my link + Logout + margin box", html.includes('id="copyMyLinkBtn"') && html.includes("Copy my link") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promoted link"));
+check("own page: Copy my link + Logout + margin box", html.includes("Copy My Link") && html.includes("⭐ My Link") && html.includes("Promote Links") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promote link"));
 r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123", terms: true }), env, ctx);
 acct = await r.json();
 check("new promoter self-signup gets encrypted link, general cut snapshot",
@@ -584,7 +589,7 @@ check("promoter balance card $1.50 + Cash Out + popup LTC: $1.50 + Cash Out butt
   html.includes('id="cashOutBtn"') && html.includes('Cash Out →') && html.includes('id="cashOverlay"') &&
   html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("Rate") && html.includes("LTC (Litecoin) address") &&
   html.includes("Request Withdraw") && html.includes("/api/withdraw"));
-check("promoter stats replace progress bar", html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes('id="progressText"') && html.indexOf("Your balance") < html.indexOf("Your link stats"));
+check("promoter overview simple: balance + My Link only, no stats", html.includes("⭐ My Link") && !html.includes("Your link stats") && !html.includes('id="progressText"'));
 r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
 check("promoter stats api balance 1.50 earned 1.50 pending 0", prog.balance === 1.5 && prog.earned === 1.5 && prog.pending === 0);
@@ -840,7 +845,7 @@ check("shield pass blocked after visitor reached max offers", r.status === 403 &
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("promoter own page stats, offers not locked by visitor cap",
-  html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes("offer lockedOffer") && !html.includes('id="progressText"'));
+  html.includes("⭐ My Link") && !html.includes("Your link stats") && !html.includes("offer lockedOffer") && !html.includes('id="progressText"'));
 const promoPageOnly = html.slice(0, html.length - assetText.length);
 check("promoter pages show NO offers anywhere (overview/links/history/withdraw/settings)",
   !promoPageOnly.includes("Available offers") && !promoPageOnly.includes('id="offersGrid"') &&
@@ -848,6 +853,8 @@ check("promoter pages show NO offers anywhere (overview/links/history/withdraw/s
   !promoPageOnly.includes("Explore offers by country") && !promoPageOnly.includes('id="liveTicker"') &&
   promoPageOnly.includes('id="overviewBox"') && promoPageOnly.includes('id="marginBox"') &&
   promoPageOnly.includes('id="historyCard"') && promoPageOnly.includes('id="withdrawBox"') && promoPageOnly.includes('id="settingsBox"'));
+check("promoter withdraw visible Rate + approx LTC rows", promoPageOnly.includes('<span>Rate</span><b id="promoRate">') && promoPageOnly.includes('id="promoReceive"') && promoPageOnly.includes('id="cashRate"') && promoPageOnly.includes('id="cashReceive"'));
+check("single balance, admin cut hidden, share only", promoPageOnly.includes('id="myLinkBox"') && promoPageOnly.includes("100% of it comes to your balance") && !promoPageOnly.includes("Admin cut") && !promoPageOnly.includes("My Link earned") && !promoPageOnly.includes("Promote links earned"));
 
 
 // ---- copy fallback + bottom toast + live lead visibility ----
@@ -953,7 +960,7 @@ html = (await r.text()) + assetText;
 check("promoter history box: rows data, 5/page pager, source/country/status, footer",
   html.includes('id="historyCard"') && html.includes('id="historyRows"') &&
   html.includes('id="historyPrev"') && html.includes('id="historyNext"') &&
-  html.includes("Promoter link") && html.includes('"status":"Credited"') &&
+  html.includes("Promote link") && html.includes('"status":"Credited"') &&
   html.includes("GiftCash by Pobitra Biswas") && html.includes("by bulletcash.top"));
 r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = (await r.text()) + assetText;
@@ -979,9 +986,9 @@ await new Promise((res) => setTimeout(res, 50));
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("history shows named link source + link list with name/default + placeholder",
-  html.includes("Link: Facebook") && html.includes('id="linkNameInput"') &&
+  html.includes("Promote: Facebook") && html.includes('id="linkNameInput"') &&
   html.includes("Facebook") && html.includes("Default link") &&
-  html.includes("never breaks your old links"));
+  html.includes("Max 5 promote links"));
 
 // ---- short link opens visitor offers; old long link still works ----
 r = await worker.fetch(req("/p/" + fbCode), env, ctx);
@@ -1000,7 +1007,7 @@ check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section a
   html.includes("My Links") && html.includes(">History<") && html.includes('id="settingsBox"'));
 check("promoter simplify: clean URL no hash, filled sections, centered column, compact nav",
   !html.includes("'#tab-'+name") && html.includes("location.pathname+location.search") &&
-  html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && html.includes("How you earn") &&
+  html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && !html.includes("How you earn") &&
   html.includes("Cash out your promoter balance to Litecoin") && html.includes("Your promoter account at a glance") &&
   html.includes("Every completed offer under your links") &&
   html.includes(".wrap.ownPage .hero{display:block") && html.includes("max-width:720px") &&
@@ -1046,8 +1053,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v13.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v13.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v16.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v16.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1055,8 +1062,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v13.css") && gateHtml.includes("/assets/gc-v13.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "3");
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v16.css") && gateHtml.includes("/assets/gc-v16.js"));
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "4");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1085,7 +1092,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;
   check("promoter dollar only: history $ no coins, visitor keeps coins", html.includes("Number(h.amount).toFixed(2)") && !html.includes("h.coins+' coins'"));
-  check("promoter overview: no explore, tips card instead", !html.includes('id="exploreBox"') && html.includes('id="tipsBox"') && html.includes("Promote smarter"));
+  check("promoter overview simple: My Link only, no explore/tips/stats", !html.includes('id="exploreBox"') && !html.includes('id="tipsBox"') && html.includes("⭐ My Link"));
   r = await worker.fetch(req("/admin"), env, ctx);
   html = await r.text();
   { const f = await (await worker.fetch(req("/api/offers/preview?country=US&q=survey&sort=payout_asc&per_page=1&page=1", { headers: { cookie: pcookie } }), env, ctx)).json();
@@ -1112,6 +1119,29 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("unboost offer", bj.boosted.length === 1 && bj.boosted[0].name === "Cool Survey");
   r = await worker.fetch(req("/admin"), env, ctx); html = await r.text();
   check("admin boost UI present", html.includes("adminBoostedBox") && html.includes("🚀 Boost"));
+}
+
+// ---- simplify: max 5 promote links + DELETE confirmation ----
+{
+  let rr = await worker.fetch(post("/api/account/signup", { username: "linkmax", password: "password123", confirm_password: "password123", terms: true }), env, ctx);
+  const lc = (rr.headers.get("set-cookie") || "").split(";")[0];
+  check("linkmax signup", rr.status === 200 && !!lc);
+  let made = 0;
+  for (let i = 0; i < 6; i++) {
+    rr = await worker.fetch(post("/api/account/link", { margin_percent: 50, name: "L" + i }, lc), env, ctx);
+    if (rr.status === 200) made++;
+  }
+  check("promote links max 5", made === 4); // 1 default at signup + 4 = 5, 6th blocked
+  rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
+  let lh = await rr.text();
+  check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
+  const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
+  rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
+  check("delete blocked without DELETE", rr.status === 400);
+  rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "DELETE" }, lc), env, ctx);
+  check("delete with DELETE works", rr.status === 200);
+  rr = await worker.fetch(post("/api/account/link", { margin_percent: 50, name: "Again" }, lc), env, ctx);
+  check("generate again after delete", rr.status === 200);
 }
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

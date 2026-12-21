@@ -89,7 +89,7 @@ async function ensureAccountColumns(db) {
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
       ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"],
-      ["promo_links","short_code TEXT"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
+      ["promo_links","short_code TEXT"],["promo_links","kind TEXT DEFAULT 'promote'"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
   }
   // Visitor cap is now max N credited offers (Admin setting, default 2):
@@ -307,13 +307,13 @@ async function ltcRateInfo(db, usdAmount) {
 async function promoFromToken(db, token) {
   if (!/^[a-f0-9]{16}$/.test(String(token || ""))) return null;
   const row = await db.prepare(`SELECT p.token AS token, p.username_lower AS username_lower,
-      p.margin_percent AS margin_percent, p.name AS name,
+      p.margin_percent AS margin_percent, p.name AS name, p.kind AS kind,
       u.username AS username, u.cut_percent AS cut_percent
     FROM promo_links p JOIN users u ON u.username_lower = p.username_lower
     WHERE p.token=?`).bind(token).first().catch(() => null);
   if (!row) return null;
   return { token: row.token, username: row.username, username_lower: row.username_lower,
-           cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), name: row.name || "" };
+           cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
 }
 function promoTokenFromLead(s1, s2) {
   const a = String(s1 || "").match(/^gc_([a-f0-9]{16})$/);
@@ -348,9 +348,11 @@ async function splitForLead(db, payout, s1, s2) {
   let poolPercent = parseCutPercent(await getSetting(db, "cut_percent"));
   if (user) poolPercent = parseCutPercent(user.cut_percent);
   if (!poolPercent) poolPercent = 100;
+  const kind = promo && promo.kind === "own" ? "own" : "promote";
+  // My Link: pool = promoter share %; promoter keeps the pool and pays own users manually. Promote links: margin split of pool, visitor paid by GiftCash.
   const pool = gross * poolPercent / 100;
-  const margin = promo ? promo.margin_percent : 100;
-  return { gross, poolPercent, pool: money(pool), margin,
+  const margin = kind === "own" ? 100 : promo ? promo.margin_percent : 100;
+  return { gross, poolPercent, pool: money(pool), margin, kind,
            promoterShare: money(pool * margin / 100),
            visitorShare: money(pool * (100 - margin) / 100),
            promo, user };
@@ -379,14 +381,14 @@ function promoLinkUrl(row) {
   return row.short_code ? `https://giftcash.fun/p/${row.short_code}` : `https://giftcash.fun/?p=${row.token}`;
 }
 async function latestPromoLink(db, usernameLower) {
-  const row = await db.prepare(`SELECT token, margin_percent, short_code FROM promo_links WHERE username_lower=? ORDER BY created_at DESC LIMIT 1`)
+  const row = await db.prepare(`SELECT token, margin_percent, short_code FROM promo_links WHERE username_lower=? AND COALESCE(kind,'promote')='promote' ORDER BY created_at DESC LIMIT 1`)
     .bind(usernameLower).first().catch(() => null);
   if (!row) return null;
   row.short_code = await ensureShortCode(db, row);
   return { token: row.token, margin_percent: parseMargin(row.margin_percent), link: promoLinkUrl(row) };
 }
 async function allPromoLinks(db, usernameLower) {
-  const res = await db.prepare(`SELECT token, margin_percent, name, created_at, short_code FROM promo_links WHERE username_lower=? ORDER BY created_at ASC`)
+  const res = await db.prepare(`SELECT token, margin_percent, name, created_at, short_code FROM promo_links WHERE username_lower=? AND COALESCE(kind,'promote')='promote' ORDER BY created_at ASC`)
     .bind(usernameLower).all().catch(() => ({ results: [] }));
   const out = [];
   for (const r of res.results || []) {
@@ -396,7 +398,7 @@ async function allPromoLinks(db, usernameLower) {
   }
   return out;
 }
-async function makePromoLink(db, usernameLower, margin, name = "") {
+async function makePromoLink(db, usernameLower, margin, name = "", kind = "promote") {
   // Every generate creates a NEW link; old links are never deleted or
   // changed, so previously shared promoted links keep working forever.
   const token = hexToken(8);
@@ -406,12 +408,19 @@ async function makePromoLink(db, usernameLower, margin, name = "") {
     const exists = await db.prepare(`SELECT token FROM promo_links WHERE short_code=?`).bind(c).first().catch(() => null);
     if (!exists) code = c;
   }
-  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at,name,short_code) VALUES(?,?,?,?,?,?)`)
-    .bind(token, usernameLower, margin, Date.now(), cap(name || "", 40).trim(), code || null).run();
-  await db.prepare(`UPDATE users SET margin_percent=? WHERE username_lower=?`)
+  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at,name,short_code,kind) VALUES(?,?,?,?,?,?,?)`)
+    .bind(token, usernameLower, margin, Date.now(), cap(name || "", 40).trim(), code || null, kind).run();
+  if (kind !== "own") await db.prepare(`UPDATE users SET margin_percent=? WHERE username_lower=?`)
     .bind(margin, usernameLower).run().catch(() => {});
   return { token, margin_percent: margin, name: cap(name || "", 40).trim(),
            link: code ? `https://giftcash.fun/p/${code}` : `https://giftcash.fun/?p=${token}` };
+}
+async function ensureOwnLink(db, account) {
+  const row = await db.prepare(`SELECT token, margin_percent, short_code FROM promo_links WHERE username_lower=? AND kind='own' ORDER BY created_at ASC LIMIT 1`)
+    .bind(account.username_lower).first().catch(() => null);
+  if (row) { row.short_code = await ensureShortCode(db, row); return { token: row.token, link: promoLinkUrl(row) }; }
+  const made = await makePromoLink(db, account.username_lower, 100, "My Link", "own");
+  return { token: made.token, link: made.link };
 }
 async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
@@ -517,10 +526,12 @@ async function promoterStats(db, s1) {
   const splits = await Promise.all(leads.map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
   const visitors = new Set();
-  let visitorEarned = 0, earnedSum = 0;
+  let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0;
   leads.forEach((l, i) => {
     if (l.visitor_key) visitors.add(l.visitor_key);
     earnedSum += splits[i].promoterShare;
+    if (splits[i].kind === "own") { ownEarned += splits[i].promoterShare; ownLeads++; }
+    else { promoteEarned += splits[i].promoterShare; promoteLeads++; }
     if (splits[i].promo) visitorEarned += splits[i].visitorShare;
   });
   const earned = money(earnedSum);
@@ -534,7 +545,7 @@ async function promoterStats(db, s1) {
     registered: !!user, username: user ? user.username : s1,
     completed: leads.length, totalLeads: leads.length,
     todayLeads: leads.filter(l => Number(l.created_at) >= todayStart.getTime()).length,
-    uniqueVisitors: visitors.size, visitorEarned: money(visitorEarned),
+    uniqueVisitors: visitors.size, visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
     lastLeadId: "", lastLead: null };
 }
 async function userProgress(db, s1, visitorCtx = null) {
@@ -1381,7 +1392,7 @@ async function makeProtectedLink(db, link, name, s1, visitorKey = null) {
 }
 
 async function promoterHistory(db, s1) {
-  const links = await db.prepare(`SELECT token, name FROM promo_links WHERE username_lower=?`)
+  const links = await db.prepare(`SELECT token, name, kind FROM promo_links WHERE username_lower=?`)
     .bind(String(s1).toLowerCase()).all().catch(() => ({ results: [] }));
   const gcS1 = (links.results || []).map(r => "gc_" + r.token);
   const placeholders = gcS1.map(() => "?").join(",");
@@ -1396,7 +1407,7 @@ async function promoterHistory(db, s1) {
     const tok = promoTokenFromLead(l.s1, l.s2);
     const named = tok ? (links.results || []).find(r => r.token === tok) : null;
     const source = vk.startsWith("p:") || tok
-      ? (named && named.name ? `Link: ${named.name}` : "Promoter link")
+      ? (named && named.kind === "own" ? "My Link" : named && named.name ? `Promote: ${named.name}` : "Promote link")
       : vk.startsWith("s:") ? "s1 link" : vk.startsWith("d:") ? "Direct" : "—";
     out.push({
       offer: cap(l.offer_name || "Offer", 120), source,
@@ -1407,7 +1418,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v13.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v16.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1491,7 +1502,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .myLinkRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px}
 .myLinkInfo{flex:1;min-width:0;display:grid;gap:1px}.myLinkInfo b{font-size:14px}.myLinkInfo span{font-size:12px;color:#9db4dd}
 .myLinkInfo small{font-size:12px;color:#4ade80;word-break:break-all}
-.myLinkCopy{flex:0 0 76px;min-height:44px;border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
+.myLinkDel{flex:0 0 44px;min-height:44px;border:1px solid rgba(248,113,113,.45);border-radius:11px;background:rgba(248,113,113,.12);color:#fca5a5;font:inherit;font-weight:950;cursor:pointer}.delDanger{width:100%;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-weight:950;cursor:pointer}.delDanger:disabled{opacity:.45;cursor:not-allowed}.myLinkCopy{flex:0 0 76px;min-height:44px;border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
 .promoLinkOut{user-select:all;-webkit-user-select:all;cursor:text;margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
@@ -1883,6 +1894,7 @@ function genPromoLink(btn){
   }).catch(function(){if(btn)btn.disabled=false;queueToast('⚠️ Connection failed','Try again.');});
 }
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
+var co=document.getElementById('copyOwnLinkBtn');if(co)co.addEventListener('click',function(){copyText(co.dataset.copy||'').then(function(ok){queueToast(ok?'✅ My Link copied!':'⚠️ Copy failed',ok?'Share it with your own users.':'Long-press the link to copy.');});});
 var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',function(){genPromoLink(gl);});
 (function(){
  var box=document.getElementById('myLinks');if(!box)return;
@@ -1897,12 +1909,34 @@ var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',f
   if(page>=pages)page=pages-1;if(page<0)page=0;
   var slice=rows.slice(page*per,page*per+per);
   box.innerHTML=slice.length?slice.map(function(l){
-   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><span>margin '+esc2(l.margin)+'%</span><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'">Copy</button></div>';
+   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><span>your share '+esc2(l.margin)+'%</span><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'>Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
   }).join(''):'<div class="marginNote">No links match your search.</div>';
   pageEl.textContent='Page '+(page+1)+' / '+pages+' · '+rows.length+' links';
   prevB.disabled=page<=0;nextB.disabled=page>=pages-1;
  }
- box.addEventListener('click',function(e){var b=e.target.closest('.myLinkCopy');if(b)copyText(b.dataset.copy||'');});
+ box.addEventListener('click',function(e){var b=e.target.closest('.myLinkCopy');if(b){copyText(b.dataset.copy||'');return;}
+  var d=e.target.closest('.myLinkDel');if(d)openDelLink(d.dataset.del||'',d.dataset.name||'');});
+ var delOverlay=document.getElementById('delLinkOverlay'),delToken='';
+ function openDelLink(token,name){delToken=token;var t=document.getElementById('delLinkName');if(t)t.textContent=name;
+  var inp=document.getElementById('delLinkInput');if(inp)inp.value='';
+  var btn=document.getElementById('delLinkConfirm');if(btn)btn.disabled=true;
+  var msg=document.getElementById('delLinkMsg');if(msg)msg.textContent='';
+  if(delOverlay){delOverlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){if(inp)inp.focus();},60);}}
+ function closeDelLink(){if(delOverlay)delOverlay.classList.remove('open');document.body.style.overflow='';}
+ var delInp=document.getElementById('delLinkInput');
+ if(delInp)delInp.addEventListener('input',function(){var btn=document.getElementById('delLinkConfirm');if(btn)btn.disabled=delInp.value.trim()!=='DELETE';});
+ var delClose=document.getElementById('delLinkClose');if(delClose)delClose.addEventListener('click',closeDelLink);
+ if(delOverlay)delOverlay.addEventListener('click',function(e){if(e.target===delOverlay)closeDelLink();});
+ var delBtn=document.getElementById('delLinkConfirm');
+ if(delBtn)delBtn.addEventListener('click',function(){
+  if(!delInp||delInp.value.trim()!=='DELETE')return;
+  delBtn.disabled=true;
+  fetch('/api/account/link/delete',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({token:delToken,confirm:'DELETE'})})
+  .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+  .then(function(x){if(!x.ok){delBtn.disabled=false;var msg=document.getElementById('delLinkMsg');if(msg){msg.textContent=x.d.error||'Delete failed — try again.';msg.className='cashMsg err';}return;}
+   queueToast('🗑 Link deleted','That link no longer works.');closeDelLink();setTimeout(function(){location.reload();},600);})
+  .catch(function(){delBtn.disabled=false;queueToast('⚠️ Connection failed','Try again.');});
+ });
  if(search)search.addEventListener('input',function(){query=search.value.trim().toLowerCase();page=0;render();});
  prevB.addEventListener('click',function(){page--;render();});
  nextB.addEventListener('click',function(){page++;render();});
@@ -1945,6 +1979,7 @@ function setBalance(b,pending,coins,canCashout){
   var btn=document.getElementById('cashOutBtn');
   if(btn&&pc&&!own){var minC=Number(pc.dataset.minCoins||500);var can=canCashout!==undefined?!!canCashout:coinVal>=minC;
     btn.disabled=!can;btn.setAttribute('aria-disabled',can?'false':'true');btn.textContent='Cash Out →';}
+  if(typeof loadPromoRate==='function')loadPromoRate();
   var sub=document.getElementById('balanceSub');
   if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
 }
@@ -1966,6 +2001,18 @@ function loadCashRate(){
     else{rateEl.textContent='—';if(recEl)recEl.textContent='≈ — LTC';}
   }).catch(function(){rateEl.textContent='—';});
 }
+function loadPromoRate(){
+  var rateEl=document.getElementById('promoRate'),recEl=document.getElementById('promoReceive');
+  if(!rateEl||!pc||!pc.dataset.own)return;
+  var amount=Number(pc.dataset.balance||0);
+  fetch('/api/ltc-rate?amount='+encodeURIComponent(amount),{headers:{accept:'application/json'}})
+  .then(function(r){return r.json();}).then(function(d){
+    if(d&&d.rate>0){rateEl.textContent='$'+Number(d.rate).toFixed(2)+' / LTC';
+      if(recEl)recEl.textContent='≈ '+Number(d.ltc_amount||0).toFixed(8)+' LTC';}
+    else{rateEl.textContent='—';if(recEl)recEl.textContent='≈ — LTC';}
+  }).catch(function(){rateEl.textContent='—';});
+}
+loadPromoRate();setInterval(loadPromoRate,60000);
 function closeCash(){cashOverlay.classList.remove('open');document.body.style.overflow='';}
 var cashBtn=document.getElementById('cashOutBtn');
 if(cashBtn)cashBtn.addEventListener('click',function(){
@@ -2072,7 +2119,7 @@ if(pc){
   setInterval(pollProgress,5000);
 }
 `;
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [] } = {}) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [], myLink = "", adminCut = 0, promoKind = "promote" } = {}) {
   const visitorCountry = countryInfo(country);
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = (safeUser && !visitorMode) ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
@@ -2103,41 +2150,24 @@ ${ownPage
     : `<button type="button" class="accountBtn" id="signupBtn">Create account</button><button type="button" class="accountBtn ghost" id="loginBtn2">Login</button>`}
 </div>`}
 ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
-<div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 My Links</h2><p>Share your link anywhere. Visitors complete offers, you keep your margin share. Name each link to see where completions come from.</p></div>
-<label for="marginInput">🤝 Your margin % — you keep this share, visitor gets the rest</label>
+<div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 Promote Links</h2><p>Make up to 5 links. Your cut comes to you, visitor is paid automatically.</p></div>
+<label for="marginInput">🤝 Your share % — you keep this share, visitor gets the rest</label>
 <div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
-<button type="button" id="genLinkBtn" class="genLinkFull">Generate promoted link</button>
-<div class="marginNote">Generating a new link never breaks your old links — every link keeps working. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from.</div>
-<div class="marginNote">Example: offer shows you $5.00, margin 50% → visitor earns $2.50, you keep $2.50. Your username and margin never show in the link.</div>
+<button type="button" id="genLinkBtn" class="genLinkFull" ${promoLinks.length>=5?"disabled aria-disabled=\"true\"":""}>${promoLinks.length>=5?"Max 5 links — delete one to make a new link":"Generate promote link"}</button>
+<div class="marginNote">Max 5 promote links. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from. Delete a link only if you no longer share it — a deleted link stops working.</div>
+<div class="marginNote">Example: your share 50% → visitor earns half, you keep half. Your username never shows in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
-<div class="myLinksHead"><b>🔗 My links (${promoLinks.length})</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
+<div class="myLinksHead"><b>🔗 Promote links (${promoLinks.length}/5)</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
 <div class="myLinks" id="myLinks"></div>
 <div class="historyPager" id="linkPager"><button type="button" id="linkPrev">‹ Prev</button><span id="linkPage"></span><button type="button" id="linkNext">Next ›</button></div>
-<script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link }))).replace(/</g, "\\u003c")}</script>
+<script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link, token: l.token }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
 ${ownPage ? `<div id="overviewBox">
-<div class="quickRow"><button type="button" class="accountBtn" id="copyMyLinkBtn">🔗 Copy my link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div>
-<div class="promoStats" id="promoStats">
-<div class="promoStatsHead"><span>📊 Your link stats</span><b id="statTotalLeads">${Number(progress.totalLeads) || 0} leads</b></div>
-<div class="promoStatsGrid">
-<div><small>Completed via your link</small><b id="statCompleted">${Number(progress.totalLeads) || 0}</b></div>
-<div><small>Today</small><b id="statToday">${Number(progress.todayLeads) || 0}</b></div>
-<div><small>Visitors completed</small><b id="statVisitors">${Number(progress.uniqueVisitors) || 0}</b></div>
-<div><small>Visitors earned</small><b id="statVisitorEarned">$${money(progress.visitorEarned).toFixed(2)}</b></div>
-</div>
-<div class="progressSub">Each visitor can complete up to ${maxOffers} offers. Many visitors can complete through your link.</div>
-</div>
-<div class="secHead"><h2>How you earn</h2><p>Simple — no account needed for your visitors.</p></div>
-<div class="miniSteps"><div><b>1. Share your link</b> — Facebook, Telegram, anywhere.</div><div><b>2. Visitor completes an offer</b> — up to ${maxOffers} offers per visitor.</div><div><b>3. You keep your margin</b> — balance grows here, cash out to LTC anytime.</div></div>
-<div class="exploreBox" id="tipsBox">
-<div class="secHead"><h2>💡 Promote smarter</h2><p>Small things that bring more completions.</p></div>
-<div class="miniSteps"><div><b>🎯 Target big-payout countries</b> — USA, UK, Canada, Australia visitors usually earn more per offer, so your margin grows faster.</div><div><b>🔗 Name every link</b> — Facebook, Telegram, WhatsApp — then History shows which place actually converts.</div><div><b>📱 Mobile first</b> — most offers are phone offers; share where people open links on their phone.</div><div><b>🤝 Margin balance</b> — too high and visitors earn little and quit; 50% keeps both sides happy.</div></div>
-</div>
-
+<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Your share <b>${escHtml(adminCut)}%</b> — 100% of it comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div></div>
 </div>
 <div id="withdrawBox" style="display:none">
 <div class="secHead"><h2>💸 Withdraw</h2><p>Cash out your promoter balance to Litecoin (LTC). No minimum — withdraw any amount up to your balance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
+<div class="infoRows"><div class="infoRow"><span>Available balance</span><b>$${bal}</b></div><div class="infoRow"><span>Method</span><b>Litecoin (LTC)</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
 <button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
 <div class="miniSteps"><div><b>1.</b> Tap Cash Out and enter amount + your LTC address.</div><div><b>2.</b> Rate is shown before you confirm — that exact LTC amount is locked.</div><div><b>3.</b> Admin checks and sends payment. Pending requests show here.</div></div>
 </div>
@@ -2146,12 +2176,12 @@ ${ownPage ? `<div id="overviewBox">
 <div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
-<div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
+<div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your promoter account at a glance.</p></div>
-<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Your margin</span><b>${escHtml(marginPercent)}%</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Links</span><b>${promoLinks.length} link${promoLinks.length === 1 ? "" : "s"} — old links never break</b></div></div>
-<div class="progressSub">Change margin in My Links when generating a link. Your short link works forever — generating a new link never breaks old links.</div>
+<div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Your share</span><b>${escHtml(marginPercent)}%</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
+<div class="progressSub">Promote links are in My Links — max 5, delete one to make a new link.</div>
 </div>` : ""}
 </section>`;
   }
@@ -2198,8 +2228,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v13.css">
-<link rel="preload" as="script" href="/assets/gc-v13.js">
+<link rel="stylesheet" href="/assets/gc-v16.css">
+<link rel="preload" as="script" href="/assets/gc-v16.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2250,6 +2280,14 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="authSwitch"><span id="authSwitchText">Already have an account?</span> <button type="button" id="authSwitchBtn">Login</button></div>
 </div></div>
 `}
+<div class="overlay" id="delLinkOverlay" role="dialog" aria-modal="true" aria-labelledby="delLinkTitle">
+<div class="sheet">
+<div class="sheetTop"><h3 id="delLinkTitle">🗑 Delete link?</h3><button type="button" class="x" id="delLinkClose" aria-label="Close">×</button></div>
+<p class="sheetNote">Delete <b id="delLinkName"></b>? This link will stop working for everyone who has it. This cannot be undone.</p>
+<div class="cashField"><label>Type DELETE to confirm</label><input id="delLinkInput" type="text" placeholder="DELETE" autocomplete="off" spellcheck="false"></div>
+<button type="button" class="delDanger" id="delLinkConfirm" disabled>Delete this link</button>
+<div class="cashMsg" id="delLinkMsg"></div>
+</div></div>
 <div class="overlay" id="cashOverlay" role="dialog" aria-modal="true" aria-labelledby="cashTitle">
 <div class="sheet">
 <div class="sheetTop"><h3 id="cashTitle">💸 Cash Out</h3><button type="button" class="x" id="cashClose" aria-label="Close">×</button></div>
@@ -2263,7 +2301,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v13.js" defer></script>
+<script src="/assets/gc-v16.js" defer></script>
 </body></html>`;
 }
 
@@ -2497,7 +2535,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
-    <label>General Cut % — payout shown in Telegram <span class="badge" id="cutBadge">full payout</span></label>
+    <label>Default Admin Cut % — new promoters + Promote links (My Link always 100%, no cut) <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
     <div class="sub">0 = show the full payout. Cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
   </div>
@@ -2587,8 +2625,8 @@ async function load(){
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>Promoter</th><th>Cut %</th><th>Leads</th><th>Earned</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'</td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+    $('users').innerHTML='<table><tr><th>Promoter</th><th>Admin Cut %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
+      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>LTC address</th><th>Status</th><th>Action</th></tr>'+
@@ -2736,7 +2774,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v13.css" || url.pathname === "/assets/gc-v13.js") {
+    if (url.pathname === "/assets/gc-v16.css" || url.pathname === "/assets/gc-v16.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -2760,11 +2798,11 @@ export default {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "3") return;
+        if (row && row.v === "4") return;
         await initDb(db);
         await ensureAccountColumns(db);
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "3").run().catch(() => {});
+          .bind("__schema_version", "4").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3025,10 +3063,27 @@ export default {
       const margin = Number(body.margin_percent);
       if (!Number.isFinite(margin) || margin < 0 || margin > 100)
         return json({ error: "Margin % must be between 0 and 100" }, 400);
+      const existing = await allPromoLinks(db, account.username_lower);
+      if (existing.length >= 5) return json({ error: "Max 5 promote links — delete one first, then generate a new link" }, 400);
       const pl = await makePromoLink(db, account.username_lower, margin, cap(body.name || "", 40));
       return json({ ok: true, link: pl.link, margin_percent: pl.margin_percent, name: pl.name });
     }
 
+    if (url.pathname === "/api/account/link/delete" && request.method === "POST") {
+      if (!(await rateLimit(db, `plinkdel:${ip}`, 30))) return json({ error: "Too many requests — try again later" }, 429);
+      const account = await promoterFromCookie(request, db);
+      if (!account) return json({ error: "Login to your promoter account first" }, 401);
+      const body = await request.json().catch(() => ({}));
+      if (String(body.confirm || "") !== "DELETE") return json({ error: "Type DELETE to confirm" }, 400);
+      const token = cap(body.token || "", 32).trim();
+      if (!/^[a-f0-9]{16}$/.test(token)) return json({ error: "Link not found" }, 404);
+      const row = await db.prepare(`SELECT token FROM promo_links WHERE token=? AND username_lower=? AND COALESCE(kind,'promote')='promote'`)
+        .bind(token, account.username_lower).first().catch(() => null);
+      if (!row) return json({ error: "Link not found" }, 404);
+      await db.prepare(`DELETE FROM promo_links WHERE token=? AND username_lower=? AND COALESCE(kind,'promote')='promote'`)
+        .bind(token, account.username_lower).run();
+      return json({ ok: true });
+    }
     if (url.pathname === "/api/withdraw" && request.method === "POST") {
       if (!(await rateLimit(db, `withdraw:${ip}`, 20))) return json({ error: "Too many requests — try again later" }, 429);
       const body = await request.json().catch(() => ({}));
@@ -3190,14 +3245,14 @@ export default {
       const withdrawals = wdRes.results || [];
       const users = [];
       for (const u of usersRes.results || []) {
-        const b = await promoterBalance(db, u.username);
+        const b = await promoterStats(db, u.username);
         const pl = await latestPromoLink(db, String(u.username).toLowerCase());
         users.push({
           username: u.username, cut_percent: u.cut_percent, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
-          earned: b.earned, balance: b.balance, pending: b.pending,
+          earned: b.earned, balance: b.balance, pending: b.pending, own_earned: b.ownEarned, promote_earned: b.promoteEarned, own_leads: b.ownLeads, promote_leads: b.promoteLeads,
         });
       }
       return json({
@@ -3466,7 +3521,7 @@ export default {
         cutPercent = user ? parseCutPercent(user.cut_percent)
           : parseCutPercent(await getSetting(db, "cut_percent"));
       } else cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
-      if (visitorMode) {
+      if (visitorMode && promo.kind !== "own") {
         const poolPercent = cutPercent || 100;
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
       }
@@ -3486,7 +3541,7 @@ export default {
         const [uid, key] = await Promise.all([getSetting(db, "adblue_user_id"), getSetting(db, "adblue_api_key")]);
         return { configured: !!(uid && key), offers: [] };
       })();
-      const [feed, progress, ticker, history, ownLink, promoLinks] = await Promise.all([
+      const [feed, progress, ticker, history, ownLink, promoLinks, myOwnLink] = await Promise.all([
         feedPromise,
         ownPage ? userProgress(db, account.username)
           : userProgress(db, "", { token: visitorMode ? promo.token : "", visitorId, identityKey }),
@@ -3494,6 +3549,7 @@ export default {
         ownPage ? promoterHistory(db, account.username) : Promise.resolve([]),
         ownPage ? ensurePromoLink(db, account) : Promise.resolve(null),
         ownPage ? allPromoLinks(db, account.username_lower) : Promise.resolve([]),
+        ownPage ? ensureOwnLink(db, account) : Promise.resolve(null),
       ]);
       feed.offers = applyBoost(feed.offers, await getBoosted(db));
       const offersLocked = !ownPage && !!progress.locked;
@@ -3506,7 +3562,7 @@ export default {
       let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: account ? parseCutPercent(account.cut_percent) || 100 : 100, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);
