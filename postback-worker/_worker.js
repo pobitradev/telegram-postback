@@ -1478,7 +1478,20 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
 .authTab.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;border-color:transparent}
-.toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,220%);opacity:0;visibility:hidden;z-index:80;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
+.authSheet{max-width:440px;padding:26px 24px calc(24px + env(safe-area-inset-bottom))}
+.authHead{text-align:center;margin-top:2px}
+.authMark{width:52px;height:52px;margin:0 auto 12px;border-radius:16px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 12px 30px rgba(34,197,94,.35)}
+.authHead h3{font-size:22px;margin:0}
+.authSub{color:#9db0d6;font-size:13.5px;line-height:1.55;margin-top:6px}
+.authSheet .authTabs{background:rgba(9,17,36,.7);border:1px solid rgba(148,184,255,.22);border-radius:14px;padding:4px;gap:4px}
+.authSheet .authTab{border:0;background:transparent;min-height:44px;border-radius:11px}
+.authSheet .authTab.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a}
+.authSheet .sheetTop{justify-content:flex-end}
+.authSheet .cashField input{min-height:52px}
+.authSwitch{text-align:center;margin-top:16px;color:#9db0d6;font-size:13.5px}
+.authSwitch button{border:0;background:none;color:#4ade80;font:inherit;font-weight:900;cursor:pointer;padding:6px 4px}
+@media(min-width:700px){.overlay{align-items:center;padding:20px}.sheet{border-radius:22px}.authSheet{width:440px}}
+.toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,220%);opacity:0;visibility:hidden;z-index:120;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
 .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
 .ticker{display:flex;align-items:center;gap:12px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
@@ -1564,7 +1577,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 .historyPager button{flex:0 0 104px;min-height:40px;border-radius:11px;border:1px solid rgba(255,255,255,.16);background:rgba(255,255,255,.06);color:inherit;font:inherit;font-weight:800;cursor:pointer}
 .historyPager button:disabled{opacity:.35;cursor:default}.historyPager span{font-size:13px;color:#9db4dd;font-weight:700}
 .historyEmpty{color:#9db4dd;font-size:14px;padding:10px 2px}
-.overlay{position:fixed;inset:0;background:rgba(3,7,18,.72);backdrop-filter:blur(4px);display:none;align-items:flex-end;justify-content:center;z-index:50;padding:0}
+.overlay{position:fixed;inset:0;background:rgba(3,7,18,.72);backdrop-filter:blur(4px);display:none;align-items:flex-end;justify-content:center;z-index:90;padding:0}
 .overlay.open{display:flex}
 .sheet{background:linear-gradient(180deg,#16264a,#0d1832);border:1px solid rgba(148,184,255,.3);border-radius:22px 22px 0 0;width:100%;max-width:560px;padding:24px 22px 28px;box-shadow:0 -18px 50px rgba(0,0,0,.5);animation:up .22s ease}
 @keyframes up{from{transform:translateY(36px);opacity:.4}to{transform:none;opacity:1}}
@@ -1688,15 +1701,17 @@ ${gate ? "" : `<section class="warning"><div class="warnHead">⚠️ Warning —
 <div class="sheetNote">🛡️ Protected by <b>GiftCash Shield</b> — a quick device &amp; country check runs before the offer opens. Complete the steps exactly as described so your reward can be verified.</div>
 </div></div>
 ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-modal="true" aria-labelledby="authTitle">
-<div class="sheet">
-<div class="sheetTop"><h3 id="authTitle">👤 Promoter account</h3><button type="button" class="x" id="authClose" aria-label="Close">×</button></div>
+<div class="sheet authSheet">
+<div class="sheetTop"><span></span><button type="button" class="x" id="authClose" aria-label="Close">×</button></div>
+<div class="authHead"><div class="authMark"><svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><h3 id="authTitle">Create your account</h3><div class="authSub" id="authSub">Get your promoter link and start earning.</div></div>
 <div class="authTabs"><button type="button" class="authTab on" id="tabSignup">Create account</button><button type="button" class="authTab" id="tabLogin">Login</button></div>
-<div class="cashField"><label>Username (your promoter name)</label><input id="authUsername" type="text" placeholder="e.g. rahim" autocomplete="username" spellcheck="false"></div>
+<div class="cashField"><label>Username</label><input id="authUsername" type="text" placeholder="e.g. rahim" autocomplete="username" spellcheck="false"></div>
 <div class="cashField"><label>Password</label><div class="pwWrap"><input id="authPassword" type="password" placeholder="Minimum 8 characters" autocomplete="new-password"><button type="button" class="eyeBtn" id="authEye" aria-label="Show password" title="Show password">👁️</button></div></div>
-<label class="termsRow" id="termsRow"><input type="checkbox" id="authTerms"><span>I agree to the <b>Terms &amp; Conditions</b> — no VPN/proxy, no bots or emulator, no multiple accounts, complete offers honestly.</span></label>
+<div class="cashField" id="confirmField"><label>Confirm password</label><div class="pwWrap"><input id="authConfirm" type="password" placeholder="Type the password again" autocomplete="new-password"><button type="button" class="eyeBtn" id="authConfirmEye" aria-label="Show confirm password" title="Show password">👁️</button></div></div>
+<label class="termsRow" id="termsRow"><input type="checkbox" id="authTerms"><span>I agree to the <b>Terms &amp; Conditions</b> — no VPN/proxy, no bots, no multiple accounts.</span></label>
 <button type="button" class="start" id="authSubmit">Create account →</button>
 <div class="cashMsg" id="authMsg"></div>
-<div class="sheetNote">After creating your account you get your own encrypted promoter link — your username never shows in it. Set your margin, promote the link, balance grows here, cash out to LTC.</div>
+<div class="authSwitch"><span id="authSwitchText">Already have an account?</span> <button type="button" id="authSwitchBtn">Login</button></div>
 </div></div>
 `}
 <div class="overlay" id="cashOverlay" role="dialog" aria-modal="true" aria-labelledby="cashTitle">
@@ -1851,14 +1866,20 @@ function openAuth(mode){authMode=mode;
   document.getElementById('tabSignup').classList.toggle('on',mode==='signup');
   document.getElementById('tabLogin').classList.toggle('on',mode==='login');
   document.getElementById('authSubmit').textContent=mode==='signup'?'Create account →':'Login →';
+  document.getElementById('authTitle').textContent=mode==='signup'?'Create your account':'Welcome back';
+  document.getElementById('authSub').textContent=mode==='signup'?'Get your promoter link and start earning.':'Login to your promoter dashboard.';
+  var cf=document.getElementById('confirmField');if(cf)cf.style.display=mode==='signup'?'':'none';
+  document.getElementById('authSwitchText').textContent=mode==='signup'?'Already have an account?':'New to GiftCash?';
+  document.getElementById('authSwitchBtn').textContent=mode==='signup'?'Login':'Create account';
   var tr=document.getElementById('termsRow');if(tr)tr.style.display=mode==='signup'?'flex':'none';
   var ap=document.getElementById('authPassword');if(ap)ap.autocomplete=mode==='signup'?'new-password':'current-password';
   var m=document.getElementById('authMsg');m.textContent='';m.className='cashMsg';
-  authOverlay.classList.add('open');document.body.style.overflow='hidden';}
+  authOverlay.classList.add('open');document.body.style.overflow='hidden';setTimeout(function(){var u=document.getElementById('authUsername');if(u&&!u.value)u.focus();},60);}
 function closeAuth(){authOverlay.classList.remove('open');document.body.style.overflow='';}
 var ts=document.getElementById('tabSignup');if(ts)ts.addEventListener('click',function(){openAuth('signup');});
 var tl=document.getElementById('tabLogin');if(tl)tl.addEventListener('click',function(){openAuth('login');});
 var ac=document.getElementById('authClose');if(ac)ac.addEventListener('click',closeAuth);
+var asw=document.getElementById('authSwitchBtn');if(asw)asw.addEventListener('click',function(){openAuth(authMode==='signup'?'login':'signup');});
 if(authOverlay)authOverlay.addEventListener('click',function(e){if(e.target===authOverlay)closeAuth();});
 var sb=document.getElementById('signupBtn');if(sb)sb.addEventListener('click',function(){openAuth('signup');});
 var lb=document.getElementById('loginBtn2');if(lb)lb.addEventListener('click',function(){openAuth('login');});
@@ -1913,15 +1934,18 @@ var lo=document.getElementById('logoutBtn2');if(lo)lo.addEventListener('click',f
   fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
   .then(function(){location.href='/';}).catch(function(){location.href='/';});});
 var aeye=document.getElementById('authEye');if(aeye)aeye.addEventListener('click',function(){var ap=document.getElementById('authPassword');var show=ap.type==='password';ap.type=show?'text':'password';aeye.textContent=show?'🙈':'👁️';aeye.setAttribute('aria-label',show?'Hide password':'Show password');ap.focus();});
+var ceye=document.getElementById('authConfirmEye');if(ceye)ceye.addEventListener('click',function(){var ap=document.getElementById('authConfirm');var show=ap.type==='password';ap.type=show?'text':'password';ceye.textContent=show?'🙈':'👁️';ap.focus();});
+['authUsername','authPassword','authConfirm'].forEach(function(id){var el=document.getElementById(id);if(el)el.addEventListener('keydown',function(e){if(e.key==='Enter'){e.preventDefault();var b=document.getElementById('authSubmit');if(b)b.click();}});});
 var asub=document.getElementById('authSubmit');if(asub)asub.addEventListener('click',function(){
   var msg=document.getElementById('authMsg');
   var username=document.getElementById('authUsername').value.trim();
   var password=document.getElementById('authPassword').value;
   if(!username){msg.textContent='Enter a username.';msg.className='cashMsg err';return;}
   if(password.length<8){msg.textContent='Password must be at least 8 characters.';msg.className='cashMsg err';return;}
+  if(authMode==='signup'&&document.getElementById('authConfirm').value!==password){msg.textContent='Passwords do not match — type the same password twice.';msg.className='cashMsg err';document.getElementById('authConfirm').focus();return;}
   if(authMode==='signup'&&!document.getElementById('authTerms').checked){msg.textContent='Please tick ✓ the Terms & Conditions first.';msg.className='cashMsg err';return;}
   var btn=this;btn.disabled=true;msg.textContent='Please wait…';msg.className='cashMsg';
-  fetch('/api/account/'+authMode,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username,password:password,terms:authMode==='signup'?document.getElementById('authTerms').checked:true})})
+  fetch('/api/account/'+authMode,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({username:username,password:password,confirm_password:authMode==='signup'?document.getElementById('authConfirm').value:undefined,terms:authMode==='signup'?document.getElementById('authTerms').checked:true})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){btn.disabled=false;
     if(!x.ok){msg.textContent=x.d.error||'Failed — try again.';msg.className='cashMsg err';return;}
@@ -2620,6 +2644,8 @@ export default {
       if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username))
         return json({ error: "Username: 2-64 characters, letters, numbers, _ . - only" }, 400);
       if (password.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
+      if (body.confirm_password !== undefined && String(body.confirm_password) !== password)
+        return json({ error: "Passwords do not match — type the same password twice" }, 400);
       if (body.terms !== true) return json({ error: "Please tick the Terms & Conditions first" }, 400);
       const lower = username.toLowerCase();
       const existing = await db.prepare(`SELECT username, pw_hash FROM users WHERE username_lower=?`)

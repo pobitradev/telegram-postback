@@ -515,15 +515,20 @@ check("landing shield overlay + VPN check + Start runs same shield (no bypass pa
 // promoter account: guest sees Create account/Login, rahim claims account, new promoter self-signup
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
+check("auth redesign: confirm password + switch + overlay above bottom nav + clean note gone",
+  html.includes('id="authConfirm"') && html.includes("Confirm password") && html.includes('id="authSwitchBtn"') &&
+  html.includes("z-index:90") && html.includes("authSheet") && !html.includes("encrypted promoter link — your username never shows"));
 check("guest account buttons + auth popup", html.includes('id="signupBtn">Create account') &&
   html.includes('id="loginBtn2">Login') && html.includes('id="authOverlay"') &&
-  html.includes("/api/account/") && html.includes("encrypted promoter link") &&
+  html.includes("/api/account/") && html.includes("Get your promoter link") &&
   html.includes('id="authEye"') && html.includes("Show password") &&
   html.includes('id="authTerms"') && html.includes("Terms &amp; Conditions"));
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.5, ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }), env, ctx);
 check("visitor cashout without visitor cookie 400", r.status === 400);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "short" }), env, ctx);
 check("signup short password rejected", r.status === 400);
+r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123", confirm_password: "different123", terms: true }), env, ctx);
+check("signup confirm password mismatch rejected", r.status === 400 && (await r.json()).error.includes("do not match"));
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123" }), env, ctx);
 check("signup without terms tick rejected", r.status === 400 && (await r.json()).error.includes("Terms"));
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "rahimpass123", terms: true }), env, ctx);
