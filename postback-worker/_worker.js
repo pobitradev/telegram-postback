@@ -88,7 +88,7 @@ async function ensureAccountColumns(db) {
     try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
-      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"]]) {
+      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
   }
   // Visitor cap is now max N credited offers (Admin setting, default 2):
@@ -282,14 +282,14 @@ async function ltcRateInfo(db, usdAmount) {
 }
 async function promoFromToken(db, token) {
   if (!/^[a-f0-9]{16}$/.test(String(token || ""))) return null;
-  const row = await db.prepare(`SELECT token, username_lower, margin_percent FROM promo_links WHERE token=?`)
+  const row = await db.prepare(`SELECT token, username_lower, margin_percent, name FROM promo_links WHERE token=?`)
     .bind(token).first().catch(() => null);
   if (!row) return null;
   const user = await db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
     .bind(row.username_lower).first().catch(() => null);
   if (!user) return null;
   return { token: row.token, username: user.username, username_lower: row.username_lower,
-           cut_percent: user.cut_percent, margin_percent: parseMargin(row.margin_percent) };
+           cut_percent: user.cut_percent, margin_percent: parseMargin(row.margin_percent), name: row.name || "" };
 }
 function promoTokenFromLead(s1, s2) {
   const a = String(s1 || "").match(/^gc_([a-f0-9]{16})$/);
@@ -337,13 +337,21 @@ async function latestPromoLink(db, usernameLower) {
   return row ? { token: row.token, margin_percent: parseMargin(row.margin_percent),
                  link: `https://giftcash.fun/?p=${row.token}` } : null;
 }
-async function makePromoLink(db, usernameLower, margin) {
+async function allPromoLinks(db, usernameLower) {
+  const res = await db.prepare(`SELECT token, margin_percent, name, created_at FROM promo_links WHERE username_lower=? ORDER BY created_at ASC`)
+    .bind(usernameLower).all().catch(() => ({ results: [] }));
+  return (res.results || []).map(r => ({ token: r.token, margin_percent: parseMargin(r.margin_percent),
+    name: r.name || "", link: `https://giftcash.fun/?p=${r.token}` }));
+}
+async function makePromoLink(db, usernameLower, margin, name = "") {
+  // Every generate creates a NEW link; old links are never deleted or
+  // changed, so previously shared promoted links keep working forever.
   const token = hexToken(8);
-  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at) VALUES(?,?,?,?)`)
-    .bind(token, usernameLower, margin, Date.now()).run();
+  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at,name) VALUES(?,?,?,?,?)`)
+    .bind(token, usernameLower, margin, Date.now(), cap(name || "", 40).trim()).run();
   await db.prepare(`UPDATE users SET margin_percent=? WHERE username_lower=?`)
     .bind(margin, usernameLower).run().catch(() => {});
-  return { token, margin_percent: margin, link: `https://giftcash.fun/?p=${token}` };
+  return { token, margin_percent: margin, name: cap(name || "", 40).trim(), link: `https://giftcash.fun/?p=${token}` };
 }
 async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
@@ -1148,7 +1156,7 @@ async function makeProtectedLink(db, link, name, s1, visitorKey = null) {
 }
 
 async function promoterHistory(db, s1) {
-  const links = await db.prepare(`SELECT token FROM promo_links WHERE username_lower=?`)
+  const links = await db.prepare(`SELECT token, name FROM promo_links WHERE username_lower=?`)
     .bind(String(s1).toLowerCase()).all().catch(() => ({ results: [] }));
   const gcS1 = (links.results || []).map(r => "gc_" + r.token);
   const placeholders = gcS1.map(() => "?").join(",");
@@ -1159,7 +1167,11 @@ async function promoterHistory(db, s1) {
   for (const l of res.results || []) {
     const sp = await splitForLead(db, l.payout, l.s1, l.s2);
     const vk = String(l.visitor_key || "");
-    const source = vk.startsWith("p:") ? "Promoter link" : vk.startsWith("s:") ? "s1 link" : vk.startsWith("d:") ? "Direct" : "—";
+    const tok = promoTokenFromLead(l.s1, l.s2);
+    const named = tok ? (links.results || []).find(r => r.token === tok) : null;
+    const source = vk.startsWith("p:") || tok
+      ? (named && named.name ? `Link: ${named.name}` : "Promoter link")
+      : vk.startsWith("s:") ? "s1 link" : vk.startsWith("d:") ? "Direct" : "—";
     out.push({
       offer: cap(l.offer_name || "Offer", 120), source,
       country: cap(l.country_code || "", 8), date: Number(l.created_at) || 0,
@@ -1169,7 +1181,7 @@ async function promoterHistory(db, s1) {
   }
   return out;
 }
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [] } = {}) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [] } = {}) {
   const visitorCountry = countryInfo(country);
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = (safeUser && !visitorMode) ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
@@ -1199,9 +1211,12 @@ ${ownPage
 </div>`}
 ${ownPage ? `<div class="marginBox" id="marginBox">
 <label for="marginInput">🤝 Your margin % — you keep this share, visitor gets the rest</label>
-<div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><button type="button" id="genLinkBtn">Generate promoted link</button></div>
+<div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
+<button type="button" id="genLinkBtn" class="genLinkFull">Generate promoted link</button>
+<div class="marginNote">Generating a new link never breaks your old links — every link keeps working. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from.</div>
 <div class="marginNote">Example: offer shows you $5.00, margin 50% → visitor earns $2.50, you keep $2.50. Your username and margin never show in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
+<div class="myLinks" id="myLinks">${promoLinks.map(l => `<div class="myLinkRow"><div class="myLinkInfo"><b>${escHtml(l.name || "Default link")}</b><span>margin ${l.margin_percent}%</span><small>${escHtml(l.link)}</small></div><button type="button" class="myLinkCopy" data-copy="${escAttr(l.link)}">Copy</button></div>`).join("")}</div>
 </div>` : ""}
 ${ownPage ? `<div class="promoStats" id="promoStats">
 <div class="promoStatsHead"><span>📊 Your link stats</span><b id="statTotalLeads">${Number(progress.totalLeads) || 0} leads</b></div>
@@ -1312,6 +1327,13 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .marginRow input{width:92px;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(9,17,36,.85);color:#fff;font-size:16px;font-weight:850;text-align:center;outline:none}
 .marginRow button{flex:1;padding:12px;border:0;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;font:inherit;font-weight:900;font-size:14px;cursor:pointer}
 .marginNote{margin-top:10px;color:#9db0d6;font-size:12.5px;line-height:1.6}
+.genLinkFull{width:100%;min-height:48px;margin-top:9px;border:0;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;font:inherit;font-weight:950;cursor:pointer}
+.marginRow input[type=text]{flex:1;min-width:0}.marginRow input[type=number]{flex:0 0 84px}
+.myLinks{margin-top:10px;display:grid;gap:8px}
+.myLinkRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px}
+.myLinkInfo{flex:1;min-width:0;display:grid;gap:1px}.myLinkInfo b{font-size:14px}.myLinkInfo span{font-size:12px;color:#9db4dd}
+.myLinkInfo small{font-size:12px;color:#4ade80;word-break:break-all}
+.myLinkCopy{flex:0 0 76px;min-height:44px;border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
 .promoLinkOut{user-select:all;-webkit-user-select:all;cursor:text;margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
@@ -1703,11 +1725,11 @@ function genPromoLink(btn){
   var margin=inp?Number(inp.value):50;
   if(!isFinite(margin)||margin<0||margin>100){queueToast('⚠️ Margin must be 0–100%','');return;}
   if(btn)btn.disabled=true;
-  fetch('/api/account/link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({margin_percent:margin})})
+  fetch('/api/account/link',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({margin_percent:margin,name:(document.getElementById('linkNameInput')||{}).value||''})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){if(btn)btn.disabled=false;
     if(!x.ok){queueToast('⚠️ '+(x.d.error||'Could not generate link'),'');return;}
-    var out=document.getElementById('promoLinkOut');if(out)out.textContent=x.d.link;
+    var out=document.getElementById('promoLinkOut');if(out)out.textContent=x.d.link;setTimeout(function(){location.reload();},700);
     copyText(x.d.link).then(function(ok){
       if(ok)queueToast('✅ Link copied!','Margin '+x.d.margin_percent+'% — username stays hidden.');
       else{
@@ -1720,6 +1742,7 @@ function genPromoLink(btn){
 }
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
 var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',function(){genPromoLink(gl);});
+var copyBtns=document.querySelectorAll('.myLinkCopy');for(var ci=0;ci<copyBtns.length;ci++)copyBtns[ci].addEventListener('click',function(){copyText(this.dataset.copy||'');});
 var lo=document.getElementById('logoutBtn2');if(lo)lo.addEventListener('click',function(){
   fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
   .then(function(){location.href='/';}).catch(function(){location.href='/';});});
@@ -2373,8 +2396,8 @@ export default {
       const margin = Number(body.margin_percent);
       if (!Number.isFinite(margin) || margin < 0 || margin > 100)
         return json({ error: "Margin % must be between 0 and 100" }, 400);
-      const pl = await makePromoLink(db, account.username_lower, margin);
-      return json({ ok: true, link: pl.link, margin_percent: pl.margin_percent });
+      const pl = await makePromoLink(db, account.username_lower, margin, cap(body.name || "", 40));
+      return json({ ok: true, link: pl.link, margin_percent: pl.margin_percent, name: pl.name });
     }
 
     if (url.pathname === "/api/withdraw" && request.method === "POST") {
@@ -2751,10 +2774,10 @@ export default {
       const ticker = gate ? [] : await liveLeads(db, account);
       const history = ownPage ? await promoterHistory(db, account.username) : [];
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
-      const ownLink = (!visitorMode && account && s1.toLowerCase() === account.username_lower)
-        ? await latestPromoLink(db, account.username_lower) : null;
+      const ownLink = ownPage ? await ensurePromoLink(db, account) : null;
+      const promoLinks = ownPage ? await allPromoLinks(db, account.username_lower) : [];
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);

@@ -133,7 +133,7 @@ function stmt(sql) {
         promoterSessions.set(this._args[0], { username_lower: this._args[1], exp: this._args[2] });
       else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
       else if (sql.includes("INSERT INTO promo_links"))
-        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3] });
+        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '' });
       else if (sql.startsWith("UPDATE users SET margin_percent")) {
         const u = users.get(this._args[1]); if (u) u.margin_percent = this._args[0];
       }
@@ -897,6 +897,29 @@ check("promoter history box: rows data, 5/page pager, source/country/status, foo
 r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = await r.text();
 check("visitor page has no promoter history box", !html.includes('id="historyCard"'));
+
+// ---- named links: old links keep working, history shows link name ----
+r = await worker.fetch(post("/api/account/link", { margin_percent: 50, name: "Facebook" }, pcookie), env, ctx);
+const fbLink = await r.json();
+const fbTok = (fbLink.link || "").split("p=")[1] || "";
+check("named link created", r.status === 200 && fbLink.name === "Facebook" && /^[a-f0-9]{16}$/.test(fbTok));
+r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
+html = await r.text();
+check("old promoted link still works after new link generated",
+  r.status === 200 && html.includes("Available offers"));
+r = await worker.fetch(req("/?p=" + fbTok), env, ctx);
+html = await r.text();
+const fbCookie = (r.headers.get("set-cookie") || "").split(";")[0];
+const fbVid = fbCookie.split("=")[1] || "";
+check("named link opens offers no account", html.includes("Available offers"));
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=FbOffer&payout=2.00&s1=gc_${fbTok}&s2=${fbVid}&lead_id=300000010&country_code=GB&ip=8.8.4.4`), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("history shows named link source + link list with name/default + placeholder",
+  html.includes("Link: Facebook") && html.includes('id="linkNameInput"') &&
+  html.includes("Facebook") && html.includes("Default link") &&
+  html.includes("never breaks your old links"));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
