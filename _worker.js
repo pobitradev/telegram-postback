@@ -89,7 +89,8 @@ async function ensureAccountColumns(db) {
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
       ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"],
-      ["promo_links","short_code TEXT"],["promo_links","kind TEXT DEFAULT 'promote'"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
+      ["promo_links","short_code TEXT"],["promo_links","kind TEXT DEFAULT 'promote'"],
+      ["leads","promoter_share REAL"],["leads","visitor_share REAL"],["leads","pool_amount REAL"],["leads","kind_snapshot TEXT"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
   }
   // Visitor cap is now max N credited offers (Admin setting, default 2):
@@ -351,13 +352,36 @@ async function splitForLead(db, payout, s1, s2) {
   if (user) poolPercent = parseCutPercent(user.cut_percent);
   if (!poolPercent) poolPercent = 100;
   const kind = promo && promo.kind === "own" ? "own" : "promote";
-  // My Link: pool = promoter share %; promoter keeps the pool and pays own users manually. Promote links: margin split of pool, visitor paid by GiftCash.
+  // My Link: FULL payment, no Admin cut (pool = 100% of gross), promoter
+  // pays own users manually. Promote links: cut% pool split by margin.
+  // Plain s1 lead (no promo link): promoter owns the whole pool and pays
+  // their visitor manually (My Link model) — visitor share 0 in GiftCash,
+  // never pay the same pool to both.
+  if (kind === "own") poolPercent = 100;
   const pool = gross * poolPercent / 100;
   const margin = kind === "own" ? 100 : promo ? promo.margin_percent : 100;
-  return { gross, poolPercent, pool: money(pool), margin, kind,
-           promoterShare: money(pool * margin / 100),
-           visitorShare: money(pool * (100 - margin) / 100),
+  const r4 = (n) => Math.round(n * 10000) / 10000;
+  return { gross, poolPercent, pool: r4(pool), margin, kind,
+           promoterShare: r4(pool * margin / 100),
+           visitorShare: r4(pool * (100 - margin) / 100),
            promo, user };
+}
+// Snapshot split: shares frozen on the lead at postback time. Later cut/
+// margin/link-delete changes never rewrite past earnings.
+async function splitForRow(db, row) {
+  if (row && row.promoter_share !== null && row.promoter_share !== undefined &&
+      row.visitor_share !== null && row.visitor_share !== undefined) {
+    const kind = row.kind_snapshot === "own" ? "own" : "promote";
+    const tok = promoTokenFromLead(row.s1, row.s2);
+    const promo = tok ? await promoFromToken(db, tok) : null;
+    return { gross: Number(row.payout) || 0, pool: Number(row.pool_amount) || 0,
+      promoterShare: Number(row.promoter_share) || 0,
+      visitorShare: Number(row.visitor_share) || 0,
+      kind, margin: promo ? promo.margin_percent : kind === "own" ? 100 : null,
+      promo: promo || (tok ? { kind, name: "" } : null),
+      user: promo ? { username: promo.username } : null };
+  }
+  return splitForLead(db, row.payout, row.s1, row.s2);
 }
 function shortCode() {
   const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
@@ -433,15 +457,15 @@ async function visitorBalance(db, token, visitorId) {
   if (!/^[a-f0-9]{16}$/.test(token || "") || !/^[a-f0-9]{12}$/.test(visitorId || "")) return empty;
   const s2key = `gc1_${token}_${visitorId}`;
   const rows = await db.prepare(
-    `SELECT lead_id, offer_name, payout, s1, s2, created_at FROM leads WHERE s2=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
+    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE s2=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
   ).bind(s2key).all().catch(() => ({ results: [] }));
-  const splits = await Promise.all((rows.results || []).map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
+  const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
   splits.forEach((sp) => { earned += sp.visitorShare; });
   const firstRow = (rows.results || [])[0];
   const lastLead = firstRow ? { lead_id: firstRow.lead_id, offer_name: cap(firstRow.offer_name || "", 120),
     payout: splits[0].visitorShare.toFixed(2), created_at: firstRow.created_at } : null;
-  earned = money(earned);
+  earned = Math.round(earned * 10000) / 10000;
   let pending = 0, paid = 0;
   const wres = await db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
     .bind("v:" + s2key).all().catch(() => ({ results: [] }));
@@ -450,7 +474,7 @@ async function visitorBalance(db, token, visitorId) {
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
   pending = money(pending); paid = money(paid);
-  return { balance: Math.max(0, money(earned - pending - paid)), earned, pending, paid,
+  return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
            completed: (rows.results || []).length, lastLead,
            lastLeadId: lastLead ? lastLead.lead_id : "" };
 }
@@ -458,15 +482,15 @@ async function identityBalance(db, visitorKey) {
   const empty = { balance: 0, earned: 0, pending: 0, paid: 0, completed: 0, lastLead: null, lastLeadId: "" };
   if (!visitorKey) return empty;
   const rows = await db.prepare(
-    `SELECT lead_id, offer_name, payout, s1, s2, created_at FROM leads WHERE visitor_key=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
+    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE visitor_key=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
   ).bind(visitorKey).all().catch(() => ({ results: [] }));
-  const splits = await Promise.all((rows.results || []).map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
+  const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
-  splits.forEach((sp) => { earned += sp.promo ? sp.visitorShare : sp.pool; });
+  splits.forEach((sp) => { earned += sp.visitorShare; });
   const firstRow = (rows.results || [])[0];
   const lastLead = firstRow ? { lead_id: firstRow.lead_id, offer_name: cap(firstRow.offer_name || "", 120),
-    payout: (splits[0].promo ? splits[0].visitorShare : splits[0].pool).toFixed(2), created_at: firstRow.created_at } : null;
-  earned = money(earned);
+    payout: splits[0].visitorShare.toFixed(2), created_at: firstRow.created_at } : null;
+  earned = Math.round(earned * 10000) / 10000;
   let pending = 0, paid = 0;
   const pm = visitorKey.match(/^p:([a-f0-9]{16}):([a-f0-9]{12})$/);
   const wkeys = pm ? ["v:" + visitorKey, `v:gc1_${pm[1]}_${pm[2]}`] : ["v:" + visitorKey];
@@ -479,7 +503,7 @@ async function identityBalance(db, visitorKey) {
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
   pending = money(pending); paid = money(paid);
-  return { balance: Math.max(0, money(earned - pending - paid)), earned, pending, paid,
+  return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
            completed: (rows.results || []).length, lastLead,
            lastLeadId: lastLead ? lastLead.lead_id : "" };
 }
@@ -489,15 +513,15 @@ async function promoterBalance(db, s1) {
   const [user, leadRows, wres] = await Promise.all([
     db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
       .bind(s1.toLowerCase()).first().catch(() => null),
-    db.prepare(`SELECT payout, s1, s2, created_at FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1`)
+    db.prepare(`SELECT payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1`)
       .bind(s1).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
       .bind(s1.toLowerCase()).all().catch(() => ({ results: [] })),
   ]);
-  const splits = await Promise.all((leadRows.results || []).map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
+  const splits = await Promise.all((leadRows.results || []).map((l) => splitForRow(db, l)));
   let earnedSum = 0;
   splits.forEach((sp) => { earnedSum += sp.promoterShare; });
-  const earned = money(earnedSum);
+  const earned = Math.round(earnedSum * 10000) / 10000;
   let pending = 0, paid = 0;
   for (const w of wres.results || []) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
@@ -505,7 +529,7 @@ async function promoterBalance(db, s1) {
   }
   pending = money(pending); paid = money(paid);
   return {
-    balance: Math.max(0, money(earned - pending - paid)),
+    balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000),
     earned, pending, paid,
     registered: !!user,
     username: user ? user.username : s1,
@@ -519,13 +543,13 @@ async function promoterStats(db, s1) {
   const [user, rows, wres] = await Promise.all([
     db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).first().catch(() => null),
-    db.prepare(`SELECT payout, s1, s2, visitor_key, created_at FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1 ORDER BY created_at DESC`)
+    db.prepare(`SELECT payout, s1, s2, visitor_key, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1 ORDER BY created_at DESC`)
       .bind(s1).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).all().catch(() => ({ results: [] })),
   ]);
   const leads = rows.results || [];
-  const splits = await Promise.all(leads.map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
+  const splits = await Promise.all(leads.map((l) => splitForRow(db, l)));
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
   const visitors = new Set();
   let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0;
@@ -536,14 +560,14 @@ async function promoterStats(db, s1) {
     else { promoteEarned += splits[i].promoterShare; promoteLeads++; }
     if (splits[i].promo) visitorEarned += splits[i].visitorShare;
   });
-  const earned = money(earnedSum);
+  const earned = Math.round(earnedSum * 10000) / 10000;
   let pending = 0, paid = 0;
   for (const w of wres.results || []) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
   pending = money(pending); paid = money(paid);
-  return { balance: Math.max(0, money(earned - pending - paid)), earned, pending, paid,
+  return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
     registered: !!user, username: user ? user.username : s1,
     completed: leads.length, totalLeads: leads.length,
     todayLeads: leads.filter(l => Number(l.created_at) >= todayStart.getTime()).length,
@@ -572,7 +596,7 @@ async function liveLeads(db, account = null) {
   try {
     const rows = await db.prepare(
       `SELECT l.lead_id AS lead_id, l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout,
-              l.country_code AS country_code, l.created_at AS created_at,
+              l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot,
               u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
        FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
        WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
@@ -580,15 +604,15 @@ async function liveLeads(db, account = null) {
        ORDER BY l.created_at DESC LIMIT 12`
     ).bind(...(account ? [account.username] : [])).all();
     const picked = (rows.results || []).filter(r => (r.username || r.s1 || "").trim());
-    const splits = await Promise.all(picked.map((r) => splitForLead(db, r.payout || "0", r.s1, r.s2)));
+    const splits = await Promise.all(picked.map((r) => splitForRow(db, r)));
     const out = [];
     picked.forEach((r, i) => {
       const sp = splits[i];
       out.push({
-        id: cap(r.lead_id || "", 64),
-        user: cap(r.username || r.s1, 32),
+        id: account ? cap(r.lead_id || "", 64) : "",
+        user: account ? cap(r.username || r.s1, 32) : "A member",
         offer: cap(r.offer_name || "an offer", 60),
-        amount: (sp.promo ? sp.visitorShare : sp.pool).toFixed(2),
+        amount: (sp.kind === "own" ? sp.pool : sp.visitorShare).toFixed(2),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
@@ -642,29 +666,44 @@ async function handlePostback(request, env, ctx, url) {
     }
   }
   if (lead.payout && !/^\d+(\.\d+)?$/.test(lead.payout)) lead.payout = "0";
+  if (!(Number(lead.payout) > 0) && /^\d+$/.test(lead.payout_cents || ""))
+    lead.payout = String(Number(lead.payout_cents) / 100);
   // Security: absurd payout or chargeback/reversal status never credits.
   const payoutNum = Number(lead.payout) || 0;
   const suspicious = payoutNum > 10000 || /chargeback|revers|reject|fraud|cancel/i.test(lead.status || "");
   const visitorKey = visitorKeyForLead(lead.s1, lead.s2);
+  // Chargeback/reversal for an already-credited lead: debit it now.
+  if (suspicious) {
+    const ex = await db.prepare(`SELECT credited FROM leads WHERE lead_id=?`).bind(lead.lead_id).first().catch(() => null);
+    if (ex) {
+      if (Number(ex.credited) === 1)
+        await db.prepare(`UPDATE leads SET credited=0, status=?, telegram_status='chargeback_uncredited' WHERE lead_id=?`)
+          .bind(lead.status, lead.lead_id).run().catch(() => {});
+      return new Response("OK chargeback", { status: 200 });
+    }
+  }
+  const snapSplit = await splitForLead(db, lead.payout, lead.s1, lead.s2);
   const rules = await visitorRules(db);
   const capped = suspicious || (!!visitorKey && (
     (await creditedCountForVisitor(db, visitorKey)) >= rules.maxOffers ||
     (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers));
 
   const ins = await db.prepare(
-    `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
     lead.country_code, lead.s1, lead.s2, lead.click_id, lead.status, lead.unix_ts, lead.ip,
-    suspicious ? "suspicious_uncredited" : capped ? "capped_max_offers" : "pending", Date.now(), visitorKey, capped ? 0 : 1).run()
+    suspicious ? "suspicious_uncredited" : capped ? "capped_max_offers" : "pending", Date.now(), visitorKey, capped ? 0 : 1,
+    snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind).run()
     .catch(async () => {
       // Insert raced/failed: store as capped, never credit twice.
       return db.prepare(
-        `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)`
+        `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`
       ).bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
         lead.country_code, lead.s1, lead.s2, lead.click_id, lead.status, lead.unix_ts, lead.ip,
-        "capped_max_offers", Date.now(), visitorKey).run().catch(() => ({ meta: { changes: 0 } }));
+        "capped_max_offers", Date.now(), visitorKey,
+        snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind).run().catch(() => ({ meta: { changes: 0 } }));
     });
 
   if (!ins.meta || ins.meta.changes === 0) return new Response("OK duplicate", { status: 200 });
@@ -1413,9 +1452,9 @@ async function promoterHistory(db, s1) {
   const gcS1 = (links.results || []).map(r => "gc_" + r.token);
   const placeholders = gcS1.map(() => "?").join(",");
   const res = await db.prepare(
-    `SELECT lead_id, offer_name, payout, country_code, s1, s2, visitor_key, credited, created_at FROM leads WHERE lower(s1)=lower(?)${gcS1.length ? ` OR s1 IN (${placeholders})` : ""} ORDER BY created_at DESC LIMIT 100`
+    `SELECT lead_id, offer_name, payout, country_code, s1, s2, visitor_key, credited, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?)${gcS1.length ? ` OR s1 IN (${placeholders})` : ""} ORDER BY created_at DESC LIMIT 100`
   ).bind(s1, ...gcS1).all().catch(() => ({ results: [] }));
-  const histSplits = await Promise.all((res.results || []).map((l) => splitForLead(db, l.payout, l.s1, l.s2)));
+  const histSplits = await Promise.all((res.results || []).map((l) => splitForRow(db, l)));
   const out = [];
   (res.results || []).forEach((l, hi) => {
     const sp = histSplits[hi];
@@ -2906,11 +2945,21 @@ export default {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "5") return;
+        if (row && row.v === "6") return;
         await initDb(db);
         await ensureAccountColumns(db);
+        // One-time backfill: freeze current split onto old leads so future
+        // cut/link changes never rewrite past earnings.
+        try {
+          const old = await db.prepare(`SELECT lead_id, payout, s1, s2 FROM leads WHERE promoter_share IS NULL LIMIT 5000`).all();
+          for (const l of old.results || []) {
+            const sp = await splitForLead(db, l.payout, l.s1, l.s2);
+            await db.prepare(`UPDATE leads SET promoter_share=?, visitor_share=?, pool_amount=?, kind_snapshot=? WHERE lead_id=?`)
+              .bind(sp.promoterShare, sp.visitorShare, sp.pool, sp.kind, l.lead_id).run().catch(() => {});
+          }
+        } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "5").run().catch(() => {});
+          .bind("__schema_version", "6").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3099,6 +3148,8 @@ export default {
       const body = await request.json().catch(() => ({}));
       const username = cap(body.username || "", 64).trim();
       const password = String(body.password || "");
+      if (/^gc_[a-f0-9]{16}$/i.test(username))
+        return json({ error: "This username is reserved" }, 400);
       if (!/^[A-Za-z0-9_.-]{2,64}$/.test(username))
         return json({ error: "Username: 2-64 characters, letters, numbers, _ . - only" }, 400);
       if (password.length < 8) return json({ error: "Password must be at least 8 characters" }, 400);
@@ -3110,6 +3161,12 @@ export default {
         .bind(lower).first().catch(() => null);
       if (existing && existing.pw_hash)
         return json({ error: "This username is taken — login instead" }, 409);
+      if (!existing) {
+        const prior = await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE lower(s1)=?`)
+          .bind(lower).first().catch(() => null);
+        if (prior && Number(prior.c) > 0)
+          return json({ error: "This username is reserved — contact admin to claim it" }, 409);
+      }
       if (existing) {
         const claimed = await db.prepare(
           `SELECT (SELECT COUNT(*) FROM promo_links WHERE username_lower=?) +
@@ -3121,8 +3178,10 @@ export default {
       const hash = await pbkdf2(password, salt);
       if (existing) {
         // admin-created promoter claims their account
-        await db.prepare(`UPDATE users SET pw_salt=?, pw_hash=? WHERE username_lower=?`)
+        const upd = await db.prepare(`UPDATE users SET pw_salt=?, pw_hash=? WHERE username_lower=? AND pw_hash IS NULL`)
           .bind(salt, hash, lower).run();
+        if (!upd.meta || upd.meta.changes === 0)
+          return json({ error: "This username is taken — login instead" }, 409);
       } else {
         const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
         await db.prepare(
@@ -3327,13 +3386,13 @@ export default {
       const secret = await getSetting(db, "postback_secret");
       const tpl = "source={source}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
       const { results } = await db.prepare(
-        `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,ip,visitor_key,credited,telegram_status,created_at
+        `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,ip,visitor_key,credited,telegram_status,created_at,promoter_share,visitor_share,pool_amount,kind_snapshot
          FROM leads ORDER BY created_at DESC LIMIT 100`
       ).all();
       // Full lead detail for admin: promoter, named link, split, click timeline.
       const leadDetails = [];
       for (const l of results || []) {
-        const sp = await splitForLead(db, l.payout, l.s1, l.s2);
+        const sp = await splitForRow(db, l);
         const linkName = sp.promo ? (sp.promo.name || "") : "";
         let clickAt = null, clickOffer = "";
         if (l.visitor_key) {
@@ -3562,6 +3621,8 @@ export default {
       }
       if (url.pathname === "/api/users/delete" && request.method === "POST") {
         const username = cap(body.username || "", 64).trim();
+        await db.prepare(`DELETE FROM promoter_sessions WHERE username_lower=?`).bind(username.toLowerCase()).run().catch(() => {});
+        await db.prepare(`DELETE FROM promo_links WHERE username_lower=?`).bind(username.toLowerCase()).run().catch(() => {});
         await db.prepare(`DELETE FROM users WHERE username_lower=?`).bind(username.toLowerCase()).run();
         return json({ ok: true });
       }
@@ -3591,7 +3652,7 @@ export default {
         const row = await db.prepare(`SELECT id, status FROM withdrawals WHERE id=?`).bind(id).first().catch(() => null);
         if (!row) return json({ error: "Withdraw request not found" }, 404);
         if (row.status !== "pending") return json({ error: "Already " + row.status }, 409);
-        await db.prepare(`UPDATE withdrawals SET status=?, decided_at=? WHERE id=? AND status='pending'`)
+        const dec = await db.prepare(`UPDATE withdrawals SET status=?, decided_at=? WHERE id=? AND status='pending'`)
           .bind(action, Date.now(), id).run();
         return json({ ok: true, status: action });
       }
@@ -3664,10 +3725,8 @@ export default {
         const poolPercent = cutPercent || 100;
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
       } else if (visitorMode) {
-        // My Link: cut_percent 0 means full pool (100%), same as splitForLead.
-        // Without this a new promoter (default cut 0) showed $0.00 rewards
-        // and the zero-reward filter hid every offer ("No offers available").
-        cutPercent = cutPercent || 100;
+        // My Link: full payment, no Admin cut — display = 100% of gross.
+        cutPercent = 100;
       }
       const feedS1 = visitorMode ? `gc_${promo.token}` : s1;
       const feedS2 = visitorMode ? visitorId : ownPage ? "promoter_self" : visitorId;
