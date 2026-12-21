@@ -1069,6 +1069,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("preview cached per country+device", feedCalls.length === cachedBefore);
   r = await worker.fetch(req("/api/offers/preview?country=BD", { headers: { cookie: cookie2 } }), env, ctx);
   const pvBd = await r.json();
+  { const sh = await worker.fetch(req("/api/offers/preview?country=US", { headers: { cookie: pcookie, "user-agent": "HeadlessChrome/126" } }), env, ctx);
+    check("preview shield blocks headless promoter", sh.status === 403); }
   check("preview admin BD: only BD offer", r.status === 200 && pvBd.offers.length === 1 && pvBd.offers[0].name === "BD Only Offer");
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;

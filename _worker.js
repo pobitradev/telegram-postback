@@ -2849,6 +2849,16 @@ export default {
       const account = await promoterFromCookie(request, db);
       const admin = account ? false : await isAuthed(request, db);
       if (!account && !admin) return json({ error: "Login to your promoter account to preview offers by country." }, 401);
+      // Shield gate: preview is offer access too. VPN/proxy/datacenter or
+      // headless promoter connections are blocked; admin (owner) exempt.
+      if (!admin) {
+        const ua = cap(request.headers.get("user-agent") || "", 400);
+        if (/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright|BlueStacks|Nox|MuMu|Genymotion/i.test(ua))
+          return json({ error: "🛡️ Shield: automated/emulator browser detected. Use a real device and normal browser." }, 403);
+        const vpn = await vpnVerdict(request, db);
+        if (vpn.status === "fail")
+          return json({ error: "🛡️ Shield: " + vpn.detail }, 403);
+      }
       const cc = cap(url.searchParams.get("country") || "", 2).toUpperCase();
       if (!countryInfo(cc)) return json({ error: "Pick a valid country." }, 400);
       const dev = cap(url.searchParams.get("device") || "android", 10).toLowerCase();
