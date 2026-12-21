@@ -25,6 +25,9 @@ globalThis.fetch = async (url, opts) => {
       : { proxy: "no", type: "Residential", risk: 5, provider: "Example ISP" };
     return { ok: true, json: async () => ({ status: "ok", [ip]: row }) };
   }
+  if (String(url).includes("kraken.com")) {
+    return { ok: true, json: async () => ({ result: { XXLTCZUSD: { c: ["100.00"] } } }) };
+  }
   if (String(url).includes("feed.php")) {
     feedCalls.push(String(url));
     return { ok: true, text: async () => JSON.stringify({ offers: [
@@ -61,6 +64,10 @@ function stmt(sql) {
         const key = sql.includes("fp_hash=?") ? "fp_hash" : "ip_hash";
         return { c: shieldAttempts.filter(a => a[key] === this._args[0] && a.created_at > this._args[1]).length };
       }
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && sql.includes("visitor_key=?"))
+        return { c: [...leads.values()].filter(l => l.visitor_key === this._args[0] && l.credited !== 0).length };
+      if (sql.includes("COUNT(*)") && sql.includes("FROM leads") && sql.includes("ip=?"))
+        return { c: [...leads.values()].filter(l => l.ip === this._args[0] && l.credited !== 0 && l.visitor_key).length };
       if (sql.includes("FROM leads") && sql.includes("visitor_key=?"))
         return [...leads.values()].find(l => l.visitor_key === this._args[0] && l.credited !== 0) || null;
       if (sql.includes("FROM leads") && sql.includes("lead_id=?")) return leads.get(this._args[0]) || null;
@@ -90,6 +97,10 @@ function stmt(sql) {
         return { results: [...leads.values()].filter(l => l.visitor_key === this._args[0] && l.credited !== 0).reverse() };
       if (sql.includes("FROM leads") && sql.includes("WHERE s2=?"))
         return { results: [...leads.values()].filter(l => l.s2 === this._args[0] && l.credited !== 0).reverse() };
+      if (sql.includes("FROM promo_links"))
+        return { results: [...promoLinks.values()].filter(x => x.username_lower === this._args[0]) };
+      if (sql.includes("FROM leads") && sql.includes("s1 IN"))
+        return { results: [...leads.values()].filter(l => (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase() || this._args.slice(1).includes(l.s1)).reverse() };
       if (sql.includes("FROM leads") && sql.includes("lower(s1)"))
         return { results: [...leads.values()].filter(l => l.credited !== 0 && (l.s1||"").toLowerCase() === String(this._args[0]).toLowerCase()) };
       if (sql.includes("FROM withdrawals") && sql.includes("username_lower=?"))
@@ -105,8 +116,6 @@ function stmt(sql) {
       else if (sql.startsWith("INSERT OR IGNORE INTO leads")) {
         const [lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at, visitor_key, credited] = this._args;
         if (leads.has(lead_id)) return { meta: { changes: 0 } };
-        if (visitor_key && credited === 1 && [...leads.values()].some(l => l.visitor_key === visitor_key && l.credited === 1))
-          throw new Error("UNIQUE constraint failed: leads.visitor_key");
         leads.set(lead_id, { lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at, visitor_key: visitor_key || null, credited: credited === undefined ? 1 : credited });
         return { meta: { changes: 1 } };
       }
@@ -130,8 +139,10 @@ function stmt(sql) {
       }
       else if (sql.startsWith("DELETE FROM users")) users.delete(this._args[0]);
       else if (sql.includes("INSERT INTO withdrawals")) {
-        const [id, username_lower, username, amount, ltc_address, created_at] = this._args;
-        withdrawals.set(id, { id, username_lower, username, amount, ltc_address, status: "pending", created_at, decided_at: null });
+        const [id, username_lower, username, amount, ltc_address, created_at, ltc_rate, ltc_amount, coins] = this._args;
+        if ([...withdrawals.values()].some(w => w.username_lower === username_lower && w.status === "pending"))
+          throw new Error("UNIQUE constraint failed: withdrawals_one_pending");
+        withdrawals.set(id, { id, username_lower, username, amount, ltc_address, status: "pending", created_at, decided_at: null, ltc_rate, ltc_amount, coins });
       }
       else if (sql.startsWith("UPDATE withdrawals")) {
         const w = withdrawals.get(this._args[2]);
@@ -401,10 +412,9 @@ check("visitor country flag on cards + heading + popup data",
 r = await worker.fetch(req("/", { headers: { "cf-ipcountry": "XX" } }), env, ctx);
 html = await r.text();
 check("unknown country XX -> no flag chip", !html.includes('class="flagChip"'));
-check("grid/list view toggle icons + list view css/js",
-  html.includes('id="viewGrid"') && html.includes('id="viewList"') &&
-  html.includes("Grid view") && html.includes("List view") &&
-  html.includes("listView") && html.includes("gc_view"));
+check("direct gate hides offers + toggle, shows create account",
+  html.includes("Create account to see offers") && !html.includes('id="viewGrid"') &&
+  !html.includes("Available offers"));
 
 // progress: goal setting, landing card, live endpoint, admin stats
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", progress_goal: 0 }, cookie2), env, ctx);
@@ -418,16 +428,16 @@ check("rahim lead telegram cut $0.50", telegramCalls.at(-1).body.text.includes("
   telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
 r = await worker.fetch(req("/api/progress?s1=rahim"), env, ctx);
 let prog = await r.json();
-check("s1 visitor progress is own 0/1, not promoter total", prog.completed === 0 && prog.goal === 1 && prog.last_lead === null && prog.balance === 0);
+check("s1 visitor progress is own 0/1, not promoter total", prog.completed === 0 && prog.goal === 2 && prog.min_coins === 500 && prog.max_offers === 2 && prog.last_lead === null && prog.balance === 0);
 r = await worker.fetch(req("/api/progress?s1=" + encodeURIComponent("<script>")), env, ctx);
 prog = await r.json();
 check("progress bad s1 safe", prog.completed === 0 && prog.last_lead === null);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
 check("s1 visitor landing progress 0/1 + bar + toast + poll",
-  html.includes("0/1 offers completed") && html.includes('id="barFill"') &&
+  html.includes("0/500 coins") && html.includes('id="barFill"') &&
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
-r = await worker.fetch(req("/"), env, ctx);
+r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
 check("live ticker shows who completed + cut amount",
   html.includes('class="ticker"') && html.includes("liveDot") && html.includes("rahim") && html.includes("completed"));
@@ -450,7 +460,9 @@ const live = await r.json();
 check("api/live returns username leads only, no-username hidden",
   Array.isArray(live.leads) && live.leads.some(l => l.user === "rahim" && l.amount === "0.50") &&
   !live.leads.some(l => l.user === "Admin" || !l.user) && live.leads.every(l => l.id && l.offer));
-check("guest landing shows progress card 0/1 + steps", html.includes('id="progressCard"') && html.includes("0/1 offers completed") && html.includes("How it works"));
+r = await worker.fetch(req("/"), env, ctx);
+html = await r.text();
+check("direct guest gate: create account to see offers, no offers/progress", html.includes("Create account to see offers") && !html.includes('id="progressCard"') && !html.includes("Available offers"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
 const rahimRow = state.users.find(u => u.username === "rahim");
@@ -518,8 +530,8 @@ r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
 check("promoter balance card $1.50 + Cash Out + popup LTC: $1.50 + Cash Out button + popup LTC",
   html.includes("Your balance") && html.includes('id="balanceAmt">$1.50') &&
-  html.includes('id="cashOutBtn">Cash Out') && html.includes('id="cashOverlay"') &&
-  !html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("No minimum") && html.includes("LTC (Litecoin) address") &&
+  html.includes('id="cashOutBtn"') && html.includes('Cash Out →') && html.includes('id="cashOverlay"') &&
+  html.includes('id="cashAmount"') && html.includes("full balance") && html.includes("Rate") && html.includes("LTC (Litecoin) address") &&
   html.includes("Request Withdraw") && html.includes("/api/withdraw"));
 check("promoter stats replace progress bar", html.includes("Your link stats") && html.includes("Completed via your link") && !html.includes('id="progressText"') && html.indexOf("Your balance") < html.indexOf("Your link stats"));
 r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
@@ -531,19 +543,19 @@ check("bad LTC address rejected", r.status === 400);
 r = await worker.fetch(post("/api/withdraw", { s1: "ghost99", ltc_address: LTC }), env, ctx);
 check("withdraw as someone else without visitor cookie 400", r.status === 400);
 const tgBeforeWd = telegramCalls.length;
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx); // amount ignored: full balance
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", amount: 0.37, ltc_address: LTC }, pcookie), env, ctx); // partial amount (MAX = full)
 let wd = await r.json();
 await new Promise((res) => setTimeout(res, 50));
-check("no-amount withdraw sends FULL balance $1.50 pending, balance $0, telegram to admin",
-  r.status === 200 && wd.balance === 0 && wd.pending === 1.5 &&
+check("promoter partial amount withdraw $0.37 pending, balance $1.13, telegram to admin",
+  r.status === 200 && wd.balance === 1.13 && wd.pending === 0.37 &&
   telegramCalls.length === tgBeforeWd + 1 && telegramCalls.at(-1).body.text.includes("Withdraw request") &&
-  telegramCalls.at(-1).body.text.includes("$1.50"));
+  telegramCalls.at(-1).body.text.includes("$0.37"));
 r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
 state = await r.json();
 check("admin state: pending withdrawal + rahim balance/pending",
   state.pending_withdrawals === 1 && state.withdrawals[0].status === "pending" &&
   state.withdrawals[0].ltc_address === LTC &&
-  state.users.find(u=>u.username==="rahim").balance === 0);
+  state.users.find(u=>u.username==="rahim").balance === 1.13);
 r = await worker.fetch(req("/admin"), env, ctx);
 html = await r.text();
 check("admin withdraw card + Mark paid/Reject + pending stat",
@@ -565,13 +577,13 @@ r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "pai
 check("double decide 409", r.status === 409);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = await r.text();
-check("landing balance $0.00 after paid", html.includes('id="balanceAmt">$0.00'));
+check("s1 visitor balance 0 coins after promoter paid", html.includes('id="balanceAmt">0 coins'));
 r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: LTC }, pcookie), env, ctx);
 check("withdraw with $0 balance rejected (no threshold, but nothing to send)", r.status === 400 && (await r.json()).error.includes("No balance"));
 r = await worker.fetch(req("/"), env, ctx);
 html = await r.text();
-check("guest balance card $0 + one-offer note", html.includes("Your balance") &&
-  html.includes('id="balanceAmt">$0.00') && html.includes("Complete 1 offer"));
+check("direct guest gate, no balance card", html.includes("Create account to see offers") &&
+  !html.includes('id="balanceAmt"'));
 
 // ---- two-level promoter margin: admin cut 50% (rahim), promoter margin 50% ----
 // $10 offer -> pool $5 -> promoter keeps $2.50, visitor gets $2.50
@@ -592,8 +604,8 @@ check("promoted link: no account create, no promoter name, visitor cookie set",
   r.status === 200 && !html.includes('id="signupBtn"') && !html.includes('id="authOverlay"') &&
   !html.includes("Promoter:") && !html.includes("rahim") &&
   vcookie.startsWith("gc_visitor=") && /^[a-f0-9]{12}$/.test(visitorId));
-check("promoted link reward = visitor share $0.25 on $1 offer (cut50 x margin50)",
-  html.includes("$0.25") && html.includes('data-p="' + promoTok + '"'));
+check("promoted link reward = visitor share 250 coins on $1 offer (cut50 x margin50)",
+  html.includes("250 coins") && html.includes('data-p="' + promoTok + '"'));
 check("feed s1 is encrypted gc_token, s2 visitor id (username never in offer link)",
   feedCalls.at(-1).includes("s1=gc_" + promoTok) && feedCalls.at(-1).includes("s2=" + visitorId));
 const tgBeforeSplit = telegramCalls.length;
@@ -609,8 +621,8 @@ check("split lead stored normalized s1=rahim s2=gc1_token_visitor",
   leads.get("200000001").s1 === "rahim" && leads.get("200000001").s2 === `gc1_${promoTok}_${visitorId}`);
 r = await worker.fetch(req("/?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 html = await r.text();
-check("visitor balance $2.50 on promoted link after completion",
-  html.includes('id="balanceAmt">$2.50') && html.includes("1/1 offers completed") && html.includes("lockedOffer"));
+check("visitor balance 2500 coins on promoted link, 1/2 offers, not locked yet",
+  html.includes('id="balanceAmt">2,500 coins') && html.includes("1/2 offers") && !html.includes("offer lockedOffer"));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 prog = await r.json();
 check("visitor progress api balance 2.50 completed 1", prog.balance === 2.5 && prog.completed === 1);
@@ -637,7 +649,7 @@ r = await worker.fetch(post("/api/account/link", { margin_percent: 20 }, pcookie
 const gen2 = await r.json();
 r = await worker.fetch(req("/?p=" + gen2.link.split("?p=")[1]), env, ctx);
 html = await r.text();
-check("margin 20 link: visitor reward $0.40 on $1 offer", html.includes("$0.40"));
+check("margin 20 link: visitor reward 400 coins on $1 offer", html.includes("400 coins"));
 r = await worker.fetch(req("/?p=deadbeefdeadbeef"), env, ctx);
 html = await r.text();
 check("invalid promo token -> guest page with account option", r.status === 200 && html.includes('id="signupBtn"'));
@@ -741,12 +753,13 @@ check("shield client script parses cleanly", scriptsParse && html.includes("VPN 
 // ---- one-offer visitor cap + promoter link stats ----
 const tgBeforeCap = telegramCalls.length;
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Second&payout=10.00&s1=gc_${promoTok}&s2=${visitorId}&lead_id=200000099&country_code=US`), env, ctx);
-check("promoted visitor second completion capped, stored uncredited, no telegram",
-  r.status === 200 && (await r.text()).includes("capped") && leads.get("200000099").credited === 0 &&
-  telegramCalls.length === tgBeforeCap);
+await new Promise((res) => setTimeout(res, 50));
+check("promoted visitor second completion credited (max 2)",
+  r.status === 200 && leads.get("200000099").credited === 1 &&
+  telegramCalls.length === tgBeforeCap + 1);
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 prog = await r.json();
-check("capped visitor progress stays 1/1 locked, balance unchanged", prog.completed === 1 && prog.goal === 1 && prog.locked === true && prog.balance === 0);
+check("visitor progress 2/2 locked after second, pending cashout deducted", prog.completed === 2 && prog.goal === 2 && prog.locked === true && prog.balance === 2.5);
 const visitor2 = "abcdef123456";
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OtherVisitor&payout=10.00&s1=gc_${promoTok}&s2=${visitor2}&lead_id=200000100&country_code=US`), env, ctx);
 check("different visitor via same promoter link still credited", r.status === 200 && leads.get("200000100").credited === 1);
@@ -760,18 +773,18 @@ html = await r.text();
 const s1Cookie = (r.headers.get("set-cookie") || "").split(";")[0];
 const s1VisitorId = s1Cookie.split("=")[1] || "";
 const s1ShieldTok = (html.match(/data-link="\/p\/([A-Za-z0-9_-]+)"/) || [])[1];
-check("s1 visitor gets cookie + 0/1 progress", /^[a-f0-9]{12}$/.test(s1VisitorId) && html.includes("0/1 offers completed") && !!s1ShieldTok);
+check("s1 visitor gets cookie + 0 coins progress", /^[a-f0-9]{12}$/.test(s1VisitorId) && html.includes("0/500 coins") && !!s1ShieldTok);
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Offer&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000101&country_code=BD`), env, ctx);
 check("s1 visitor first completion credited", r.status === 200 && leads.get("200000101").credited === 1);
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=S1Second&payout=2.00&s1=rahim&s2=${s1VisitorId}&lead_id=200000102&country_code=BD`), env, ctx);
-check("s1 visitor second completion capped uncredited", (await r.text()).includes("capped") && leads.get("200000102").credited === 0);
+check("s1 visitor second completion credited (max 2)", leads.get("200000102").credited === 1);
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: s1Cookie } }), env, ctx);
 html = await r.text();
-check("s1 visitor 1/1 locked offers UI + own balance only",
-  html.includes("1/1 offers completed") && html.includes("lockedOffer") && html.includes('id="balanceAmt">$1.00'));
+check("s1 visitor 2/2 locked offers UI + own coins balance",
+  html.includes("2/2 offers") && html.includes("lockedOffer") && html.includes('id="balanceAmt">2,000 coins'));
 r = await worker.fetch(reqCf("/api/shield/pass/" + s1ShieldTok, { method: "POST", body: goodSignals }), env, ctx);
 gate = await r.json();
-check("shield pass blocked after visitor completed 1 offer", r.status === 403 && gate.detail.includes("1/1 completed"));
+check("shield pass blocked after visitor reached max offers", r.status === 403 && gate.detail.includes("Offer limit reached"));
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
 html = await r.text();
 check("promoter own page stats, offers not locked by visitor cap",
@@ -797,6 +810,93 @@ check("visitor live leads public, promoter live leads own-link only",
   liveAll.leads.some(l => l.user === "other99") && liveOwn.leads.length > 0 &&
   liveOwn.leads.every(l => l.user === "rahim") && !liveOwn.leads.some(l => l.user === "other99"));
 check("lead toast sound only with visible lead toast", html.includes("function leadSound()") && html.includes("if(item.sound)leadSound()"));
+
+// ---- visitor flow v2: gate, coins, min 500, max 2, Rate snapshot, admin ----
+r = await worker.fetch(req("/"), env, ctx);
+html = await r.text();
+check("direct gate same page: create account to see offers, no offer cards",
+  html.includes("Create account to see offers") && !html.includes("Available offers") &&
+  html.includes('id="signupBtn"') && html.includes('id="authOverlay"'));
+r = await worker.fetch(req("/api/ltc-rate?amount=2.50"), env, ctx);
+let rateInfo = await r.json();
+check("ltc rate: label data only, margin 3% on $100 market = $103, receive floor",
+  rateInfo.rate === 103 && Math.abs(rateInfo.ltc_amount - 0.02427184) < 1e-9 &&
+  rateInfo.min_coins === 500 && !("market" in rateInfo));
+// fresh visitor via promo link: small lead below minimum cannot cash out
+r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
+html = await r.text();
+const v2cookie = (r.headers.get("set-cookie") || "").split(";")[0];
+const v2id = v2cookie.split("=")[1] || "";
+check("visitor page short wording: 500 coins to withdraw, tip, browser-data note, localStorage token",
+  html.includes("500 coins to withdraw · 1 big offer or 2 offers max") &&
+  html.includes("Tip: try a bigger offer to withdraw faster") &&
+  html.includes("clearing browser data can lose them") &&
+  html.includes("gc_visitor_token") && html.includes("Minimum withdraw <b>500 coins</b>"));
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Small&payout=1.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000001&country_code=US&ip=9.9.9.1`), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: v2cookie } }), env, ctx);
+prog = await r.json();
+check("mock lead progress: 250 coins, 1/2, cannot cashout yet",
+  prog.coins === 250 && prog.earned_coins === 250 && prog.completed === 1 && prog.can_cashout === false);
+r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }, v2cookie), env, ctx);
+check("below minimum withdraw blocked with clear message",
+  r.status === 400 && (await r.json()).error.includes("Minimum withdraw is 500 coins"));
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Second&payout=2.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000002&country_code=US&ip=9.9.9.1`), env, ctx);
+await new Promise((res) => setTimeout(res, 50));
+r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: v2cookie } }), env, ctx);
+prog = await r.json();
+check("second lead: 750 coins total, 2/2 locked, can cashout",
+  prog.coins === 750 && prog.completed === 2 && prog.locked === true && prog.can_cashout === true);
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Third&payout=5.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000003&country_code=US&ip=9.9.9.1`), env, ctx);
+check("third completion capped uncredited (max 2)",
+  (await r.text()).includes("capped") && leads.get("300000003").credited === 0);
+// same IP, new visitor identity: IP cap also blocks credit
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=SameIp&payout=5.00&s1=gc_${promoTok}&s2=111122223333&lead_id=300000004&country_code=US&ip=9.9.9.1`), env, ctx);
+check("same IP new identity capped (IP max 2)",
+  (await r.text()).includes("capped") && leads.get("300000004").credited === 0);
+r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }, v2cookie), env, ctx);
+wd = await r.json();
+check("visitor cashout snapshot Rate+LTC+coins locked",
+  r.status === 200 && wd.rate === 103 && wd.pending === 0.75 &&
+  Math.abs(wd.ltc_amount - Math.floor(0.75 / 103 * 1e8) / 1e8) < 1e-9);
+r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }, v2cookie), env, ctx);
+check("double cashout blocked pending", r.status === 409);
+r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
+state = await r.json();
+const vwd = state.withdrawals.find(w => w.coins === 750);
+check("admin withdrawal shows coins + send LTC + Rate snapshot",
+  !!vwd && vwd.ltc_rate === 103 && vwd.ltc_amount > 0 && state.visitor_min_coins === 500 &&
+  state.visitor_max_offers === 2 && state.ltc_margin_percent === 3);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", visitor_min_coins: 300, visitor_max_offers: 2, ltc_margin_percent: 5 }, cookie2), env, ctx);
+check("admin visitor rules save", r.status === 200);
+r = await worker.fetch(req("/api/ltc-rate?amount=1"), env, ctx);
+rateInfo = await r.json();
+check("admin margin 5% changes Rate to $105", rateInfo.rate === 105 && rateInfo.min_coins === 300);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", visitor_min_coins: 500, visitor_max_offers: 2, ltc_margin_percent: 3 }, cookie2), env, ctx);
+check("admin visitor rules restored", r.status === 200);
+r = await worker.fetch(req("/admin"), env, ctx);
+html = await r.text();
+check("admin black+gold distinct, section nav, theme toggle, visitor rule fields",
+  html.includes("ADMIN") && html.includes('id="adminNav"') && html.includes('id="themeBtn"') &&
+  html.includes("--gold:#d4af37") && html.includes('id="visitorMinCoins"') &&
+  html.includes('id="visitorMaxOffers"') && html.includes('id="ltcMargin"') &&
+  html.includes("gc_admin_theme") && html.includes("min-height:44px"));
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("promoter cashout amount + MAX + Rate + receive",
+  html.includes('id="cashAmount"') && html.includes('id="cashMaxBtn">MAX') &&
+  html.includes('id="cashRate"') && html.includes('id="cashReceive"'));
+
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("promoter history box: rows data, 5/page pager, source/country/status, footer",
+  html.includes('id="historyCard"') && html.includes('id="historyRows"') &&
+  html.includes('id="historyPrev"') && html.includes('id="historyNext"') &&
+  html.includes("Promoter link") && html.includes('"status":"Credited"') &&
+  html.includes("GiftCash by Pobitra Biswas") && html.includes("by bulletcash.top"));
+r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
+html = await r.text();
+check("visitor page has no promoter history box", !html.includes('id="historyCard"'));
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
