@@ -57,9 +57,19 @@ function stmt(sql) {
         const mine = [...promoLinks.values()].filter(x => x.username_lower === this._args[0]);
         return mine.length ? mine[mine.length - 1] : null;
       }
+      if (sql.includes("FROM promo_links") && sql.includes("short_code=?"))
+        return [...promoLinks.values()].find(x => x.short_code === this._args[0]) || null;
       if (sql.includes("FROM promo_links")) return promoLinks.get(this._args[0]) || null;
+      if (sql.includes("FROM clicks") && sql.includes("visitor_key=?")) {
+        const mine = [...clicks.values()].filter(c => c.visitor_key === this._args[0] && c.created_at <= this._args[1]);
+        return mine.length ? mine[mine.length - 1] : null;
+      }
       if (sql.includes("FROM ip_checks")) return ipChecks.get(this._args[0]) || null;
       if (sql.includes("FROM shield_passes")) return shieldPasses.get(this._args[0]) || null;
+      if (sql.includes("FROM shield_attempts") && sql.includes("COUNT(DISTINCT")) {
+        const keys = new Set(shieldAttempts.filter(a => a.fp_hash === this._args[0] && a.visitor_key && a.visitor_key !== this._args[1] && a.created_at > this._args[2]).map(a => a.visitor_key));
+        return { c: keys.size };
+      }
       if (sql.includes("FROM shield_attempts")) {
         const key = sql.includes("fp_hash=?") ? "fp_hash" : "ip_hash";
         return { c: shieldAttempts.filter(a => a[key] === this._args[0] && a.created_at > this._args[1]).length };
@@ -97,6 +107,8 @@ function stmt(sql) {
         return { results: [...leads.values()].filter(l => l.visitor_key === this._args[0] && l.credited !== 0).reverse() };
       if (sql.includes("FROM leads") && sql.includes("WHERE s2=?"))
         return { results: [...leads.values()].filter(l => l.s2 === this._args[0] && l.credited !== 0).reverse() };
+      if (sql.includes("FROM shield_attempts"))
+        return { results: [...shieldAttempts].reverse().slice(0, 30) };
       if (sql.includes("FROM promo_links"))
         return { results: [...promoLinks.values()].filter(x => x.username_lower === this._args[0]) };
       if (sql.includes("FROM leads") && sql.includes("s1 IN"))
@@ -119,6 +131,12 @@ function stmt(sql) {
         leads.set(lead_id, { lead_id, offer_id, offer_name, payout, payout_cents, country_code, s1, s2, click_id, status, unix_ts, ip, telegram_status, created_at, visitor_key: visitor_key || null, credited: credited === undefined ? 1 : credited });
         return { meta: { changes: 1 } };
       }
+      else if (sql.startsWith("UPDATE leads") && sql.includes("credited=0")) {
+        const isIp = sql.includes("WHERE ip=?");
+        const mine = [...leads.values()].filter(l => l.credited !== 0 && (isIp ? (l.ip === this._args[0] && l.visitor_key) : l.visitor_key === this._args[0]))
+          .sort((a,b) => a.created_at - b.created_at || String(a.lead_id).localeCompare(String(b.lead_id)));
+        mine.slice(this._args[1]).forEach(l => { l.credited = 0; l.telegram_status = "capped_max_offers"; });
+      }
       else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
       else if (sql.includes("INSERT INTO users")) {
         const prev = users.get(this._args[0]) || {};
@@ -133,7 +151,7 @@ function stmt(sql) {
         promoterSessions.set(this._args[0], { username_lower: this._args[1], exp: this._args[2] });
       else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
       else if (sql.includes("INSERT INTO promo_links"))
-        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '' });
+        promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '', short_code: this._args[5] || null });
       else if (sql.startsWith("UPDATE users SET margin_percent")) {
         const u = users.get(this._args[1]); if (u) u.margin_percent = this._args[0];
       }
@@ -164,8 +182,13 @@ function stmt(sql) {
         if (row && !row.used_at) { row.used_at = this._args[0]; return { meta: { changes: 1 } }; }
         return { meta: { changes: 0 } };
       }
+      else if (sql.startsWith("UPDATE promo_links SET short_code")) {
+        const row = promoLinks.get(this._args[1]);
+        if (row && !row.short_code && ![...promoLinks.values()].some(x => x.short_code === this._args[0])) { row.short_code = this._args[0]; return { meta: { changes: 1 } }; }
+        return { meta: { changes: 0 } };
+      }
       else if (sql.includes("INSERT INTO shield_attempts"))
-        shieldAttempts.push({ ip_hash: this._args[0], fp_hash: this._args[1], created_at: this._args[2] });
+        shieldAttempts.push({ ip_hash: this._args[0], fp_hash: this._args[1], created_at: this._args[2], visitor_key: this._args[3] || null, score: this._args[4], verdict: this._args[5], reasons: this._args[6] || '' });
       else if (sql.startsWith("DELETE FROM shield_attempts")) {
         for (let i = shieldAttempts.length - 1; i >= 0; i--)
           if (shieldAttempts[i].created_at < this._args[0]) shieldAttempts.splice(i, 1);
@@ -507,7 +530,7 @@ r = await worker.fetch(post("/api/account/signup", { username: "rahim", password
 const pcookie = (r.headers.get("set-cookie") || "").split(";")[0];
 let acct = await r.json();
 check("rahim claims account + encrypted link (no username) + cookie",
-  r.status === 200 && acct.username === "rahim" && /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(acct.link) &&
+  r.status === 200 && acct.username === "rahim" && /^https:\/\/giftcash\.fun\/p\/[A-Za-z0-9]{6}$/.test(acct.link) &&
   !acct.link.includes("rahim") && pcookie.startsWith("gc_promoter=") && users.get("rahim").cut_percent === 50);
 r = await worker.fetch(post("/api/account/signup", { username: "rahim", password: "otherpass123", terms: true }), env, ctx);
 check("taken username signup 409", r.status === 409);
@@ -523,7 +546,7 @@ check("own page: Copy my link + Logout + margin box", html.includes('id="copyMyL
 r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123", terms: true }), env, ctx);
 acct = await r.json();
 check("new promoter self-signup gets encrypted link, general cut snapshot",
-  r.status === 200 && /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(acct.link) && users.has("karim"));
+  r.status === 200 && /^https:\/\/giftcash\.fun\/p\/[A-Za-z0-9]{6}$/.test(acct.link) && users.has("karim"));
 
 // balance + cashout: rahim earned 3 leads x $1.00 at cut 50 = $1.50 balance
 r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
@@ -593,7 +616,7 @@ r = await worker.fetch(post("/api/account/link", { margin_percent: 150 }, pcooki
 check("margin over 100 rejected", r.status === 400);
 r = await worker.fetch(post("/api/account/link", { margin_percent: 50 }, pcookie), env, ctx);
 const gen = await r.json();
-const promoTok = (gen.link || "").split("?p=")[1] || "";
+const promoTok = ([...promoLinks.values()].find(x => x.short_code === (gen.link||"").split("/p/")[1]) || {}).token || "";
 check("promoter generates encrypted link, margin 50, no username",
   r.status === 200 && /^[a-f0-9]{16}$/.test(promoTok) && gen.margin_percent === 50 && !gen.link.includes("rahim"));
 r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
@@ -643,11 +666,11 @@ r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env,
 state = await r.json();
 check("admin sees visitor withdraw via rahim + promoter encrypted link",
   state.withdrawals[0].username === "Visitor (via rahim)" && state.withdrawals[0].status === "pending" &&
-  /^https:\/\/giftcash\.fun\/\?p=[a-f0-9]{16}$/.test(state.users.find(u=>u.username==="rahim").promo_link || ""));
+  /^https:\/\/giftcash\.fun\/p\/[A-Za-z0-9]{6}$/.test(state.users.find(u=>u.username==="rahim").promo_link || ""));
 // margin change: 20% margin -> visitor gets 80% of pool ($1 offer -> $0.40)
 r = await worker.fetch(post("/api/account/link", { margin_percent: 20 }, pcookie), env, ctx);
 const gen2 = await r.json();
-r = await worker.fetch(req("/?p=" + gen2.link.split("?p=")[1]), env, ctx);
+r = await worker.fetch(req("/?p=" + ([...promoLinks.values()].find(x => x.short_code === (gen2.link||"").split("/p/")[1]) || {}).token), env, ctx);
 html = await r.text();
 check("margin 20 link: visitor reward 400 coins on $1 offer", html.includes("400 coins"));
 r = await worker.fetch(req("/?p=deadbeefdeadbeef"), env, ctx);
@@ -726,8 +749,9 @@ check("pass reuse blocked (one-time)", r.status === 403);
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, timezone: "America/New_York", language: "bn-BD" } }), env, ctx);
 gate = await r.json();
-check("timezone mismatch alone: warning pass issued (not hard block)",
-  r.status === 200 && gate.ok === true && gate.warning === true && gate.risk_score >= 2);
+check("timezone mismatch: BLOCKED early (Pobitra order), score+breakdown shown",
+  r.status === 403 && gate.ok === false && gate.detail.includes("Timezone mismatch") && gate.risk_score >= 10 &&
+  Array.isArray(gate.breakdown) && gate.breakdown.some(b => b.label.includes("timezone")));
 // webdriver signal hard block server-side
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, webdriver: true } }), env, ctx);
@@ -901,8 +925,9 @@ check("visitor page has no promoter history box", !html.includes('id="historyCar
 // ---- named links: old links keep working, history shows link name ----
 r = await worker.fetch(post("/api/account/link", { margin_percent: 50, name: "Facebook" }, pcookie), env, ctx);
 const fbLink = await r.json();
-const fbTok = (fbLink.link || "").split("p=")[1] || "";
-check("named link created", r.status === 200 && fbLink.name === "Facebook" && /^[a-f0-9]{16}$/.test(fbTok));
+const fbCode = (fbLink.link || "").split("/p/")[1] || "";
+const fbTok = ([...promoLinks.values()].find(x => x.short_code === fbCode) || {}).token || "";
+check("named link created short /p/<code>", r.status === 200 && fbLink.name === "Facebook" && /^[A-Za-z0-9]{6}$/.test(fbCode) && /^[a-f0-9]{16}$/.test(fbTok));
 r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = await r.text();
 check("old promoted link still works after new link generated",
@@ -921,5 +946,51 @@ check("history shows named link source + link list with name/default + placehold
   html.includes("Facebook") && html.includes("Default link") &&
   html.includes("never breaks your old links"));
 
+// ---- short link opens visitor offers; old long link still works ----
+r = await worker.fetch(req("/p/" + fbCode), env, ctx);
+html = await r.text();
+check("short link /p/<code> opens offers no account", r.status === 200 && html.includes("Available offers"));
+r = await worker.fetch(req("/?p=" + fbTok), env, ctx);
+html = await r.text();
+check("old long ?p= link still works", r.status === 200 && html.includes("Available offers"));
+
+// ---- promoter section tabs ----
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("promoter tabs: Overview/My Links/Lead History/Withdraw/Settings, one section at a time",
+  html.includes('id="promoTabs"') && html.includes('data-tab="overview"') && html.includes('data-tab="links"') &&
+  html.includes('data-tab="history"') && html.includes('data-tab="withdraw"') && html.includes('data-tab="settings"') &&
+  html.includes("My Links") && html.includes("Lead History") && html.includes('id="settingsBox"'));
+
+// ---- admin leads full detail + filters + shield log/settings ----
+r = await worker.fetch(req("/api/state", { headers: { cookie: cookie2 } }), env, ctx);
+state = await r.json();
+const fbLead = (state.leads || []).find(l => l.lead_id === "300000010");
+check("admin lead detail: promoter/link/country/coins/masked IP/status",
+  !!fbLead && fbLead.promoter && fbLead.source === "Link: Facebook" && fbLead.country_code === "GB" &&
+  fbLead.visitor_coins === 500 && fbLead.ip_masked === "8.8.*.*" && fbLead.credited === true && "click_at" in fbLead);
+check("admin shield settings + log in state",
+  state.shield_tz_block === true && state.shield_warn_score === 25 && state.shield_block_score === 50 &&
+  Array.isArray(state.shield_log));
+r = await worker.fetch(req("/admin"), env, ctx);
+html = await r.text();
+check("admin leads filters + tap detail + shield log + shield settings UI",
+  html.includes('id="fPromoter"') && html.includes('id="fLink"') && html.includes('id="fCountry"') &&
+  html.includes('id="fDate"') && html.includes("data-lead-row") && html.includes('id="shieldLog"') &&
+  html.includes('id="shieldTzBlock"') && html.includes('id="shieldWarnScore"') && html.includes('id="shieldBlockScore"'));
+
+// ---- shield scoring: emulator renderer block, VPN score, suspicious payout ----
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, renderer: "BlueStacks OpenGL" } }), env, ctx);
+gate = await r.json();
+check("emulator renderer hard block", r.status === 403 && gate.detail.includes("Emulator"));
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Fake&payout=99999&s1=rahim&s2=abcdefabcdef&lead_id=300000099&country_code=US&ip=8.8.8.8`), env, ctx);
+check("suspicious absurd payout stored uncredited", leads.get("300000099") && leads.get("300000099").credited === 0);
+
+r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
+html = await r.text();
+check("promoter header balance chip + compact link list search/pager",
+  html.includes('id="headerBalance"') && html.includes('id="linkSearch"') &&
+  html.includes('id="linkPrev"') && html.includes('id="linkNext"') && html.includes('id="myLinksData"'));
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

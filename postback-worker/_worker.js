@@ -88,7 +88,8 @@ async function ensureAccountColumns(db) {
     try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
-      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"]]) {
+      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"],
+      ["promo_links","short_code TEXT"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
   }
   // Visitor cap is now max N credited offers (Admin setting, default 2):
@@ -98,6 +99,7 @@ async function ensureAccountColumns(db) {
   try { await db.prepare(`CREATE INDEX IF NOT EXISTS leads_ip_credited ON leads(ip, credited)`).run(); } catch {}
   // One pending cashout per identity — atomic double-cashout guard.
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_one_pending ON withdrawals(username_lower) WHERE status='pending'`).run(); } catch {}
+  try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS promo_links_short_code ON promo_links(short_code) WHERE short_code IS NOT NULL`).run(); } catch {}
 }
 async function promoterFromCookie(request, db) {
   const cookie = request.headers.get("cookie") || "";
@@ -119,12 +121,21 @@ async function makePromoterSession(db, usernameLower) {
     .bind(hash, usernameLower, exp).run();
   return `gc_promoter=${token}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${30 * 24 * 3600}`;
 }
+// Settings cache (15s, per isolate): visitor page reads many settings;
+// balance/lead data is never cached. setSetting invalidates immediately.
+const settingCache = new Map();
 async function getSetting(db, k) {
+  const hit = settingCache.get(k);
+  if (hit && Date.now() - hit.at < 15000) return hit.v;
   const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind(k).first();
-  return row ? row.v : null;
+  const v = row ? row.v : null;
+  settingCache.set(k, { v, at: Date.now() });
+  return v;
 }
 async function setSetting(db, k, v) {
+  settingCache.delete(k);
   await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`).bind(k, v).run();
+  settingCache.set(k, { v, at: Date.now() });
 }
 async function rateLimit(db, key, limit) {
   const minute = Math.floor(Date.now() / 60000);
@@ -331,27 +342,63 @@ async function splitForLead(db, payout, s1, s2) {
            visitorShare: money(pool * (100 - margin) / 100),
            promo, user };
 }
+function shortCode() {
+  const chars = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
+  const a = new Uint8Array(6); crypto.getRandomValues(a);
+  return [...a].map(b => chars[b % chars.length]).join("");
+}
+async function ensureShortCode(db, row) {
+  if (row.short_code) return row.short_code;
+  for (let i = 0; i < 8; i++) {
+    const code = shortCode();
+    try {
+      const r = await db.prepare(`UPDATE promo_links SET short_code=? WHERE token=? AND (short_code IS NULL OR short_code='')`)
+        .bind(code, row.token).run();
+      if (r && r.meta && r.meta.changes === 1) return code;
+      const cur = await db.prepare(`SELECT short_code FROM promo_links WHERE token=?`).bind(row.token).first().catch(() => null);
+      if (cur && cur.short_code) return cur.short_code;
+    } catch {}
+  }
+  return "";
+}
+function promoLinkUrl(row) {
+  // Short light link for sharing; old long ?p=<token> links keep working.
+  return row.short_code ? `https://giftcash.fun/p/${row.short_code}` : `https://giftcash.fun/?p=${row.token}`;
+}
 async function latestPromoLink(db, usernameLower) {
-  const row = await db.prepare(`SELECT token, margin_percent FROM promo_links WHERE username_lower=? ORDER BY created_at DESC LIMIT 1`)
+  const row = await db.prepare(`SELECT token, margin_percent, short_code FROM promo_links WHERE username_lower=? ORDER BY created_at DESC LIMIT 1`)
     .bind(usernameLower).first().catch(() => null);
-  return row ? { token: row.token, margin_percent: parseMargin(row.margin_percent),
-                 link: `https://giftcash.fun/?p=${row.token}` } : null;
+  if (!row) return null;
+  row.short_code = await ensureShortCode(db, row);
+  return { token: row.token, margin_percent: parseMargin(row.margin_percent), link: promoLinkUrl(row) };
 }
 async function allPromoLinks(db, usernameLower) {
-  const res = await db.prepare(`SELECT token, margin_percent, name, created_at FROM promo_links WHERE username_lower=? ORDER BY created_at ASC`)
+  const res = await db.prepare(`SELECT token, margin_percent, name, created_at, short_code FROM promo_links WHERE username_lower=? ORDER BY created_at ASC`)
     .bind(usernameLower).all().catch(() => ({ results: [] }));
-  return (res.results || []).map(r => ({ token: r.token, margin_percent: parseMargin(r.margin_percent),
-    name: r.name || "", link: `https://giftcash.fun/?p=${r.token}` }));
+  const out = [];
+  for (const r of res.results || []) {
+    r.short_code = await ensureShortCode(db, r);
+    out.push({ token: r.token, margin_percent: parseMargin(r.margin_percent),
+      name: r.name || "", link: promoLinkUrl(r) });
+  }
+  return out;
 }
 async function makePromoLink(db, usernameLower, margin, name = "") {
   // Every generate creates a NEW link; old links are never deleted or
   // changed, so previously shared promoted links keep working forever.
   const token = hexToken(8);
-  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at,name) VALUES(?,?,?,?,?)`)
-    .bind(token, usernameLower, margin, Date.now(), cap(name || "", 40).trim()).run();
+  let code = "";
+  for (let i = 0; i < 8 && !code; i++) {
+    const c = shortCode();
+    const exists = await db.prepare(`SELECT token FROM promo_links WHERE short_code=?`).bind(c).first().catch(() => null);
+    if (!exists) code = c;
+  }
+  await db.prepare(`INSERT INTO promo_links(token,username_lower,margin_percent,created_at,name,short_code) VALUES(?,?,?,?,?,?)`)
+    .bind(token, usernameLower, margin, Date.now(), cap(name || "", 40).trim(), code || null).run();
   await db.prepare(`UPDATE users SET margin_percent=? WHERE username_lower=?`)
     .bind(margin, usernameLower).run().catch(() => {});
-  return { token, margin_percent: margin, name: cap(name || "", 40).trim(), link: `https://giftcash.fun/?p=${token}` };
+  return { token, margin_percent: margin, name: cap(name || "", 40).trim(),
+           link: code ? `https://giftcash.fun/p/${code}` : `https://giftcash.fun/?p=${token}` };
 }
 async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
@@ -517,6 +564,14 @@ async function liveLeads(db, account = null) {
   } catch { return []; }
 }
 
+function maskIp(ip) {
+  const v = String(ip || "").trim();
+  if (!v || v === "unknown") return "-";
+  const m = v.match(/^(\d+)\.(\d+)\.\d+\.\d+$/);
+  if (m) return `${m[1]}.${m[2]}.*.*`;
+  if (v.includes(":")) return v.split(":").slice(0, 2).join(":") + ":*";
+  return "*";
+}
 async function handlePostback(request, env, ctx, url) {
   const db = env.DB;
   const ip = request.headers.get("cf-connecting-ip") || "unknown";
@@ -554,18 +609,21 @@ async function handlePostback(request, env, ctx, url) {
     }
   }
   if (lead.payout && !/^\d+(\.\d+)?$/.test(lead.payout)) lead.payout = "0";
+  // Security: absurd payout or chargeback/reversal status never credits.
+  const payoutNum = Number(lead.payout) || 0;
+  const suspicious = payoutNum > 10000 || /chargeback|revers|reject|fraud|cancel/i.test(lead.status || "");
   const visitorKey = visitorKeyForLead(lead.s1, lead.s2);
   const rules = await visitorRules(db);
-  const capped = !!visitorKey && (
+  const capped = suspicious || (!!visitorKey && (
     (await creditedCountForVisitor(db, visitorKey)) >= rules.maxOffers ||
-    (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers);
+    (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers));
 
   const ins = await db.prepare(
     `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited)
      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
     lead.country_code, lead.s1, lead.s2, lead.click_id, lead.status, lead.unix_ts, lead.ip,
-    capped ? "capped_max_offers" : "pending", Date.now(), visitorKey, capped ? 0 : 1).run()
+    suspicious ? "suspicious_uncredited" : capped ? "capped_max_offers" : "pending", Date.now(), visitorKey, capped ? 0 : 1).run()
     .catch(async () => {
       // Insert raced/failed: store as capped, never credit twice.
       return db.prepare(
@@ -577,6 +635,19 @@ async function handlePostback(request, env, ctx, url) {
     });
 
   if (!ins.meta || ins.meta.changes === 0) return new Response("OK duplicate", { status: 200 });
+  if (!capped && visitorKey) {
+    // Race-proof cap: concurrent postbacks may both pass the count check;
+    // keep only the earliest maxOffers credited per visitor and per IP.
+    try {
+      await db.prepare(`UPDATE leads SET credited=0, telegram_status='capped_max_offers' WHERE lead_id IN
+        (SELECT lead_id FROM leads WHERE visitor_key=? AND COALESCE(credited,1)=1 ORDER BY created_at ASC, lead_id ASC LIMIT -1 OFFSET ?)`)
+        .bind(visitorKey, rules.maxOffers).run();
+      if (lead.ip && lead.ip !== "unknown")
+        await db.prepare(`UPDATE leads SET credited=0, telegram_status='capped_max_offers' WHERE lead_id IN
+          (SELECT lead_id FROM leads WHERE ip=? AND visitor_key IS NOT NULL AND COALESCE(credited,1)=1 ORDER BY created_at ASC, lead_id ASC LIMIT -1 OFFSET ?)`)
+          .bind(lead.ip, rules.maxOffers).run();
+    } catch {}
+  }
   if (capped) return new Response("OK capped", { status: 200 });
   const stored = await db.prepare(`SELECT credited FROM leads WHERE lead_id=?`).bind(lead.lead_id).first().catch(() => null);
   if (stored && Number(stored.credited) === 0) return new Response("OK capped", { status: 200 });
@@ -791,38 +862,72 @@ async function vpnVerdict(request, db) {
 }
 const TZ_EXPECTED = { BD:["Asia/Dhaka"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
 const LANG_EXPECTED = { BD:["bn","en"], IN:["hi","en","bn","ta","te","mr","gu","kn","ml","pa","ur"], PK:["ur","en"], US:["en","es"], GB:["en"], CA:["en","fr"], AU:["en"], DE:["de"], FR:["fr"], BR:["pt"], ID:["id","en"], PH:["en","fil","tl"], NG:["en"], KE:["en","sw"], ZA:["en","af","zu","xh"], MX:["es"], ES:["es"], IT:["it"], NL:["nl"], AE:["ar","en"], SA:["ar"], TR:["tr"], EG:["ar"], VN:["vi"], TH:["th"], MY:["ms","en"], SG:["en","ms","zh","ta"], JP:["ja"], KR:["ko"], CN:["zh"], RU:["ru"], PL:["pl"], UA:["uk","ru"], NP:["ne","en"], LK:["si","ta","en"], MM:["my"], KH:["km"], GH:["en"], TZ:["sw","en"], UG:["en","sw"], MA:["ar","fr"], DZ:["ar","fr"], IQ:["ar"], IR:["fa"], AF:["ps","fa"], UZ:["uz","ru"], KZ:["kk","ru"], RO:["ro"], SE:["sv"], NO:["no","nb","nn"], DK:["da"], FI:["fi","sv"], PT:["pt"], GR:["el"], CZ:["cs"], HU:["hu"], IE:["en","ga"], NZ:["en","mi"], CH:["de","fr","it"], AT:["de"], BE:["nl","fr","de"] };
-function shieldRisk(request, signals, vpn) {
+async function shieldSettings(db) {
+  const tz = await getSetting(db, "shield_tz_block");
+  const warn = Number(await getSetting(db, "shield_warn_score"));
+  const block = Number(await getSetting(db, "shield_block_score"));
+  return {
+    // Pobitra order 2026-12-21: timezone mismatch = block early. Admin can turn off.
+    tzBlock: tz === null || tz === undefined || tz === "" ? true : tz !== "0",
+    warnScore: Number.isFinite(warn) && warn >= 1 && warn <= 100 ? warn : 25,
+    blockScore: Number.isFinite(block) && block >= 1 && block <= 200 ? block : 50,
+  };
+}
+// BulletCash-style risk scoring, 0-100. Tier: <warn pass, warn..block-1 warn
+// with exact fix, >=block offer access blocked. Hard signals block at once.
+function shieldRisk(request, signals, vpn, opts = {}) {
   const ua = cap(request.headers.get("user-agent") || "", 400);
   const cc = String((request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "").toUpperCase();
   const s = signals && typeof signals === "object" ? signals : {};
-  let score = 0; const reasons = []; let hard = "";
-  if (vpn && vpn.status === "fail") hard = vpn.detail;
-  if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))
+  const warnScore = opts.warnScore || 25, blockScore = opts.blockScore || 50;
+  let score = 0; const breakdown = []; let hard = "";
+  const add = (points, label) => { score += points; breakdown.push({ label, points }); };
+  if (vpn && vpn.status === "fail") {
+    add(vpn.kind === "datacenter" ? 40 : 50, vpn.kind === "datacenter" ? "datacenter/hosting network" : "VPN/proxy network");
+    hard = vpn.detail;
+  } else if (vpn && vpn.status === "pass" && vpn.kind === "isp") add(-20, "residential/mobile ISP");
+  else if (vpn && vpn.status === "warn") add(10, "network type not verified");
+  if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua)) {
+    add(100, "headless/automated browser");
     hard = hard || "Automated/headless browser detected. Open the offer in a normal browser on a real device.";
-  if (/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))
+  }
+  const renderer = cap(s.renderer || "", 160);
+  if (/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua) ||
+      /BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(renderer)) {
+    add(100, "emulator");
     hard = hard || "Emulator detected. Use a real phone or computer.";
+  }
   const tz = cap(s.timezone || "", 80);
   const zones = TZ_EXPECTED[cc];
-  if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) { score += 2; reasons.push("timezone does not match IP country"); }
+  if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) {
+    add(30, "timezone does not match IP country");
+    if (opts.tzBlock !== false)
+      hard = hard || `Timezone mismatch: your IP country is ${cc} but device timezone is ${tz}. Turn off VPN/proxy and set the correct timezone, then try again.`;
+  } else if (zones && !tz) add(10, "timezone unavailable");
   const lang = cap(s.language || "", 20).toLowerCase().split("-")[0];
   const langs = LANG_EXPECTED[cc];
-  if (langs && lang && !langs.includes(lang)) { score += 1; reasons.push("browser language does not match IP country"); }
+  if (langs && lang && !langs.includes(lang)) add(5, "browser language does not match IP country");
   const platform = cap(s.platform || "", 60);
-  if (platform && /Android/i.test(ua) && !/android|linux/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
-  if (platform && /iPhone|iPad/i.test(ua) && !/iphone|ipad|ios|mac/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
-  if (platform && /Windows/i.test(ua) && !/win/i.test(platform)) { score += 2; reasons.push("device platform does not match browser"); }
-  const renderer = cap(s.renderer || "", 160);
-  if (/SwiftShader|llvmpipe|Software Rasterizer/i.test(renderer)) { score += 2; reasons.push("software graphics renderer (virtual machine sign)"); }
-  if (!s.fingerprint && !renderer) { score += 2; reasons.push("canvas/WebGL fingerprint unavailable"); }
-  else if (!s.fingerprint) { score += 1; reasons.push("canvas fingerprint unavailable"); }
+  if (platform && /Android/i.test(ua) && !/android|linux/i.test(platform)) add(20, "device platform does not match browser");
+  if (platform && /iPhone|iPad/i.test(ua) && !/iphone|ipad|ios|mac/i.test(platform)) add(20, "device platform does not match browser");
+  if (platform && /Windows/i.test(ua) && !/win/i.test(platform)) add(20, "device platform does not match browser");
+  if (/SwiftShader|llvmpipe|Software Rasterizer/i.test(renderer)) add(30, "software graphics renderer (virtual machine sign)");
+  if (!s.fingerprint && !renderer) add(20, "canvas/WebGL fingerprint unavailable");
+  else if (!s.fingerprint) add(10, "canvas fingerprint unavailable");
   const sw = Number(s.screen_w) || 0, sh = Number(s.screen_h) || 0;
-  if (!sw || !sh) { score += 2; reasons.push("screen size unavailable"); }
-  if (/Android|iPhone/i.test(ua) && Number(s.touch) === 0) { score += 1; reasons.push("mobile browser without touch points"); }
+  if (!sw || !sh) add(15, "screen size unavailable");
+  if (/Android|iPhone/i.test(ua) && Number(s.touch) === 0) add(10, "mobile browser without touch points");
   const cores = Number(s.cores) || 0;
-  if (cores && cores < 2) { score += 1; reasons.push("very low CPU thread count"); }
-  if (vpn && vpn.status === "warn") { score += 1; reasons.push("network type not fully verified"); }
-  if (!hard && score >= 5) hard = "Too many device/network mismatches (" + reasons.join(", ") + "). Turn off VPN/proxy, use a real device and normal browser, then try again.";
-  return { score, reasons, hard, warning: !hard && score >= 2 };
+  if (cores && cores < 2) add(5, "very low CPU thread count");
+  const multi = Number(opts.multiAccounts) || 0;
+  if (multi >= 2) add(50, "same device used by multiple visitor identities");
+  else if (multi === 1) add(20, "same device used by another visitor identity");
+  score = Math.max(0, Math.min(100, score));
+  const reasons = breakdown.filter(b => b.points > 0).map(b => b.label);
+  if (!hard && score >= blockScore)
+    hard = "Shield risk score " + score + "/100 — too many device/network mismatches (" + reasons.join(", ") + "). Turn off VPN/proxy, fix timezone, use a real device and normal browser, then try again.";
+  const tier = hard ? "block" : score >= warnScore ? "warn" : "pass";
+  return { score, reasons, breakdown, hard, tier, warning: tier === "warn" };
 }
 async function issueShieldPass(db, clickToken, request, fpHash) {
   const token = randToken(24);
@@ -896,14 +1001,15 @@ function shieldChecks(){
    if(!cc)return{st:'warn',detail:'Country could not be detected. Timezone: '+(tz||'unknown')+'. If you use a VPN/proxy, turn it off.'};
    var zones=TZMAP[cc];
    if(zones&&tz){var ok=zones.some(function(z){return tz.indexOf(z)===0;});
-     if(!ok)return{st:'warn',detail:'IP country is '+(country||cc)+' but device timezone is '+tz+'. Timezone mismatch alone is not proof of VPN, but it adds risk — turn VPN/proxy off or the reward may be rejected.'};
+     if(!ok)return{st:'fail',detail:'IP country is '+(country||cc)+' but device timezone is '+tz+'. Timezone must match your IP country — turn VPN/proxy off and set the correct timezone.'};
      return{st:'pass',detail:(country||cc)+' • timezone '+tz+' matches.'};}
    return{st:'pass',detail:(country||cc)+' detected • timezone '+(tz||'unknown')+'.'};
  }},
  {title:'Emulator detection',desc:'Checking for BlueStacks, Nox, MuMu, and similar emulators…',run:function(){
    if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))return{st:'fail',detail:'Emulator signature detected. Use a real phone or computer.'};
    var r=gl?gl.renderer:'';
-   if(/SwiftShader|llvmpipe|Software Rasterizer/i.test(r))return{st:'warn',detail:'Software graphics renderer ('+r+') — often a virtual machine. Rewards may be rejected.'};
+   if(/SwiftShader|llvmpipe|Software Rasterizer/i.test(r))return{st:'fail',detail:'Software graphics renderer ('+r+') — virtual machine / emulator sign. Use a real device.'};
+   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(r))return{st:'fail',detail:'Emulator graphics detected ('+r+'). Use a real phone or computer.'};
    return{st:'pass',detail:'No emulator signature found.'+(r?' Graphics: '+r.slice(0,70):'')};
  }},
  {title:'Device and screen signals',desc:'Checking screen resolution, touch, architecture, and display…',run:function(){
@@ -1198,7 +1304,9 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const locked = !ownPage && done >= maxOffers;
     const canCashout = ownPage ? Number(progress.balance) > 0 : !!progress.canCashout;
     const coinPct = minCoins > 0 ? Math.min(100, Math.round(earnedCoins / minCoins * 100)) : 100;
-    progressCard = `<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
+    progressCard = `${ownPage ? `<nav class="promoTabs" id="promoTabs" aria-label="Promoter sections">
+<button type="button" data-tab="overview" class="on">Overview</button><button type="button" data-tab="links">My Links</button><button type="button" data-tab="history">Lead History</button><button type="button" data-tab="withdraw">Withdraw</button><button type="button" data-tab="settings">Settings</button>
+</nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">${ownPage ? "$" + bal : coins.toLocaleString("en-US") + " coins"}</b></div>
 <div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out your coins to LTC." : `Minimum withdraw <b>${minCoins.toLocaleString("en-US")} coins</b>.`}</div>
 <button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>${ownPage || canCashout ? "Cash Out →" : `Cash Out · ${minCoins.toLocaleString("en-US")} coins minimum`}</button>
@@ -1216,7 +1324,10 @@ ${ownPage ? `<div class="marginBox" id="marginBox">
 <div class="marginNote">Generating a new link never breaks your old links — every link keeps working. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from.</div>
 <div class="marginNote">Example: offer shows you $5.00, margin 50% → visitor earns $2.50, you keep $2.50. Your username and margin never show in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
-<div class="myLinks" id="myLinks">${promoLinks.map(l => `<div class="myLinkRow"><div class="myLinkInfo"><b>${escHtml(l.name || "Default link")}</b><span>margin ${l.margin_percent}%</span><small>${escHtml(l.link)}</small></div><button type="button" class="myLinkCopy" data-copy="${escAttr(l.link)}">Copy</button></div>`).join("")}</div>
+<div class="myLinksHead"><b>🔗 My links (${promoLinks.length})</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
+<div class="myLinks" id="myLinks"></div>
+<div class="historyPager" id="linkPager"><button type="button" id="linkPrev">‹ Prev</button><span id="linkPage"></span><button type="button" id="linkNext">Next ›</button></div>
+<script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
 ${ownPage ? `<div class="promoStats" id="promoStats">
 <div class="promoStatsHead"><span>📊 Your link stats</span><b id="statTotalLeads">${Number(progress.totalLeads) || 0} leads</b></div>
@@ -1231,6 +1342,11 @@ ${ownPage ? `<div class="promoStats" id="promoStats">
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
 <div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : `${minCoins.toLocaleString("en-US")} coins to withdraw · 1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">No account needed. Your coins stay in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
+${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
+<div class="promoStatsHead"><span>⚙️ Settings</span></div>
+<div class="progressSub">Promoter: <b>${escHtml(account.username)}</b> · Margin: <b>${escHtml(marginPercent)}%</b> (change it in My Links when generating a link)</div>
+<div class="progressSub">Your short link works forever — generating a new link never breaks old links.</div>
+</div>` : ""}
 </section>`;
   }
   const tickItems = ticker.length
@@ -1277,6 +1393,7 @@ ${ownPage ? `<div class="promoStats" id="promoStats">
 .wrap>footer{margin-top:auto;padding-top:30px}
 nav{position:sticky;top:0;z-index:60;display:flex;align-items:center;justify-content:flex-start;margin:-22px -16px 0;padding:12px 16px;background:rgba(8,16,36,.94);border-bottom:1px solid rgba(148,184,255,.28);box-shadow:0 10px 28px rgba(0,0,0,.38);backdrop-filter:blur(10px)}
 nav .logo{font-size:20px}
+.headerBalance{margin-left:auto;flex:0 0 auto;padding:8px 14px;border-radius:999px;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.5);color:#4ade80;font-weight:950;font-size:15px;white-space:nowrap}
 nav .logoMark{width:36px;height:36px;border-radius:11px}
 .logo{display:flex;align-items:center;gap:10px;font-weight:900;font-size:23px;letter-spacing:.2px}
 .logoMark{width:42px;height:42px;border-radius:13px;display:grid;place-items:center;background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 10px 28px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.45)}
@@ -1302,6 +1419,12 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .amountRow{display:flex;gap:9px}.amountRow input{flex:1;min-height:48px}.maxBtn{flex:0 0 84px;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}.cashOutBtn:disabled{opacity:1;background:#2b3a55;color:#8fa3c4;cursor:not-allowed;box-shadow:none}.progressNote{margin-top:8px;color:#7d90b8;font-size:12px;line-height:1.55}.gateCard{margin:26px auto 0;max-width:560px;background:linear-gradient(180deg,rgba(24,40,74,.92),rgba(13,24,48,.92));border:1px solid rgba(74,222,128,.35);border-radius:18px;padding:24px 22px;text-align:center}.gateCard h2{margin:0 0 10px;font-size:22px}.gateCard p{color:#b9c9ea;line-height:1.65;margin:0}.gateRow{margin-top:18px}.gateRow .accountBtn{min-height:48px}.cashOutBtn{display:block;min-height:50px;width:100%;margin-top:14px;padding:15px;border:0;border-radius:14px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;font-size:16.5px;cursor:pointer;box-shadow:0 14px 30px rgba(34,197,94,.35),inset 0 1px 0 rgba(255,255,255,.5)}
 .cashOutBtn:active{transform:scale(.98)}
 .progressMini{margin-top:18px;font-size:13.5px}
+.promoTabs{display:flex;gap:8px;overflow-x:auto;scrollbar-width:none;margin:18px auto 0;max-width:760px;padding:4px 2px}
+.promoTabs::-webkit-scrollbar{display:none}
+.promoTabs button{flex:1 0 auto;min-height:44px;padding:10px 16px;border-radius:999px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.72);color:#dbeafe;font:inherit;font-weight:850;font-size:14px;cursor:pointer}
+.promoTabs button.on{background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;border-color:transparent}
+@media(min-width:900px){.promoTabs{max-width:860px}.promoTabs button{flex:1}}
+.settingsBox{margin-top:18px;padding-top:16px;border-top:1px solid rgba(148,184,255,.22)}
 .promoStats{margin-top:18px;padding-top:16px;border-top:1px solid rgba(148,184,255,.22)}
 .promoStatsHead{display:flex;justify-content:space-between;gap:12px;font-weight:900;font-size:15px}.promoStatsHead b{color:#4ade80;white-space:nowrap}
 .promoStatsGrid{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:12px}
@@ -1329,7 +1452,11 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .marginNote{margin-top:10px;color:#9db0d6;font-size:12.5px;line-height:1.6}
 .genLinkFull{width:100%;min-height:48px;margin-top:9px;border:0;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#2563eb);color:#fff;font:inherit;font-weight:950;cursor:pointer}
 .marginRow input[type=text]{flex:1;min-width:0}.marginRow input[type=number]{flex:0 0 84px}
-.myLinks{margin-top:10px;display:grid;gap:8px}
+.myLinksHead{display:flex;align-items:center;gap:10px;margin-top:14px}
+.myLinksHead b{flex:0 0 auto;font-size:14px}
+.myLinksHead input{flex:1;min-width:0;min-height:44px;padding:10px 12px;border-radius:11px;border:1px solid rgba(148,184,255,.35);background:rgba(9,17,36,.85);color:#fff;font-size:14px;outline:none}
+.myLinks{margin-top:10px;display:grid;gap:8px;max-height:420px;overflow-y:auto}
+.myLinkInfo small{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .myLinkRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px}
 .myLinkInfo{flex:1;min-width:0;display:grid;gap:1px}.myLinkInfo b{font-size:14px}.myLinkInfo span{font-size:12px;color:#9db4dd}
 .myLinkInfo small{font-size:12px;color:#4ade80;word-break:break-all}
@@ -1508,7 +1635,7 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade
 @media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
 </style></head><body><div class="wrap">
-<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div></nav>
+<nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate ? "" : tickerHtml}
 <section class="hero">
 <h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>
@@ -1742,7 +1869,30 @@ function genPromoLink(btn){
 }
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
 var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',function(){genPromoLink(gl);});
-var copyBtns=document.querySelectorAll('.myLinkCopy');for(var ci=0;ci<copyBtns.length;ci++)copyBtns[ci].addEventListener('click',function(){copyText(this.dataset.copy||'');});
+(function(){
+ var box=document.getElementById('myLinks');if(!box)return;
+ var data=[];try{data=JSON.parse(document.getElementById('myLinksData').textContent||'[]');}catch(e){}
+ var page=0,per=5,query='';
+ var search=document.getElementById('linkSearch'),prevB=document.getElementById('linkPrev'),
+     nextB=document.getElementById('linkNext'),pageEl=document.getElementById('linkPage');
+ function esc2(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
+ function render(){
+  var rows=data.filter(function(l){return !query||(l.name+' '+l.link).toLowerCase().indexOf(query)>=0;});
+  var pages=Math.max(1,Math.ceil(rows.length/per));
+  if(page>=pages)page=pages-1;if(page<0)page=0;
+  var slice=rows.slice(page*per,page*per+per);
+  box.innerHTML=slice.length?slice.map(function(l){
+   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><span>margin '+esc2(l.margin)+'%</span><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'">Copy</button></div>';
+  }).join(''):'<div class="marginNote">No links match your search.</div>';
+  pageEl.textContent='Page '+(page+1)+' / '+pages+' · '+rows.length+' links';
+  prevB.disabled=page<=0;nextB.disabled=page>=pages-1;
+ }
+ box.addEventListener('click',function(e){var b=e.target.closest('.myLinkCopy');if(b)copyText(b.dataset.copy||'');});
+ if(search)search.addEventListener('input',function(){query=search.value.trim().toLowerCase();page=0;render();});
+ prevB.addEventListener('click',function(){page--;render();});
+ nextB.addEventListener('click',function(){page++;render();});
+ render();
+})();
 var lo=document.getElementById('logoutBtn2');if(lo)lo.addEventListener('click',function(){
   fetch('/api/account/logout',{method:'POST',headers:{'content-type':'application/json'},body:'{}'})
   .then(function(){location.href='/';}).catch(function(){location.href='/';});});
@@ -1770,6 +1920,7 @@ function setBalance(b,pending,coins,canCashout){
   var own=pc&&pc.dataset.own;
   var coinVal=coins!==undefined?coins:Math.floor((Number(b)||0)*1000);
   var el=document.getElementById('balanceAmt');if(el)el.textContent=own?fmtMoney(b):fmtCoins(coinVal);
+  var hb=document.getElementById('headerBalance');if(hb&&own)hb.textContent='💰 '+fmtMoney(b);
   var cb=document.getElementById('cashBalance');if(cb)cb.textContent=own?fmtMoney(b):fmtCoins(coinVal);
   if(pc){pc.dataset.balance=(Math.round((Number(b)||0)*100)/100).toFixed(2);pc.dataset.coins=coinVal;
     if(canCashout!==undefined)pc.dataset.canCashout=canCashout?'1':'';}
@@ -1813,6 +1964,34 @@ var amtIn=document.getElementById('cashAmount');if(amtIn)amtIn.addEventListener(
 (function(){var dataEl=document.getElementById('historyData');if(!dataEl)return;
 var items=[];try{items=JSON.parse(dataEl.textContent||'[]');}catch(e){}
 var rowsEl=document.getElementById('historyRows'),pageEl=document.getElementById('historyPage');
+(function(){
+ var tabs=document.getElementById('promoTabs');if(!tabs)return;
+ var sections={
+  overview:['promoStats'],
+  links:['marginBox'],
+  history:['historyCard'],
+  withdraw:[],
+  settings:['settingsBox','accountRow']
+ };
+ function show(id,el){var e=document.getElementById(id);if(e)e.style.display=el?'':'none';}
+ function setTab(name){
+  tabs.querySelectorAll('button').forEach(function(b){b.classList.toggle('on',b.dataset.tab===name);});
+  var all=['promoStats','marginBox','historyCard','settingsBox','accountRow'];
+  all.forEach(function(id){show(id,(sections[name]||[]).indexOf(id)>=0);});
+  var cash=document.getElementById('cashOutBtn');if(cash)cash.style.display=(name==='overview'||name==='withdraw')?'':'none';
+  var offers=document.querySelector('.listHead');if(offers)offers.style.display=name==='overview'?'':'none';
+  var grid=document.getElementById('offersGrid');if(grid)grid.style.display=name==='overview'?'':'none';
+  var warn=document.querySelector('.warning');if(warn)warn.style.display=name==='overview'?'':'none';
+  var steps=document.querySelector('.steps');if(steps)steps.style.display=name==='overview'?'':'none';
+  try{localStorage.setItem('gc_promo_tab',name);}catch(e){}
+  if(location.hash!=='#tab-'+name)history.replaceState(null,'','#tab-'+name);
+ }
+ tabs.addEventListener('click',function(e){var b=e.target.closest('button[data-tab]');if(b)setTab(b.dataset.tab);});
+ var start='overview';
+ var m=String(location.hash||'').match(/^#tab-(overview|links|history|withdraw|settings)$/);
+ if(m)start=m[1];else{try{var saved=localStorage.getItem('gc_promo_tab');if(saved&&sections[saved]!==undefined)start=saved;}catch(e){}}
+ setTab(start);
+})();
 var prev=document.getElementById('historyPrev'),next=document.getElementById('historyNext');
 var page=0,per=5,pages=Math.max(1,Math.ceil(items.length/per));
 function escH(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
@@ -1958,6 +2137,18 @@ td,th{border-bottom:1px solid var(--line)}th{color:var(--muted)}
 .adminNav a:active{background:var(--gold);color:#171200}
 .themeBtn{margin-left:auto;flex:0 0 auto;width:44px;height:44px;padding:0;border-radius:12px;font-size:19px}
 header{align-items:center}
+select{min-height:44px;background:var(--input);border:1px solid var(--line);color:var(--text);border-radius:11px;padding:10px 12px;font-size:14px;width:100%}
+.leadFilters{display:grid;grid-template-columns:repeat(2,1fr);gap:8px;margin:12px 0}
+@media(min-width:900px){.leadFilters{grid-template-columns:repeat(5,1fr)}}
+.leadRow{border:1px solid var(--line);border-radius:13px;padding:11px 13px;margin:8px 0;background:var(--card2);cursor:pointer}
+.leadRow:active{transform:scale(.995)}
+.leadTop{display:flex;justify-content:space-between;gap:10px;align-items:center}
+.leadTop b{font-size:14.5px;word-break:break-word}
+.leadMeta{color:var(--muted);font-size:12.5px;margin-top:4px;line-height:1.55}
+.leadDetail{display:none;margin-top:10px;border-top:1px dashed var(--line);padding-top:10px;font-size:13px;line-height:1.8}
+.leadRow.open .leadDetail{display:block}
+.pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap}
+.pill.ok{background:#14532d;color:#bbf7d0}.pill.bad{background:#7f1d1d;color:#fecaca}.pill.warn{background:#713f12;color:#fde68a}
 @media(max-width:680px){.wrap{padding:16px 12px 44px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
@@ -1967,7 +2158,7 @@ header{align-items:center}
 <button type="button" class="themeBtn secondary" id="themeBtn" aria-label="Light / dark mode" title="Light / dark mode">☀️</button>
 </header>
 <nav class="adminNav" id="adminNav">
-<a href="#sec-overview">Overview</a><a href="#sec-postback">Postback</a><a href="#sec-offers">Offers &amp; Visitor</a><a href="#sec-promoters">Promoters</a><a href="#sec-telegram">Telegram &amp; Cut</a><a href="#sec-withdrawals">Withdrawals</a><a href="#sec-leads">Leads</a>
+<a href="#sec-overview">Overview</a><a href="#sec-postback">Postback</a><a href="#sec-offers">Offers &amp; Visitor</a><a href="#sec-promoters">Promoters</a><a href="#sec-telegram">Telegram &amp; Cut</a><a href="#sec-withdrawals">Withdrawals</a><a href="#sec-leads">Leads</a><a href="#sec-shield">Shield</a>
 </nav>
 
 <noscript><div class="card"><h2>JavaScript is off</h2><div class="sub">Turn JavaScript on in your browser to open the GiftCash admin.</div></div></noscript>
@@ -2039,6 +2230,13 @@ header{align-items:center}
     <label>LTC margin % <span class="badge" id="ltcMarginBadge">3%</span></label>
     <input id="ltcMargin" type="number" min="0" max="20" step="any" placeholder="3" autocomplete="off">
     <div class="sub">Added to the LTC Rate shown to visitors, so the sending cost is covered. Visitors only see the label “Rate”.</div>
+    <label class="check"><input type="checkbox" id="shieldTzBlock" checked> Shield: timezone mismatch = block</label>
+    <div class="sub">ON (default): IP country and device timezone must match or the offer will not open. Real travelers may be blocked — turn off if that hurts.</div>
+    <label>Shield warn score <span class="badge" id="shieldWarnBadge">25</span></label>
+    <input id="shieldWarnScore" type="number" min="1" max="100" step="1" placeholder="25" autocomplete="off">
+    <label>Shield block score <span class="badge" id="shieldBlockBadge">50</span></label>
+    <input id="shieldBlockScore" type="number" min="1" max="200" step="1" placeholder="50" autocomplete="off">
+    <div class="sub">Risk score 0–100: VPN/proxy +50, datacenter +40, timezone mismatch +30, emulator/headless = block, same device many identities +50, residential ISP −20.</div>
     <div class="row">
       <button id="saveBtn">Save all settings</button>
       <button id="testBtn" class="secondary">Send test message</button>
@@ -2084,8 +2282,23 @@ header{align-items:center}
   </div>
 
   <div class="card">
-    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg></div><h2 id="sec-leads">Recent leads</h2></div>
-    <div id="leads" class="tableWrap"><span class="sub">No leads yet.</span></div>
+    <div class="cardHead"><div class="ic" style="background:rgba(56,189,248,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3v18h18"/><path d="M7 15l4-6 4 3 5-8"/></svg></div><h2 id="sec-leads">Leads — full detail</h2></div>
+    <div class="sub">Every lead: promoter, which link, offer, country, time, coins. Tap a row for the full detail + click → lead timeline.</div>
+    <div class="leadFilters">
+      <select id="fPromoter"><option value="">All promoters</option></select>
+      <select id="fLink"><option value="">All links</option></select>
+      <select id="fCountry"><option value="">All countries</option></select>
+      <select id="fStatus"><option value="">Credited + capped</option><option value="credited">Credited only</option><option value="capped">Capped / uncredited</option></select>
+      <input id="fDate" type="date" aria-label="Date">
+    </div>
+    <div class="sub" id="leadCount"></div>
+    <div id="leads"><span class="sub">No leads yet.</span></div>
+  </div>
+
+  <div class="card">
+    <div class="cardHead"><div class="ic" style="background:rgba(212,175,55,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#d4af37" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div><h2 id="sec-shield">Shield log</h2></div>
+    <div class="sub">Latest Shield checks: risk score, verdict, reasons. Blocked visitors never reach the offer.</div>
+    <div id="shieldLog"><span class="sub">No Shield checks yet.</span></div>
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
   </div>
 </div>
@@ -2138,6 +2351,11 @@ async function load(){
   $('maxOffersBadge').textContent='Saved ✓ max '+(s.visitor_max_offers??2);
   $('ltcMargin').value=s.ltc_margin_percent??3;
   $('ltcMarginBadge').textContent='Saved ✓ '+(s.ltc_margin_percent??3)+'%';
+  $('shieldTzBlock').checked=s.shield_tz_block!==false;
+  $('shieldWarnScore').value=s.shield_warn_score??25;
+  $('shieldWarnBadge').textContent='Saved ✓ warn '+(s.shield_warn_score??25);
+  $('shieldBlockScore').value=s.shield_block_score??50;
+  $('shieldBlockBadge').textContent='Saved ✓ block '+(s.shield_block_score??50);
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
@@ -2148,11 +2366,37 @@ async function load(){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>LTC address</th><th>Status</th><th>Action</th></tr>'+
       s.withdrawals.map(w=>'<tr><td>'+esc(w.username)+'<br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':'')+'</td><td><code style="word-break:break-all">'+esc(w.ltc_address)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(w.ltc_address)+'">Copy address</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>').join('')+'</table>';
   } else $('withdrawals').innerHTML='<span class="sub">No withdraw requests yet.</span>';
-  if(s.leads&&s.leads.length){
-    $('leads').innerHTML='<table><tr><th>Offer</th><th>Promoter</th><th>Payout</th><th>Country</th><th>Telegram</th></tr>'+
-      s.leads.map(l=>'<tr><td>'+esc(l.offer_name||l.offer_id||'-')+'<br><span class="sub">#'+esc(l.lead_id)+'</span></td><td>'+esc(l.s1||'-')+'</td><td>$'+esc(l.payout||'0')+'</td><td>'+esc(l.country_code||'-')+'</td><td>'+esc(l.telegram_status||'-')+'</td></tr>').join('')+'</table>';
+  window.__leads=s.leads||[];
+  const uniq=(arr)=>[...new Set(arr.filter(Boolean))].sort();
+  const fillSel=(id,vals,label)=>{const el=$(id);const cur=el.value;el.innerHTML='<option value="">'+label+'</option>'+vals.map(v=>'<option value="'+esc(v)+'">'+esc(v)+'</option>').join('');el.value=cur;};
+  fillSel('fPromoter',uniq(window.__leads.map(l=>l.promoter)),'All promoters');
+  fillSel('fLink',uniq(window.__leads.map(l=>l.source)),'All links');
+  fillSel('fCountry',uniq(window.__leads.map(l=>l.country_code)),'All countries');
+  renderLeads();
+  if(s.shield_log&&s.shield_log.length){
+    $('shieldLog').innerHTML=s.shield_log.map(r=>'<div class="leadRow"><div class="leadTop"><b>'+esc(r.verdict==='block'?'⛔ Blocked':r.verdict==='warn'?'⚠️ Warned':'✅ Passed')+' · score '+(r.score===null?'-':esc(r.score))+'/100</b><span class="pill '+(r.verdict==='block'?'bad':r.verdict==='warn'?'warn':'ok')+'">'+esc(r.verdict)+'</span></div><div class="leadMeta">'+esc(new Date(r.created_at).toLocaleString())+' · IP ref '+esc(r.ip_ref||'-')+(r.reasons?'<br>'+esc(r.reasons):'')+'</div></div>').join('');
   }
 }
+function renderLeads(){
+  const fp=$('fPromoter').value,fl=$('fLink').value,fc=$('fCountry').value,fs=$('fStatus').value,fd=$('fDate').value;
+  const rows=(window.__leads||[]).filter(l=>(!fp||l.promoter===fp)&&(!fl||l.source===fl)&&(!fc||l.country_code===fc)&&
+    (!fs||(fs==='credited'?l.credited:!l.credited))&&(!fd||new Date(l.created_at).toISOString().slice(0,10)===fd));
+  $('leadCount').textContent=rows.length+' lead'+(rows.length===1?'':'s')+' shown';
+  if(!rows.length){$('leads').innerHTML='<span class="sub">No leads match.</span>';return}
+  $('leads').innerHTML=rows.map(l=>{
+    const when=new Date(l.created_at).toLocaleString();
+    const clickLine=l.click_at?('🖱️ Click '+esc(new Date(l.click_at).toLocaleString())+' → 🎉 Lead '+esc(when)+(l.minutes_click_to_lead!==null?' ('+esc(l.minutes_click_to_lead)+' min)':'')):'🖱️ Click time not recorded → 🎉 Lead '+esc(when);
+    return '<div class="leadRow" data-lead-row><div class="leadTop"><b>'+esc(l.offer_name||l.offer_id||'Offer')+'</b><span class="pill '+(l.credited?'ok':'bad')+'">'+(l.credited?'credited':'capped')+'</span></div>'+
+    '<div class="leadMeta">👤 '+esc(l.promoter)+' · 🔗 '+esc(l.source)+' · 🌍 '+esc(l.country_code||'-')+'<br>💰 $'+esc(l.payout||'0')+' · visitor '+esc(l.visitor_coins||0)+' coins · promoter $'+Number(l.promoter_share||0).toFixed(2)+'<br>🕒 '+esc(when)+'</div>'+
+    '<div class="leadDetail">'+clickLine+'<br>🧾 Lead ID: '+esc(l.lead_id)+(l.offer_id?'<br>🎯 Offer ID: '+esc(l.offer_id):'')+(l.click_id?'<br>🖱️ Click ID: '+esc(l.click_id):'')+
+    '<br>👤 Promoter: '+esc(l.promoter)+'<br>🔗 Source: '+esc(l.source)+(l.margin_percent!==null&&l.margin_percent!==undefined?' · margin '+esc(l.margin_percent)+'%':'')+
+    '<br>💰 Gross $'+esc(l.payout||'0')+' → promoter $'+Number(l.promoter_share||0).toFixed(2)+' · visitor $'+Number(l.visitor_share||0).toFixed(2)+' ('+esc(l.visitor_coins||0)+' coins)'+
+    '<br>🌍 Country: '+esc(l.country_code||'-')+' · IP: '+esc(l.ip_masked||'-')+
+    '<br>📨 Telegram: '+esc(l.telegram_status||'-')+(l.status?'<br>🏷️ Network status: '+esc(l.status):'')+'</div></div>';
+  }).join('');
+}
+['fPromoter','fLink','fCountry','fStatus','fDate'].forEach(id=>{$(id).addEventListener('change',renderLeads);});
+$('leads').addEventListener('click',e=>{const r=e.target.closest('[data-lead-row]');if(r)r.classList.toggle('open');});
 function esc(s){return String(s??'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;')}
 $('setupBtn').onclick=async()=>{try{
   if($('setupPw').value!==$('setupPw2').value)throw new Error('Passwords do not match');
@@ -2162,7 +2406,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
   $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -2209,8 +2453,12 @@ export default {
     const url = new URL(request.url);
     const db = env.DB;
     if (!db) return new Response("DB binding missing", { status: 500 });
-    await initDb(db);
-    await ensureAccountColumns(db);
+    // Schema init once per isolate, not on every request (visitor speed).
+    if (!globalThis.__gcInit) {
+      globalThis.__gcInit = (async () => { await initDb(db); await ensureAccountColumns(db); })()
+        .catch((e) => { globalThis.__gcInit = null; throw e; });
+    }
+    await globalThis.__gcInit;
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
     if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
@@ -2232,8 +2480,11 @@ export default {
         row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
-      if (row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= (await visitorRules(db)).maxOffers)
+      const passRules = await visitorRules(db);
+      if (row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= passRules.maxOffers)
         return json({ ok: false, detail: "✅ Offer limit reached for this visitor. Cash out your balance when ready." }, 403);
+      if ((await creditedCountForIp(db, ip)) >= passRules.maxOffers)
+        return json({ ok: false, detail: "✅ Offer limit reached for this network/IP. Cash out your balance when ready." }, 403);
       const signals = await request.json().catch(() => ({}));
       const fpHash = signals && signals.fingerprint ? await sha256hex("gc-fp:" + cap(signals.fingerprint, 64)) : "";
       const ipHash = await sha256hex("gc-ip:" + ip);
@@ -2242,16 +2493,30 @@ export default {
         const since = Date.now() - 10 * 60 * 1000;
         const byIp = await db.prepare(`SELECT COUNT(*) AS c FROM shield_attempts WHERE ip_hash=? AND created_at>?`).bind(ipHash, since).first();
         const byFp = fpHash ? await db.prepare(`SELECT COUNT(*) AS c FROM shield_attempts WHERE fp_hash=? AND created_at>?`).bind(fpHash, since).first() : null;
-        await db.prepare(`INSERT INTO shield_attempts(ip_hash,fp_hash,created_at) VALUES(?,?,?)`).bind(ipHash, fpHash, Date.now()).run();
         if (Math.random() < 0.05) await db.prepare(`DELETE FROM shield_attempts WHERE created_at < ?`).bind(Date.now() - 24 * 3600 * 1000).run().catch(() => {});
         if ((byIp && Number(byIp.c) >= 40) || (byFp && Number(byFp.c) >= 25))
           return json({ ok: false, detail: "Too many Shield attempts from this device/network. Wait 10 minutes and try again." }, 429);
       } catch {}
       const vpn = await vpnVerdict(request, db);
-      const risk = shieldRisk(request, signals, vpn);
-      if (risk.hard) return json({ ok: false, detail: risk.hard, risk_score: risk.score }, 403);
+      // Multi-identity: same device fingerprint seen under other visitor keys.
+      let multiAccounts = 0;
+      if (fpHash && row.visitor_key) {
+        try {
+          const m = await db.prepare(`SELECT COUNT(DISTINCT visitor_key) AS c FROM shield_attempts
+            WHERE fp_hash=? AND visitor_key IS NOT NULL AND visitor_key<>? AND created_at>?`)
+            .bind(fpHash, row.visitor_key, Date.now() - 30 * 24 * 3600 * 1000).first();
+          multiAccounts = m ? Number(m.c) || 0 : 0;
+        } catch {}
+      }
+      const shieldCfg = await shieldSettings(db);
+      const risk = shieldRisk(request, signals, vpn, { ...shieldCfg, multiAccounts });
+      try {
+        await db.prepare(`INSERT INTO shield_attempts(ip_hash,fp_hash,created_at,visitor_key,score,verdict,reasons) VALUES(?,?,?,?,?,?,?)`)
+          .bind(ipHash, fpHash, Date.now(), row.visitor_key || null, risk.score, risk.tier, cap(risk.reasons.join(", "), 300)).run();
+      } catch {}
+      if (risk.hard) return json({ ok: false, detail: risk.hard, risk_score: risk.score, tier: risk.tier, breakdown: risk.breakdown }, 403);
       const pass = await issueShieldPass(db, token, request, fpHash);
-      return json({ ok: true, warning: risk.warning || vpn.status === "warn", risk_score: risk.score,
+      return json({ ok: true, warning: risk.warning, risk_score: risk.score, tier: risk.tier, breakdown: risk.breakdown,
         open_url: `/api/shield/open/${encodeURIComponent(token)}?pass=${encodeURIComponent(pass)}` });
     }
     if (url.pathname.startsWith("/api/shield/open/") && request.method === "GET") {
@@ -2265,8 +2530,10 @@ export default {
         row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
-      if (row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= (await visitorRules(db)).maxOffers)
-        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
+      const openRules = await visitorRules(db);
+      if ((row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= openRules.maxOffers) ||
+          (await creditedCountForIp(db, ip)) >= openRules.maxOffers)
+        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor/network. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
       const pass = cap(url.searchParams.get("pass") || "", 128);
       if (!pass)
         return new Response(shieldBlockedPage("No Shield pass. Open the offer from GiftCash so the protection checks can run first."), { status: 403, headers: htmlHeadersOpen });
@@ -2505,8 +2772,45 @@ export default {
       const secret = await getSetting(db, "postback_secret");
       const tpl = "source={source}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
       const { results } = await db.prepare(
-        `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,telegram_status,created_at FROM leads ORDER BY created_at DESC LIMIT 20`
+        `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,ip,visitor_key,credited,telegram_status,created_at
+         FROM leads ORDER BY created_at DESC LIMIT 100`
       ).all();
+      // Full lead detail for admin: promoter, named link, split, click timeline.
+      const leadDetails = [];
+      for (const l of results || []) {
+        const sp = await splitForLead(db, l.payout, l.s1, l.s2);
+        const linkName = sp.promo ? (sp.promo.name || "") : "";
+        let clickAt = null, clickOffer = "";
+        if (l.visitor_key) {
+          const ck = await db.prepare(
+            `SELECT offer_name, created_at FROM clicks WHERE visitor_key=? AND created_at<=? ORDER BY created_at DESC LIMIT 1`
+          ).bind(l.visitor_key, Number(l.created_at) || Date.now()).first().catch(() => null);
+          if (ck) { clickAt = Number(ck.created_at) || null; clickOffer = cap(ck.offer_name || "", 120); }
+        }
+        leadDetails.push({
+          lead_id: l.lead_id, offer_id: l.offer_id || "", offer_name: l.offer_name || "",
+          payout: l.payout || "0", country_code: l.country_code || "",
+          promoter: sp.user ? sp.user.username : (l.s1 || "Admin"), s1: l.s1 || "",
+          link_name: linkName, source: sp.promo ? (linkName ? "Link: " + linkName : "Promoted link") : (l.s1 ? "Direct s1 link" : "Admin/direct"),
+          margin_percent: sp.promo ? sp.margin : null,
+          promoter_share: sp.promoterShare, visitor_share: sp.visitorShare,
+          visitor_coins: coinsOf(sp.visitorShare),
+          ip_masked: maskIp(l.ip), click_id: l.click_id || "", status: l.status || "",
+          credited: Number(l.credited ?? 1) !== 0,
+          telegram_status: l.telegram_status || "", created_at: Number(l.created_at) || 0,
+          click_at: clickAt, click_offer: clickOffer,
+          minutes_click_to_lead: clickAt ? Math.max(0, Math.round(((Number(l.created_at) || 0) - clickAt) / 60000)) : null,
+        });
+      }
+      const shieldLogRes = await db.prepare(
+        `SELECT ip_hash, visitor_key, score, verdict, reasons, created_at FROM shield_attempts ORDER BY created_at DESC LIMIT 30`
+      ).all().catch(() => ({ results: [] }));
+      const shieldLog = (shieldLogRes.results || []).map(r => ({
+        ip_ref: cap(r.ip_hash || "", 8), visitor: r.visitor_key ? "visitor" : "-",
+        score: r.score === null || r.score === undefined ? null : Number(r.score),
+        verdict: r.verdict || "-", reasons: r.reasons || "", created_at: Number(r.created_at) || 0,
+      }));
+      const shieldCfgState = await shieldSettings(db);
       const usersRes = await db.prepare(
         `SELECT username, cut_percent, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
@@ -2557,7 +2861,11 @@ export default {
         users,
         withdrawals,
         pending_withdrawals: withdrawals.filter((w) => w.status === "pending").length,
-        leads: results || [],
+        leads: leadDetails,
+        shield_log: shieldLog,
+        shield_tz_block: shieldCfgState.tzBlock,
+        shield_warn_score: shieldCfgState.warnScore,
+        shield_block_score: shieldCfgState.blockScore,
       });
     }
 
@@ -2634,6 +2942,18 @@ export default {
           if (!Number.isFinite(ltcMargin) || ltcMargin < 0 || ltcMargin > 20)
             return json({ error: "LTC margin % must be between 0 and 20" }, 400);
         }
+        let shieldTzBlock = null, shieldWarn = null, shieldBlock = null;
+        if (body.shield_tz_block !== undefined) shieldTzBlock = body.shield_tz_block === true || body.shield_tz_block === "1" ? "1" : "0";
+        if (body.shield_warn_score !== undefined && body.shield_warn_score !== null && body.shield_warn_score !== "") {
+          shieldWarn = Number(body.shield_warn_score);
+          if (!Number.isInteger(shieldWarn) || shieldWarn < 1 || shieldWarn > 100)
+            return json({ error: "Shield warn score must be a whole number 1–100" }, 400);
+        }
+        if (body.shield_block_score !== undefined && body.shield_block_score !== null && body.shield_block_score !== "") {
+          shieldBlock = Number(body.shield_block_score);
+          if (!Number.isInteger(shieldBlock) || shieldBlock < 1 || shieldBlock > 200)
+            return json({ error: "Shield block score must be a whole number 1–200" }, 400);
+        }
         let progressGoal = null;
         if (body.progress_goal !== undefined && body.progress_goal !== null && body.progress_goal !== "") {
           progressGoal = Number(body.progress_goal);
@@ -2652,6 +2972,9 @@ export default {
         if (visitorMinCoins !== null) await setSetting(db, "visitor_min_coins", String(visitorMinCoins));
         if (visitorMaxOffers !== null) await setSetting(db, "visitor_max_offers", String(visitorMaxOffers));
         if (ltcMargin !== null) await setSetting(db, "ltc_margin_percent", String(ltcMargin));
+        if (shieldTzBlock !== null) await setSetting(db, "shield_tz_block", shieldTzBlock);
+        if (shieldWarn !== null) await setSetting(db, "shield_warn_score", String(shieldWarn));
+        if (shieldBlock !== null) await setSetting(db, "shield_block_score", String(shieldBlock));
         return json({ ok: true });
       }
       if (url.pathname === "/api/users" && request.method === "POST") {
@@ -2721,9 +3044,16 @@ export default {
       "referrer-policy": "no-referrer",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'self'; img-src https: data:; base-uri 'none'; form-action 'self'",
     };
-    if (url.pathname === "/" || url.pathname === "/index.html") {
+    let shortPromoToken = "";
+    const shortMatch = url.pathname.match(/^\/p\/([A-Za-z0-9]{6,8})$/);
+    if (shortMatch) {
+      const row = await db.prepare(`SELECT token FROM promo_links WHERE short_code=?`)
+        .bind(shortMatch[1]).first().catch(() => null);
+      if (row) shortPromoToken = row.token;
+    }
+    if (url.pathname === "/" || url.pathname === "/index.html" || shortPromoToken) {
       const account = await promoterFromCookie(request, db);
-      const pTok = cap(url.searchParams.get("p") || "", 32);
+      const pTok = shortPromoToken || cap(url.searchParams.get("p") || "", 32);
       const promo = pTok ? await promoFromToken(db, pTok) : null;
       const visitorMode = !!promo;
       let s1 = cap(url.searchParams.get("s1") || "", 64);
