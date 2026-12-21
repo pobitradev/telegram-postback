@@ -160,7 +160,7 @@ async function rateLimit(db, key, limit) {
     ON CONFLICT(bucket) DO UPDATE SET count=count+1 RETURNING count`).bind(bucket).first().catch(() => null);
   const count = row ? Number(row.count) || 1 : 1;
   if (Math.random() < 0.02) {
-    await db.prepare(`DELETE FROM rate WHERE bucket < ?`).bind(`${key}:${minute - 5}`).run().catch(() => {});
+    await db.prepare(`DELETE FROM rate WHERE bucket LIKE ? AND bucket < ?`).bind(`${key}:%`, `${key}:${minute - 5}`).run().catch(() => {});
   }
   return count <= limit;
 }
@@ -612,7 +612,7 @@ async function handlePostback(request, env, ctx, url) {
     s1: q("s1", 128),
     s2: q("s2", 128),
     click_id: q("click_id", 64),
-    status: q("status", 8),
+    status: q("status", 32),
     source: q("source", 64),
     unix_ts: q("unix", 20),
     ip: q("ip", 64),
@@ -1331,8 +1331,8 @@ const SHIELD_CSS = `
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
 `;
 function shieldPage({ token, name, country }) {
-  const safeLink = JSON.stringify("/p/" + String(token || ""));
-  const safeName = JSON.stringify(cap(name || "Offer", 160));
+  const safeLink = JSON.stringify("/p/" + String(token || "")).replace(/</g, "\\u003c");
+  const safeName = JSON.stringify(cap(name || "Offer", 160)).replace(/</g, "\\u003c");
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -1407,7 +1407,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v11.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v12.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1535,14 +1535,14 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .count{font-size:12.5px;font-weight:800;color:#86efac;background:rgba(34,197,94,.14);border:1px solid rgba(74,222,128,.4);padding:4px 11px;border-radius:999px;white-space:nowrap}
 .headRight{display:inline-flex;align-items:center;gap:9px}
 .viewToggle{display:inline-flex;background:rgba(15,28,56,.8);border:1px solid rgba(148,184,255,.35);border-radius:999px;padding:3px;gap:2px}
-.vtBtn{display:grid;place-items:center;width:34px;height:30px;border:0;border-radius:999px;background:transparent;color:#9db0d6;cursor:pointer}
+.vtBtn{display:grid;place-items:center;width:40px;height:38px;border:0;border-radius:999px;background:transparent;color:#9db0d6;cursor:pointer}
 .vtBtn.on{background:linear-gradient(135deg,#22c55e,#16a34a);color:#04160a;box-shadow:0 6px 16px rgba(34,197,94,.4)}
 .offers.listView{grid-template-columns:1fr}
 .offers.listView .offer{flex-direction:row}
 .offers.listView .cover{flex:0 0 132px;aspect-ratio:auto;min-height:104px}
 .offers.listView .catChip{display:none}
 .offers.listView .flagChip{left:8px;right:auto;top:8px;padding:3px 8px;font-size:11px}
-.offers.listView .rewardBadge{left:8px;right:auto;bottom:8px;font-size:12px;padding:5px 9px;max-width:calc(100% - 16px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.offers.listView .rewardBadge{left:8px;right:auto;bottom:8px;font-size:12px;padding:5px 9px;white-space:nowrap}.offers.listView .rewardBadge small{display:none}
 .offers.listView .oname{min-height:0}
 @media(max-width:400px){.offers.listView .cover{flex-basis:104px}}
 .offers{display:grid;grid-template-columns:repeat(2,1fr);gap:14px;align-items:stretch}
@@ -1678,7 +1678,7 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 button.start{width:100%;border:0;cursor:pointer;font:inherit}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
 @media(min-width:900px){.wrap{padding:22px 28px 38px}.wrap>nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
-@media(min-width:980px){.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
+@media(min-width:980px){.wrap:has(.gateCard) .hero{display:block;text-align:center}.hero{display:grid;grid-template-columns:1.02fr .98fr;grid-template-areas:"title card" "chip card";align-items:center;column-gap:44px;text-align:left;padding:40px 4px 12px}.hero h1{grid-area:title;font-size:57px;margin:0}.hero .chip{grid-area:chip;margin:18px 0 0;justify-self:start}.progressCard{grid-area:card;margin:0;max-width:none;width:100%;padding:22px 24px}.offers.listView{grid-template-columns:1fr 1fr}.offers.listView .cover{flex-basis:150px}}
 @media(min-width:1120px){.offers{grid-template-columns:repeat(4,1fr);gap:20px}.offers.listView{grid-template-columns:1fr 1fr}}
 @media(prefers-reduced-motion:reduce){.tickTrack,.liveDot,.liveBadge,.barFill{animation:none;transition:none}}
 
@@ -2076,19 +2076,7 @@ if(pc){
  var COUNTRIES=[["US","United States"],["GB","United Kingdom"],["CA","Canada"],["AU","Australia"],["DE","Germany"],["FR","France"],["BD","Bangladesh"],["IN","India"],["PK","Pakistan"],["ID","Indonesia"],["PH","Philippines"],["BR","Brazil"],["MX","Mexico"],["NG","Nigeria"],["KE","Kenya"],["ZA","South Africa"],["EG","Egypt"],["TR","Türkiye"],["AE","UAE"],["SA","Saudi Arabia"],["ES","Spain"],["IT","Italy"],["NL","Netherlands"],["PL","Poland"],["SE","Sweden"],["NO","Norway"],["DK","Denmark"],["FI","Finland"],["IE","Ireland"],["NZ","New Zealand"],["SG","Singapore"],["MY","Malaysia"],["TH","Thailand"],["VN","Vietnam"],["JP","Japan"],["KR","South Korea"],["NP","Nepal"],["LK","Sri Lanka"],["MM","Myanmar"],["KH","Cambodia"],["GH","Ghana"],["TZ","Tanzania"],["UG","Uganda"],["MA","Morocco"],["DZ","Algeria"],["IQ","Iraq"],["UZ","Uzbekistan"],["KZ","Kazakhstan"],["RO","Romania"],["PT","Portugal"],["GR","Greece"],["CZ","Czechia"],["HU","Hungary"],["CH","Switzerland"],["AT","Austria"],["BE","Belgium"],["AR","Argentina"],["CL","Chile"],["CO","Colombia"],["PE","Peru"]];
  function flag(cc){return String.fromCodePoint.apply(null,cc.split('').map(function(c){return 127397+c.charCodeAt(0);}));}
  function esc(x){return String(x==null?'':x).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
- var page=1,pages=1,boosted=[];
-function renderBoosted(){var box=$('adminBoostedBox');if(!box)return;
- box.innerHTML=boosted.length?'<div class="sub" style="margin-bottom:6px"><b>🚀 Boosted — visitor page-এ সবার আগে, এই order-এ:</b></div>'+boosted.map(function(b,i){
-  return '<div style="display:flex;gap:8px;align-items:center;border:1px solid rgba(74,222,128,.45);border-radius:12px;padding:8px 10px;margin:4px 0"><b>'+(i+1)+'.</b><span style="flex:1">'+esc(b.name||b.key)+'</span>'
-  +'<button type="button" class="secondary" data-boost-move="-1" data-key="'+esc(b.key)+'">↑</button>'
-  +'<button type="button" class="secondary" data-boost-move="1" data-key="'+esc(b.key)+'">↓</button>'
-  +'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(b.key)+'">Unboost</button></div>';}).join('')
- :'<div class="sub">No boosted offers yet — Boost button দিলে offer visitor page-এ সবার আগে দেখাবে।</div>';}
-function boostApi(body){return api('/api/offers/boost',{method:'POST',body:JSON.stringify(body)}).then(function(d){boosted=d.boosted||[];renderBoosted();load();});}
-document.addEventListener('click',function(e){var b=e.target.closest('[data-boost],[data-boost-off],[data-boost-move]');if(!b)return;
- if(b.dataset.boost)boostApi({action:'boost',key:b.dataset.boost,name:b.dataset.name||''});
- else if(b.dataset.boostOff)boostApi({action:'unboost',key:b.dataset.key});
- else boostApi({action:'move',key:b.dataset.key,dir:Number(b.dataset.boostMove)});});var input=document.getElementById('exploreSearch'),list=document.getElementById('exploreList'),
+ var page=1,pages=1;);var input=document.getElementById('exploreSearch'),list=document.getElementById('exploreList'),
      dev=document.getElementById('exploreDevice'),btn=document.getElementById('exploreBtn'),
      out=document.getElementById('exploreResults'),note=document.getElementById('exploreNote'),sel='US';
  function renderList(q){q=(q||'').toLowerCase();var rows=COUNTRIES.filter(function(c){return !q||c[1].toLowerCase().indexOf(q)>-1||c[0].toLowerCase()===q;});
@@ -2244,8 +2232,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v11.css">
-<link rel="preload" as="script" href="/assets/gc-v11.js">
+<link rel="stylesheet" href="/assets/gc-v12.css">
+<link rel="preload" as="script" href="/assets/gc-v12.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate ? "" : tickerHtml}
@@ -2309,7 +2297,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v11.js" defer></script>
+<script src="/assets/gc-v12.js" defer></script>
 </body></html>`;
 }
 
@@ -2344,7 +2332,7 @@ button:active{transform:scale(.98)}
 .row{display:flex;gap:10px;flex-wrap:wrap}.row button{flex:1}
 .linkbox{background:rgba(9,17,36,.85);border:1px dashed #2c3d66;border-radius:12px;padding:13px;word-break:break-all;font-size:13px;line-height:1.65}
 .msg{margin-top:12px;font-size:14px;min-height:20px}.ok{color:#4ade80}.err{color:#f87171}
-.tableWrap{overflow-x:auto;margin-top:6px}
+.tableWrap{overflow-x:auto;margin-top:6px;-webkit-overflow-scrolling:touch}@media(max-width:700px){table{min-width:0}th,td{padding:8px 6px;font-size:12.5px}th:nth-child(6),td:nth-child(6){max-width:110px}}
 table{width:100%;border-collapse:collapse;font-size:13.5px;min-width:560px}
 td,th{padding:10px 7px;border-bottom:1px solid rgba(148,184,255,.16);text-align:left;vertical-align:top}
 th{color:#8fa5cc;font-size:11.5px;text-transform:uppercase;letter-spacing:.5px}
@@ -2722,7 +2710,19 @@ input.addEventListener('focus',function(){render('');});
 input.addEventListener('input',function(){render(input.value);});
 list.addEventListener('click',function(e){var b=e.target.closest('button[data-cc]');if(!b)return;sel=b.dataset.cc;
  var c=COUNTRIES.filter(function(x){return x[0]===sel;})[0];input.value=flag(sel)+' '+c[1]+' ('+sel+')';list.classList.add('hidden');load();});
-var page=1,pages=1;
+var page=1,pages=1,boosted=[];
+function renderBoosted(){var box=$('adminBoostedBox');if(!box)return;
+ box.innerHTML=boosted.length?'<div class="sub" style="margin-bottom:6px"><b>🚀 Boosted — visitor page-এ সবার আগে, এই order-এ:</b></div>'+boosted.map(function(b,i){
+  return '<div style="display:flex;gap:8px;align-items:center;border:1px solid rgba(74,222,128,.45);border-radius:12px;padding:8px 10px;margin:4px 0"><b>'+(i+1)+'.</b><span style="flex:1">'+esc(b.name||b.key)+'</span>'
+  +'<button type="button" class="secondary" data-boost-move="-1" data-key="'+esc(b.key)+'">↑</button>'
+  +'<button type="button" class="secondary" data-boost-move="1" data-key="'+esc(b.key)+'">↓</button>'
+  +'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(b.key)+'">Unboost</button></div>';}).join('')
+ :'<div class="sub">No boosted offers yet — Boost button দিলে offer visitor page-এ সবার আগে দেখাবে।</div>';}
+function boostApi(body){return api('/api/offers/boost',{method:'POST',body:JSON.stringify(body)}).then(function(d){boosted=d.boosted||[];renderBoosted();load();});}
+document.addEventListener('click',function(e){var b=e.target.closest('[data-boost],[data-boost-off],[data-boost-move]');if(!b)return;
+ if(b.dataset.boost)boostApi({action:'boost',key:b.dataset.boost,name:b.dataset.name||''});
+ else if(b.dataset.boostOff)boostApi({action:'unboost',key:b.dataset.key});
+ else boostApi({action:'move',key:b.dataset.key,dir:Number(b.dataset.boostMove)});}
 function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="sub">Loading offers…</div>';note.textContent='';}
  api('/api/offers/preview?country='+encodeURIComponent(sel)+'&device='+encodeURIComponent($('adminExploreDevice').value)
   +'&q='+encodeURIComponent($('adminExploreQ').value)+'&type='+encodeURIComponent($('adminExploreType').value)
@@ -2762,10 +2762,14 @@ export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
     // Static shell/assets/health never touch D1 — instant even on cold isolate.
+    if (request.method === "POST" && url.pathname.startsWith("/api/")) {
+      const origin = request.headers.get("origin") || "";
+      if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
+    }
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v11.css" || url.pathname === "/assets/gc-v11.js") {
+    if (url.pathname === "/assets/gc-v12.css" || url.pathname === "/assets/gc-v12.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -2926,6 +2930,8 @@ export default {
       if (sort === "payout_asc") filtered.sort((a, b) => a.payout - b.payout);
       else if (sort === "name") filtered.sort((a, b) => a.name.localeCompare(b.name));
       else filtered.sort((a, b) => b.payout - a.payout);
+      const boostedList = await getBoosted(db);
+      if (admin) filtered = applyBoost(filtered, boostedList);
       const total = filtered.length, pages = Math.max(1, Math.ceil(total / perPage));
       filtered = filtered.slice((page - 1) * perPage, page * perPage);
       return json({ country: info, device: PREVIEW_UA[dev] ? dev : "android", configured: feed.configured,
@@ -2933,8 +2939,8 @@ export default {
         note: feed.verified ? "Catalog filtered by each offer's own country list. Live visitor eligibility can still differ."
           : "AdBlue feed has no official country parameter, so this catalog could not be country-verified. Treat payouts as a guide — live visitor eligibility can differ.",
         cut_percent: cut, total, page, pages, per_page: perPage, types,
-        boosted: admin ? await getBoosted(db) : [],
-        offers: applyBoost(filtered, await getBoosted(db)).map(o => ({ ...o, pool: money(o.payout * cut / 100) })) });
+        boosted: admin ? boostedList : [],
+        offers: filtered.map(o => ({ ...o, pool: money(o.payout * cut / 100) })) });
     }
     if (url.pathname === "/api/live" && request.method === "GET") {
       if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
@@ -2991,6 +2997,13 @@ export default {
         .bind(lower).first().catch(() => null);
       if (existing && existing.pw_hash)
         return json({ error: "This username is taken — login instead" }, 409);
+      if (existing) {
+        const claimed = await db.prepare(
+          `SELECT (SELECT COUNT(*) FROM promo_links WHERE username_lower=?) +
+                  (SELECT COUNT(*) FROM leads WHERE lower(s1)=?) AS c`).bind(lower, lower).first().catch(() => null);
+        if (claimed && Number(claimed.c) > 0)
+          return json({ error: "This username is reserved — contact admin to claim it" }, 409);
+      }
       const salt = b64(crypto.getRandomValues(new Uint8Array(16)));
       const hash = await pbkdf2(password, salt);
       if (existing) {
