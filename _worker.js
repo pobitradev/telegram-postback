@@ -980,8 +980,8 @@ function classifyNetwork(asn, org) {
   const o = cap(org || "", 160).trim();
   if (a && VPN_ASNS.has(a)) return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again. Network: ${o || "known VPN/relay network"} (AS${a}).` };
   if (o && VPN_ORG_RE.test(o)) return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again. Network: ${o}${a ? " (AS" + a + ")" : ""}.` };
-  if (a && DATACENTER_ASNS.has(a)) return { status: "fail", kind: "datacenter", detail: `VPN/proxy detected — turn it off and try again. This connection comes from a datacenter/hosting network: ${o || "hosting network"} (AS${a}).` };
-  if (o && HOSTING_ORG_RE.test(o)) return { status: "fail", kind: "datacenter", detail: `VPN/proxy detected — turn it off and try again. This connection comes from a datacenter/hosting network: ${o}${a ? " (AS" + a + ")" : ""}.` };
+  if (a && DATACENTER_ASNS.has(a)) return { status: "warn", kind: "datacenter", detail: `Datacenter/hosting network (${o || "hosting network"}, AS${a}) — fix: turn off VPN/proxy and use your normal mobile/home internet, or the reward may be rejected.` };
+  if (o && HOSTING_ORG_RE.test(o)) return { status: "warn", kind: "datacenter", detail: `Datacenter/hosting network (${o}${a ? ", AS" + a : ""}) — fix: turn off VPN/proxy and use your normal mobile/home internet, or the reward may be rejected.` };
   if (o && ISP_ORG_RE.test(o)) return { status: "pass", kind: "isp", detail: `Regular ISP/mobile network: ${o}${a ? " (AS" + a + ")" : ""}.` };
   if (o || a) return { status: "warn", kind: "unknown", detail: `Network type could not be fully verified${o ? ": " + o : ""}${a ? " (AS" + a + ")" : ""}. If you use a VPN/proxy, turn it off or the reward may be rejected.` };
   return { status: "warn", kind: "unknown", detail: "Network type could not be verified. If you use a VPN/proxy, turn it off or the reward may be rejected." };
@@ -1005,7 +1005,9 @@ async function proxycheckLookup(ip) {
     const type = cap(row.type || "", 60);
     const provider = cap(row.provider || row.organisation || row.organization || "", 120);
     const risk = Number(row.risk) || 0;
-    if (String(row.proxy || "").toLowerCase() === "yes" || /vpn|proxy|tor|hosting|compromised|scraper/i.test(type))
+    if (/hosting/i.test(type) && String(row.proxy || "").toLowerCase() !== "yes")
+      return { status: "warn", kind: "datacenter", detail: `Datacenter/hosting network${provider ? " (" + provider + ")" : ""} — fix: turn off VPN/proxy and use your normal mobile/home internet, or the reward may be rejected.` };
+    if (String(row.proxy || "").toLowerCase() === "yes" || /vpn|proxy|tor|compromised|scraper/i.test(type))
       return { status: "fail", kind: "vpn", detail: `VPN/proxy detected — turn it off and try again.${type ? " Type: " + type + "." : ""}${provider ? " Network: " + provider + "." : ""}` };
     if (risk >= 66) return { status: "warn", kind: "risk", detail: `This network looks risky (risk ${risk}/100). If you use a VPN/proxy, turn it off or the reward may be rejected.` };
     return { status: "pass", kind: "isp", detail: `No VPN/proxy signal found${provider ? " — network: " + provider : ""}.` };
@@ -1027,6 +1029,7 @@ async function vpnVerdict(request, db) {
   } catch {}
   const remote = await proxycheckLookup(ip);
   if (!remote) return { ...local, asn, org, source: "cloudflare-asn-fallback" };
+  if (local.kind === "datacenter" && remote.status === "pass") return { ...local, asn, org, source: "cloudflare-asn" };
   try {
     await db.prepare(`INSERT INTO ip_checks(ip_hash,status,kind,detail,exp,created_at) VALUES(?,?,?,?,?,?)
       ON CONFLICT(ip_hash) DO UPDATE SET status=excluded.status, kind=excluded.kind, detail=excluded.detail, exp=excluded.exp, created_at=excluded.created_at`)
@@ -1057,10 +1060,15 @@ function shieldRisk(request, signals, vpn, opts = {}) {
   let score = 0; const breakdown = []; let hard = "";
   const add = (points, label) => { score += points; breakdown.push({ label, points }); };
   if (vpn && vpn.status === "fail") {
-    add(vpn.kind === "datacenter" ? 40 : 50, vpn.kind === "datacenter" ? "datacenter/hosting network" : "VPN/proxy network");
+    add(50, "VPN/proxy network");
     hard = vpn.detail;
-  } else if (vpn && vpn.status === "pass" && vpn.kind === "isp") add(-20, "residential/mobile ISP");
+  } else if (vpn && vpn.kind === "datacenter") add(40, "datacenter/hosting network");
+  else if (vpn && vpn.status === "pass" && vpn.kind === "isp") add(-20, "residential/mobile ISP");
   else if (vpn && vpn.status === "warn") add(10, "network type not verified");
+  const threat = Number(request.cf && request.cf.threatScore) || 0;
+  if (threat >= 50) add(40, "high network threat score");
+  else if (threat >= 25) add(15, "network threat score");
+  else if (threat >= 10) add(5, "network threat score");
   if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua)) {
     add(100, "headless/automated browser");
     hard = hard || "Automated/headless browser detected. Open the offer in a normal browser on a real device.";
@@ -1100,8 +1108,35 @@ function shieldRisk(request, signals, vpn, opts = {}) {
   const reasons = breakdown.filter(b => b.points > 0).map(b => b.label);
   if (!hard && score >= blockScore)
     hard = "Shield risk score " + score + "/100 — too many device/network mismatches (" + reasons.join(", ") + "). Turn off VPN/proxy, fix timezone, use a real device and normal browser, then try again.";
+  const FIXES = {
+    "VPN/proxy network": "turn off VPN/proxy",
+    "datacenter/hosting network": "use normal mobile/home internet (no VPN/proxy)",
+    "network type not verified": "use normal mobile/home internet (no VPN/proxy)",
+    "high network threat score": "change to a clean mobile/home connection",
+    "network threat score": "use a clean mobile/home connection",
+    "headless/automated browser": "use a normal browser",
+    "emulator": "use a real phone/computer",
+    "timezone does not match IP country": "set device timezone to your IP country",
+    "timezone unavailable": "allow timezone in browser settings",
+    "browser language does not match IP country": "set browser language to your country language",
+    "device platform does not match browser": "use a real device, no spoofing",
+    "software graphics renderer (virtual machine sign)": "use a real device, no virtual machine",
+    "canvas/WebGL fingerprint unavailable": "allow canvas/WebGL in browser",
+    "canvas fingerprint unavailable": "allow canvas in browser",
+    "screen size unavailable": "use a normal browser window",
+    "mobile browser without touch points": "use a real phone",
+    "very low CPU thread count": "use a real device",
+    "same device used by multiple visitor identities": "use one account/device only",
+    "same device used by another visitor identity": "use one account/device only",
+  };
+  const fixes = [...new Set(reasons.map(r => FIXES[r]).filter(Boolean))];
   const tier = hard ? "block" : score >= warnScore ? "warn" : "pass";
-  return { score, reasons, breakdown, hard, tier, warning: tier === "warn" };
+  const warning_detail = tier === "warn"
+    ? "Risk score " + score + "/100 (" + reasons.join(", ") + "). Fix: " + fixes.join("; ") + "."
+    : "";
+  if (hard && !/offer access/i.test(hard))
+    hard = hard + " Only offer access is blocked — browsing, login and withdraw still work.";
+  return { score, reasons, breakdown, fixes, hard, tier, warning: tier === "warn", warning_detail };
 }
 async function issueShieldPass(db, clickToken, request, fpHash) {
   const token = randToken(24);
@@ -1152,13 +1187,13 @@ function shieldChecks(){
  var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
  var gl=webglInfo();
  return [
- {title:'Offer device compatibility',desc:'Checking that this device and browser can open the offer…',run:function(){
+ {title:'Offer device',desc:'Checking that this device and browser can open the offer…',run:function(){
    var plat=/Android/i.test(ua)?'Android':/iPhone|iPad|iPod/i.test(ua)?'iOS':/Windows/i.test(ua)?'Windows':/Macintosh|Mac OS/i.test(ua)?'macOS':/Linux/i.test(ua)?'Linux':'Unknown device';
    var mob=/Mobile|Android|iPhone/i.test(ua)?'Mobile':'Desktop / tablet';
    if(plat==='Unknown device')return{st:'warn',detail:'Device type could not be identified from the browser. You can continue, but the offer may not credit.'};
    return{st:'pass',detail:plat+' • '+mob+' • touch points: '+(navigator.maxTouchPoints||0)};
  }},
- {title:'Automated browser detection',desc:'Checking the browser signature for automated traffic…',run:function(){
+ {title:'Automated browser',desc:'Checking the browser signature for automated traffic…',run:function(){
    if(navigator.webdriver===true||window.__webdriver_evaluate||window.__selenium_evaluate||window.callSelenium||document.__webdriver_script_fn||window.domAutomation||window.domAutomationController)return{st:'fail',detail:'Automated browser (webdriver) detected. Bots and automation are not allowed.'};
    if(/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))return{st:'fail',detail:'Headless / automated browser signature detected. Open the offer in a normal browser.'};
    if(/Chrome\\//.test(ua)&&!/Mobile|Android/i.test(ua)&&navigator.plugins&&navigator.plugins.length===0&&!(navigator.mimeTypes&&navigator.mimeTypes.length))return{st:'warn',detail:'Desktop Chrome with no plugins/mime types — unusual, but not blocked.'};
@@ -1172,7 +1207,7 @@ function shieldChecks(){
      return{st:'pass',detail:j.detail||'No VPN/proxy signal found.'};
    }).catch(function(){return{st:'warn',detail:'VPN check could not finish. If you use a VPN/proxy, turn it off or the reward may be rejected.'};});
  }},
- {title:'Country, IP, timezone & language check',desc:'Checking that your country, IP, timezone, and language match…',run:function(){
+ {title:'Country / timezone / language',desc:'Checking that your country, IP, timezone, and language match…',run:function(){
    if(!cc)return{st:'warn',detail:'Country could not be detected. Timezone: '+(tz||'unknown')+'. If you use a VPN/proxy, turn it off.'};
    var zones=TZMAP[cc];
    if(zones&&tz){var ok=zones.some(function(z){return tz.indexOf(z)===0;});
@@ -1187,25 +1222,25 @@ function shieldChecks(){
    if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(r))return{st:'fail',detail:'Emulator graphics detected ('+r+'). Use a real phone or computer.'};
    return{st:'pass',detail:'No emulator signature found.'+(r?' Graphics: '+r.slice(0,70):'')};
  }},
- {title:'Device and screen signals',desc:'Checking screen resolution, touch, architecture, and display…',run:function(){
+ {title:'Device & screen',desc:'Checking screen resolution, touch, architecture, and display…',run:function(){
    var w=screen.width||0,h=screen.height||0;
    if(!w||!h)return{st:'fail',detail:'Screen size could not be read.'};
    return{st:'pass',detail:w+'×'+h+' • pixel ratio '+(window.devicePixelRatio||1)+' • '+(screen.colorDepth||24)+'-bit colour • CPU threads '+(navigator.hardwareConcurrency||'unknown')};
  }},
- {title:'Deep browser fingerprint',desc:'Checking Canvas, WebGL, memory, plugins, and browser features…',run:function(){
+ {title:'Browser fingerprint',desc:'Checking Canvas, WebGL, memory, plugins, and browser features…',run:function(){
    var hash=canvasHash();var hash2=canvasHash();
    if(hash&&hash2&&hash!==hash2)return{st:'warn',detail:'Canvas fingerprint changed between reads — possible fingerprint spoofing.'};
    if(!hash&&!gl)return{st:'warn',detail:'Canvas and WebGL are blocked. The offer may not verify correctly.'};
    if(!hash)return{st:'warn',detail:'Canvas fingerprint blocked by the browser. The offer may not verify correctly.'};
    return{st:'pass',detail:'Fingerprint ID '+hash+(gl?' • WebGL available':' • WebGL unavailable')+(navigator.deviceMemory?' • memory ~'+navigator.deviceMemory+' GB':'')};
  }},
- {title:'Network & connection check',desc:'Checking that the connection is live and stable…',run:function(){
+ {title:'Network connection',desc:'Checking that the connection is live and stable…',run:function(){
    if(navigator.onLine===false)return{st:'fail',detail:'You appear to be offline. Reconnect and try again.'};
    var c=navigator.connection;
    if(c&&c.effectiveType)return{st:'pass',detail:'Online • connection type '+c.effectiveType+(c.downlink?' • ~'+c.downlink+' Mbps':'')};
    return{st:'pass',detail:'Online.'};
  }},
- {title:'Cookies & storage check',desc:'Checking that tracking cookies and storage can work…',run:function(){
+ {title:'Cookies & storage',desc:'Checking that tracking cookies and storage can work…',run:function(){
    var store=false;try{localStorage.setItem('gc_shield_test','1');store=localStorage.getItem('gc_shield_test')==='1';localStorage.removeItem('gc_shield_test');}catch(e){}
    if(!navigator.cookieEnabled&&!store)return{st:'warn',detail:'Cookies and storage are blocked — the advertiser may not be able to credit your reward.'};
    if(!navigator.cookieEnabled)return{st:'warn',detail:'Cookies are disabled — the advertiser may not be able to credit your reward.'};
@@ -1228,8 +1263,8 @@ function runShield(link,name){
  fill=document.getElementById('shieldFill'),cont=document.getElementById('shieldContinue'),
  icon=document.getElementById('shieldIcon');
  card.classList.remove('ok','blocked','redirecting');badge.className='shieldBadge run';badge.textContent='● Checking';
- title.textContent='Bullet Shield Activated — checking your device…';
- sub.textContent='Offer: '+(name||'Offer')+' — real checks on this device and browser before it opens.';
+ title.textContent='Bullet Shield — checking your device…';
+ sub.textContent='Real device & browser checks before the offer opens.';
  cont.disabled=true;cont.textContent='Checking…';
  var checks=shieldChecks();
  list.innerHTML=checks.map(function(c,i){return '<div class="chk" id="chk'+i+'"><span class="chkIco"></span><div class="chkBody"><div class="chkTitle"><span class="chkName">'+shieldEsc(c.title)+'</span><span class="chkTag">Pending</span></div><div class="chkDetail">'+shieldEsc(c.desc)+'</div></div></div>';}).join('');
@@ -1254,6 +1289,7 @@ function runShield(link,name){
        }
        openUrl=out.j.open_url;
        if(out.j.warning&&warned===0)warned=1;
+       if(out.j.warning_detail)window.__shieldWarnDetail=out.j.warning_detail;
        verified();
      }).catch(function(){
        failed=1;card.classList.add('blocked');badge.className='shieldBadge block';badge.textContent='● Blocked';
@@ -1276,13 +1312,13 @@ function runShield(link,name){
  }
  function verified(){
      card.classList.add('ok');card.classList.add('redirecting');
-     badge.className='shieldBadge pass';badge.textContent='● Bullet Shield Verified';
-     title.textContent=warned>0?'Bullet Shield: checks passed with warnings':'✅ Bullet Shield Activated — all checks passed';
+     badge.className='shieldBadge pass';badge.textContent='● Verified';
+     title.textContent=warned>0?'Bullet Shield Verified — with warnings':'✅ Bullet Shield Verified';
      cont.disabled=false;
      icon.innerHTML='<svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="m9 11.5 2 2 4-4"/></svg>';
      var left=warned>0?5:3;
      function tick(){
-       sub.textContent=(warned>0?'⚠️ Read the yellow warnings — they can affect your reward. ':'Your device looks genuine. ')+'Redirecting to '+(name||'the offer')+' in '+left+'… tap Back to cancel.';
+       sub.textContent=(warned>0?'⚠️ '+(window.__shieldWarnDetail||'Yellow warning can affect your reward.')+' ':'Device looks genuine. ')+'Opening in '+left+'… Back to cancel.';
        cont.textContent='Open Offer Now ('+left+') →';
        if(left<=0){cancelShieldRedirect();location.href=openUrl;return;}
        left--;
@@ -1333,7 +1369,7 @@ function shieldOverlayHtml(country, mode = "overlay", open = false) {
 <span class="shieldBadge run" id="shieldBadge">● Checking</span></div>
 <div class="shieldHero">
 <div class="shieldIcon" id="shieldIcon"><svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-3.6 8-10V5l-8-3-8 3v7c0 6.4 8 10 8 10z"/><path d="M12 8v5"/><circle cx="12" cy="16.4" r=".6" fill="#fbbf24"/></svg></div>
-<h3 id="shieldTitle">Bullet Shield Activated — checking your device…</h3>
+<h3 id="shieldTitle">Bullet Shield — checking your device…</h3>
 <p id="shieldSub">Real checks on this device and browser before the offer opens. Nothing is faked — if a check fails, the offer stays blocked.</p>
 </div>
 <div class="shieldProg"><span id="shieldCount">0 of 9 checks passed</span><b id="shieldPct">0%</b></div>
@@ -1395,6 +1431,33 @@ const SHIELD_CSS = `
 @media(max-width:480px){.shieldOverlay{padding:10px}.shieldCard{padding:18px 16px;border-radius:20px}.shieldTop{gap:10px}.shieldMark{width:42px;height:42px;flex-basis:42px;border-radius:13px}.shieldBrand small{font-size:10px;letter-spacing:1.2px}.shieldBrand b{font-size:14.5px}.shieldBadge{font-size:11px;padding:6px 10px}.shieldIcon{width:62px;height:62px;border-radius:19px;margin-bottom:11px}.shieldHero{padding-top:16px}.shieldHero h3{font-size:20px}.chkTitle{font-size:13.5px}.shieldBtns button{padding:14px 8px;font-size:14.5px}}
 @media(min-width:900px){.shieldOverlay{padding:28px}.shieldCard{max-width:940px;padding:28px 34px}.shieldHero{padding-top:16px}.shieldHero p{max-width:560px}#shieldList{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.checks{padding:10px 18px}.shieldBtns{max-width:560px;margin-left:auto;margin-right:auto}.shieldNote{max-width:640px;margin-left:auto;margin-right:auto}}
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
+/* Bullet Shield compact one-page v2 — truly fits one phone viewport, no scroll (Pobitra 2026-12-21) */
+.shieldBrand small{font-size:15px;letter-spacing:1.8px;color:#1a1200;background:linear-gradient(135deg,#fef08a,#facc15 55%,#f59e0b);padding:6px 14px;box-shadow:0 0 26px rgba(250,204,21,.85),0 0 6px rgba(250,204,21,.9);border:1px solid #fde68a;white-space:nowrap}
+.shieldBrand b{color:#fde047;text-shadow:0 0 14px rgba(250,204,21,.55)}
+@media(max-width:640px){
+.shieldOverlay{padding:6px;align-items:center;overflow:hidden}
+.shieldCard{max-height:calc(100dvh - 12px);padding:12px 13px 11px;border-radius:19px;display:flex;flex-direction:column}
+.shieldTop{gap:8px}.shieldMark{width:36px;height:36px;flex-basis:36px;border-radius:11px}.shieldMark svg{width:20px;height:20px}
+.shieldBrand small{font-size:12.5px;letter-spacing:1.1px;padding:4px 10px}.shieldBrand b{font-size:12.5px;margin-top:3px}
+.shieldBadge{font-size:10.5px;padding:5px 8px;white-space:nowrap}
+.shieldHero{padding:8px 2px 0}.shieldIcon{display:none}
+.shieldHero h3{font-size:16.5px;line-height:1.25}
+.shieldHero p{font-size:11.5px;line-height:1.35;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.shieldProg{margin-top:9px;font-size:12px}.shieldBar{height:6px;margin-top:4px}
+.checks{margin-top:8px;padding:1px 10px;border-radius:13px}.checksHead{padding:5px 2px 3px;font-size:10.5px}
+.chk{gap:8px;padding:4.5px 2px;align-items:center}.chkIco{flex-basis:20px;width:20px;height:20px;font-size:10.5px;margin-top:0;border-width:1.5px}
+.chkTitle{font-size:12.5px;line-height:1.25}.chkName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chkTag{font-size:9.5px;padding:2px 7px}
+.chkDetail{display:none}
+.chk.fail .chkDetail,.chk.warn .chkDetail{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:11px;line-height:1.3;margin-top:2px}
+.shieldBtns{margin-top:9px;gap:8px}.shieldBtns button{padding:11px 6px;font-size:13.5px;border-radius:12px;white-space:nowrap}
+.shieldNote{display:none}
+}
+@media(max-width:640px) and (max-height:680px){
+.shieldHero p{display:none}.shieldHero h3{font-size:15.5px}.chk{padding:3.5px 2px}
+.shieldCard{padding:10px 12px}.shieldBtns button{padding:10px 8px}
+}
+
 `;
 function shieldPage({ token, name, country }) {
   const safeLink = JSON.stringify("/p/" + String(token || "")).replace(/</g, "\\u003c");
@@ -1473,7 +1536,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v22.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v24.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1741,6 +1804,33 @@ footer{text-align:center;color:#647aa3;font-size:13px;margin-top:22px;line-heigh
 @media(max-width:480px){.shieldOverlay{padding:10px}.shieldCard{padding:18px 16px;border-radius:20px}.shieldTop{gap:10px}.shieldMark{width:42px;height:42px;flex-basis:42px;border-radius:13px}.shieldBrand small{font-size:10px;letter-spacing:1.2px}.shieldBrand b{font-size:14.5px}.shieldBadge{font-size:11px;padding:6px 10px}.shieldIcon{width:62px;height:62px;border-radius:19px;margin-bottom:11px}.shieldHero{padding-top:16px}.shieldHero h3{font-size:20px}.chkTitle{font-size:13.5px}.shieldBtns button{padding:14px 8px;font-size:14.5px}}
 @media(min-width:900px){.shieldOverlay{padding:28px}.shieldCard{max-width:940px;padding:28px 34px}.shieldHero{padding-top:16px}.shieldHero p{max-width:560px}#shieldList{display:grid;grid-template-columns:1fr 1fr;column-gap:30px}.checks{padding:10px 18px}.shieldBtns{max-width:560px;margin-left:auto;margin-right:auto}.shieldNote{max-width:640px;margin-left:auto;margin-right:auto}}
 @media(prefers-reduced-motion:reduce){.shieldCard.redirecting,.chk.run .chkIco{animation:none}}
+/* Bullet Shield compact one-page v2 — truly fits one phone viewport, no scroll (Pobitra 2026-12-21) */
+.shieldBrand small{font-size:15px;letter-spacing:1.8px;color:#1a1200;background:linear-gradient(135deg,#fef08a,#facc15 55%,#f59e0b);padding:6px 14px;box-shadow:0 0 26px rgba(250,204,21,.85),0 0 6px rgba(250,204,21,.9);border:1px solid #fde68a;white-space:nowrap}
+.shieldBrand b{color:#fde047;text-shadow:0 0 14px rgba(250,204,21,.55)}
+@media(max-width:640px){
+.shieldOverlay{padding:6px;align-items:center;overflow:hidden}
+.shieldCard{max-height:calc(100dvh - 12px);padding:12px 13px 11px;border-radius:19px;display:flex;flex-direction:column}
+.shieldTop{gap:8px}.shieldMark{width:36px;height:36px;flex-basis:36px;border-radius:11px}.shieldMark svg{width:20px;height:20px}
+.shieldBrand small{font-size:12.5px;letter-spacing:1.1px;padding:4px 10px}.shieldBrand b{font-size:12.5px;margin-top:3px}
+.shieldBadge{font-size:10.5px;padding:5px 8px;white-space:nowrap}
+.shieldHero{padding:8px 2px 0}.shieldIcon{display:none}
+.shieldHero h3{font-size:16.5px;line-height:1.25}
+.shieldHero p{font-size:11.5px;line-height:1.35;margin-top:4px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+.shieldProg{margin-top:9px;font-size:12px}.shieldBar{height:6px;margin-top:4px}
+.checks{margin-top:8px;padding:1px 10px;border-radius:13px}.checksHead{padding:5px 2px 3px;font-size:10.5px}
+.chk{gap:8px;padding:4.5px 2px;align-items:center}.chkIco{flex-basis:20px;width:20px;height:20px;font-size:10.5px;margin-top:0;border-width:1.5px}
+.chkTitle{font-size:12.5px;line-height:1.25}.chkName{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chkTag{font-size:9.5px;padding:2px 7px}
+.chkDetail{display:none}
+.chk.fail .chkDetail,.chk.warn .chkDetail{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;font-size:11px;line-height:1.3;margin-top:2px}
+.shieldBtns{margin-top:9px;gap:8px}.shieldBtns button{padding:11px 6px;font-size:13.5px;border-radius:12px;white-space:nowrap}
+.shieldNote{display:none}
+}
+@media(max-width:640px) and (max-height:680px){
+.shieldHero p{display:none}.shieldHero h3{font-size:15.5px}.chk{padding:3.5px 2px}
+.shieldCard{padding:10px 12px}.shieldBtns button{padding:10px 8px}
+}
+
 button.start{width:100%;border:0;cursor:pointer;font:inherit}
 button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade80;outline-offset:2px}
 @media(min-width:900px){.wrap{padding:22px 28px 38px}.wrap>nav{margin:-22px -28px 0;padding:13px 28px}.ticker{margin:0 -28px;padding:9px 28px}.listHead{margin-top:34px}.listHead h2{font-size:23px}.warning{padding:22px 26px}.warning ul{display:grid;grid-template-columns:1fr 1fr;gap:2px 36px}.steps{margin-top:42px}.step{padding:24px 20px}.sheet{max-width:620px}}
@@ -2359,8 +2449,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v22.css">
-<link rel="preload" as="script" href="/assets/gc-v22.js">
+<link rel="stylesheet" href="/assets/gc-v24.css">
+<link rel="preload" as="script" href="/assets/gc-v24.js">
 </head><body><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2432,7 +2522,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v22.js" defer></script>
+<script src="/assets/gc-v24.js" defer></script>
 </body></html>`;
 }
 
@@ -2921,7 +3011,7 @@ export default {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v22.css" || url.pathname === "/assets/gc-v22.js") {
+    if (url.pathname === "/assets/gc-v24.css" || url.pathname === "/assets/gc-v24.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3019,7 +3109,7 @@ export default {
       } catch {}
       if (risk.hard) return json({ ok: false, detail: risk.hard, risk_score: risk.score, tier: risk.tier, breakdown: risk.breakdown }, 403);
       const pass = await issueShieldPass(db, token, request, fpHash);
-      return json({ ok: true, warning: risk.warning, risk_score: risk.score, tier: risk.tier, breakdown: risk.breakdown,
+      return json({ ok: true, warning: risk.warning, warning_detail: risk.warning_detail, risk_score: risk.score, tier: risk.tier, breakdown: risk.breakdown,
         open_url: `/api/shield/open/${encodeURIComponent(token)}?pass=${encodeURIComponent(pass)}` });
     }
     if (url.pathname.startsWith("/api/shield/open/") && request.method === "GET") {
