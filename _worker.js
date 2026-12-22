@@ -359,12 +359,12 @@ async function splitForLead(db, payout, s1, s2) {
   if (user) poolPercent = parseCutPercent(user.cut_percent);
   if (!poolPercent) poolPercent = 100;
   const kind = promo && promo.kind === "own" ? "own" : "promote";
-  // My Link: FULL payment, no Admin cut (pool = 100% of gross), promoter
-  // pays own users manually. Promote links: cut% pool split by margin.
-  // Plain s1 lead (no promo link): promoter owns the whole pool and pays
-  // their visitor manually (My Link model) — visitor share 0 in GiftCash,
+  // Admin cut % = pool % of gross, and that pool is the 100% base price
+  // shown on My Link. My Link: promoter receives the full pool (margin
+  // 100% of pool) and pays own users manually — never the full gross.
+  // Promote links: pool split by promoter margin. Plain s1 lead (no promo
+  // link): promoter owns the whole pool, visitor share 0 in GiftCash,
   // never pay the same pool to both.
-  if (kind === "own") poolPercent = 100;
   const pool = gross * poolPercent / 100;
   const margin = kind === "own" ? 100 : promo ? promo.margin_percent : 100;
   const r4 = (n) => Math.round(n * 10000) / 10000;
@@ -1568,7 +1568,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v29.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v30.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1652,7 +1652,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .myLinkRow{display:flex;align-items:center;gap:10px;background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.09);border-radius:12px;padding:10px 12px}
 .myLinkInfo{flex:1;min-width:0;display:grid;gap:1px}.myLinkInfo b{font-size:14px}.myLinkInfo span{font-size:12px;color:#9db4dd}
 .myLinkInfo small{font-size:12px;color:#4ade80;word-break:break-all}
-.myLinkDel{flex:0 0 36px;width:36px;min-height:36px;font-size:14px;border:1px solid rgba(248,113,113,.45);border-radius:11px;background:rgba(248,113,113,.12);color:#fca5a5;font:inherit;font-weight:950;cursor:pointer}.delDanger{width:100%;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-weight:950;cursor:pointer}.delDanger:disabled{opacity:.45;cursor:not-allowed}.myLinkCopy{flex:0 0 104px;min-height:48px;font-size:15px;box-shadow:0 10px 22px rgba(34,197,94,.35);border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
+.myLinkDel{flex:0 0 36px;width:36px;min-height:36px;font-size:14px;border:1px solid rgba(248,113,113,.45);border-radius:11px;background:rgba(248,113,113,.12);color:#fca5a5;font:inherit;font-weight:950;cursor:pointer}.delDanger{width:100%;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#ef4444,#b91c1c);color:#fff;font:inherit;font-weight:950;cursor:pointer}.delDanger:disabled{opacity:.45;cursor:not-allowed}.myLinkCopy{flex:0 0 88px;min-height:48px;font-size:15px;box-shadow:0 10px 22px rgba(34,197,94,.35);border:0;border-radius:11px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;cursor:pointer}
 .promoLinkOut{user-select:all;-webkit-user-select:all;cursor:text;margin-top:9px;color:#4ade80;font-size:13px;font-weight:800;word-break:break-all;line-height:1.55}
 .authTabs{display:flex;gap:8px;margin-top:16px}
 .authTab{flex:1;padding:12px;border-radius:12px;border:1px solid rgba(148,184,255,.35);background:rgba(15,28,56,.7);color:#9db0d6;font:inherit;font-weight:900;cursor:pointer}
@@ -1891,8 +1891,28 @@ button:focus-visible,a:focus-visible,input:focus-visible{outline:2px solid #4ade
 .secHead{margin:16px 0 4px;padding-top:14px;border-top:1px solid rgba(148,184,255,.22)}
 .secHead h2{margin:0;font-size:17px}
 .secHead p{margin:5px 0 0;color:#9db0d6;font-size:13.5px;line-height:1.55}
-.quickRow{display:grid;grid-template-columns:1fr 1fr;gap:9px;margin-top:14px}
+.quickRow{display:grid;grid-template-columns:1fr 54px 1fr;gap:9px;margin-top:14px}
 .quickRow .accountBtn,.quickRow .cashOutBtn{margin-top:0;min-height:48px}
+.quickRow .accountBtn{font-size:13.5px;padding:12px 6px}.quickRow .cashOutBtn{font-size:15px;padding:12px 6px}
+.qrBtn{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;min-height:48px;border:0;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#a855f7);color:#fff;font:inherit;font-weight:950;font-size:10.5px;letter-spacing:.6px;cursor:pointer;box-shadow:0 10px 22px rgba(56,189,248,.35),inset 0 1px 0 rgba(255,255,255,.45)}
+.qrBtn:active{transform:scale(.96)}
+.qrBtn svg{width:21px;height:21px}
+.settingsLinkRow{display:grid;grid-template-columns:1fr 54px;gap:9px;margin-top:9px}
+.settingsLinkRow .accountBtn{min-height:48px}
+.myLinkQr{flex:0 0 44px;width:44px;min-height:48px;display:grid;place-items:center;border:0;border-radius:11px;background:linear-gradient(135deg,#38bdf8,#a855f7);color:#fff;cursor:pointer;box-shadow:0 10px 22px rgba(56,189,248,.3)}
+.myLinkQr:active{transform:scale(.96)}
+.myLinkQr svg{width:22px;height:22px}
+.qrSheet{max-width:420px;text-align:center}
+.qrSheet .sheetTop{text-align:left}
+.qrSub{color:#9db0d6;font-size:13.5px;line-height:1.55;margin-top:6px}
+.qrFrame{background:linear-gradient(135deg,#22c55e,#38bdf8,#a855f7);padding:3px;border-radius:26px;width:min(306px,80vw);margin:18px auto 0;box-shadow:0 18px 44px rgba(56,189,248,.3)}
+.qrCard{background:#fff;border-radius:23px;padding:14px}
+.qrCard svg{width:100%;height:auto;display:block}
+.qrLink{margin-top:15px;color:#4ade80;font-size:13.5px;font-weight:800;word-break:break-all;line-height:1.55;user-select:all;-webkit-user-select:all}
+.qrActions{display:grid;grid-template-columns:1fr 1fr 1fr;gap:9px;margin-top:16px}
+.qrActions button{min-height:48px}
+.qrDlBtn{border:0;border-radius:12px;background:linear-gradient(135deg,#4ade80,#16a34a);color:#04160a;font:inherit;font-weight:950;font-size:14px;cursor:pointer;box-shadow:0 12px 26px rgba(34,197,94,.38)}
+.qrDlBtn:active{transform:scale(.97)}
 .infoRows{margin-top:12px;display:grid;gap:8px}
 .infoRow{display:flex;justify-content:space-between;gap:14px;background:rgba(9,17,36,.55);border:1px solid rgba(148,184,255,.18);border-radius:12px;padding:11px 13px;font-size:13.5px}
 .infoRow span{color:#9db0d6}.infoRow b{text-align:right;overflow-wrap:anywhere}
@@ -2117,6 +2137,218 @@ function genPromoLink(btn){
 var cm=document.getElementById('copyMyLinkBtn');if(cm)cm.addEventListener('click',function(){genPromoLink(cm);});
 var co=document.getElementById('copyOwnLinkBtn');if(co)co.addEventListener('click',function(){copyText(co.dataset.copy||'').then(function(ok){queueToast(ok?'✅ My Link copied!':'⚠️ Copy failed',ok?'Share it with your own users.':'Long-press the link to copy.');});});
 var cms=document.getElementById('copyMyLinkSettings');if(cms)cms.addEventListener('click',function(){copyText(cms.dataset.copy||'').then(function(ok){queueToast(ok?'✅ My Link copied!':'⚠️ Copy failed',ok?'Share it with your own users.':'Long-press the link to copy.');});});
+// Compact QR encoder: byte mode, EC level M, versions 1-6 (links up to ~106 bytes).
+function qrMatrix(text){
+  var bytes=[];var enc=unescape(encodeURIComponent(text));
+  for(var i=0;i<enc.length;i++)bytes.push(enc.charCodeAt(i));
+  // [ecPerBlock, [[blocks,dataCwPerBlock],...], alignmentCenters]
+  var T=[null,
+    [10,[[1,16]],[]],
+    [16,[[1,28]],[6,18]],
+    [26,[[1,44]],[6,22]],
+    [18,[[2,32]],[6,26]],
+    [24,[[2,43]],[6,30]],
+    [16,[[4,27]],[6,34]]];
+  var ver=0,dataCw=0;
+  for(var v=1;v<=6;v++){var dc=0;T[v][1].forEach(function(g){dc+=g[0]*g[1];});
+    if(bytes.length+2<=dc){ver=v;dataCw=dc;break;}}
+  if(!ver)return null;
+  var bits=[];
+  function put(val,len){for(var i=len-1;i>=0;i--)bits.push((val>>>i)&1);}
+  put(4,4);put(bytes.length,8);
+  bytes.forEach(function(b){put(b,8);});
+  var cap=dataCw*8;
+  put(0,Math.min(4,cap-bits.length));
+  while(bits.length%8)bits.push(0);
+  var data=[];for(var i=0;i<bits.length;i+=8){var b=0;for(var j=0;j<8;j++)b=(b<<1)|bits[i+j];data.push(b);}
+  for(var p=0;data.length<dataCw;p++)data.push(p%2?0x11:0xEC);
+  // Reed-Solomon over GF(256), primitive 0x11d
+  var EXP=[],LOG=[];var x=1;
+  for(var i=0;i<255;i++){EXP[i]=x;LOG[x]=i;x<<=1;if(x&256)x^=0x11d;}
+  function gmul(a,b){return a&&b?EXP[(LOG[a]+LOG[b])%255]:0;}
+  function rsEc(msg,ecLen){
+    var gen=[1];
+    for(var i=0;i<ecLen;i++){var ng=new Array(gen.length+1).fill(0);
+      for(var j=0;j<gen.length;j++){ng[j]^=gmul(gen[j],EXP[i]);ng[j+1]^=gen[j];}
+      gen=ng;}
+    var res=new Array(ecLen).fill(0);
+    msg.forEach(function(b){var f=b^res.shift();res.push(0);
+      for(var j=0;j<ecLen;j++)res[j]^=gmul(gen[ecLen-1-j],f);});
+    return res;
+  }
+  var ecLen=T[ver][0],blocks=[],pos=0;
+  T[ver][1].forEach(function(g){for(var k=0;k<g[0];k++){
+    var blk=data.slice(pos,pos+g[1]);pos+=g[1];
+    blocks.push({d:blk,e:rsEc(blk,ecLen)});}});
+  var out=[];
+  var maxD=Math.max.apply(null,blocks.map(function(b){return b.d.length;}));
+  for(var i=0;i<maxD;i++)blocks.forEach(function(b){if(i<b.d.length)out.push(b.d[i]);});
+  for(var i=0;i<ecLen;i++)blocks.forEach(function(b){out.push(b.e[i]);});
+  var stream=[];out.forEach(function(b){put2(b);});
+  function put2(b){for(var i=7;i>=0;i--)stream.push((b>>>i)&1);}
+  for(var i=0;i<7;i++)stream.push(0); // remainder bits (v2-6:7, v1:0 extra ignored)
+  var size=ver*4+17;
+  var mod=[],fn=[];
+  for(var r=0;r<size;r++){mod.push(new Array(size).fill(0));fn.push(new Array(size).fill(false));}
+  function set(r,c,val){if(r>=0&&r<size&&c>=0&&c<size){mod[r][c]=val?1:0;fn[r][c]=true;}}
+  // timing
+  for(var i=0;i<size;i++){set(6,i,i%2===0);set(i,6,i%2===0);}
+  // finders + separators
+  function finder(r0,c0){for(var dr=-1;dr<=7;dr++)for(var dc=-1;dc<=7;dc++){
+    var r=r0+dr,c=c0+dc;
+    var dark=(dr>=0&&dr<=6&&(dc===0||dc===6))||(dc>=0&&dc<=6&&(dr===0||dr===6))||(dr>=2&&dr<=4&&dc>=2&&dc<=4);
+    set(r,c,dark);}}
+  finder(0,0);finder(0,size-7);finder(size-7,0);
+  // alignment
+  var centers=T[ver][2];
+  centers.forEach(function(r){centers.forEach(function(c){
+    if((r===6&&c===6)||(r===6&&c===size-7)||(r===size-7&&c===6))return;
+    for(var dr=-2;dr<=2;dr++)for(var dc=-2;dc<=2;dc++)
+      set(r+dr,c+dc,Math.max(Math.abs(dr),Math.abs(dc))!==1);
+  });});
+  // reserve format info + dark module
+  for(var i=0;i<9;i++){if(!fn[8][i])set(8,i,0);if(!fn[i][8])set(i,8,0);}
+  for(var i=0;i<8;i++){set(8,size-1-i,0);set(size-1-i,8,0);}
+  set(size-8,8,1);
+  function drawFormat(mask){
+    var dataBits=mask; // EC M indicator = 00
+    var rem=dataBits;
+    for(var i=0;i<10;i++)rem=(rem<<1)^(((rem>>>9)&1)*0x537);
+    var bits15=((dataBits<<10)|rem)^0x5412;
+    function bit(i){return (bits15>>>i)&1;}
+    for(var i=0;i<=5;i++)set(i,8,bit(i));
+    set(7,8,bit(6));set(8,8,bit(7));set(8,7,bit(8));
+    for(var i=9;i<15;i++)set(8,14-i,bit(i));
+    for(var i=0;i<8;i++)set(8,size-1-i,bit(i));
+    for(var i=8;i<15;i++)set(size-15+i,8,bit(i));
+    set(size-8,8,1);
+  }
+  function maskBit(mask,r,c){
+    switch(mask){
+      case 0:return (r+c)%2===0;
+      case 1:return r%2===0;
+      case 2:return c%3===0;
+      case 3:return (r+c)%3===0;
+      case 4:return (Math.floor(r/2)+Math.floor(c/3))%2===0;
+      case 5:var p=r*c;return p%2+p%3===0;
+      case 6:var p2=r*c;return (p2%2+p2%3)%2===0;
+      default:return ((r+c)%2+(r*c)%3)%2===0;
+    }
+  }
+  function place(mask){
+    var m=mod.map(function(row){return row.slice();});
+    var idx=0;
+    for(var col=size-1;col>=1;col-=2){
+      if(col===6)col=5;
+      for(var vert=0;vert<size;vert++){
+        for(var j=0;j<2;j++){
+          var c=col-j;
+          var upward=((col+1)&2)===0;
+          var r=upward?size-1-vert:vert;
+          if(!fn[r][c]){
+            var bit=idx<stream.length?stream[idx++]:0;
+            if(maskBit(mask,r,c))bit^=1;
+            m[r][c]=bit;
+          }
+        }
+      }
+    }
+    return m;
+  }
+  function penalty(m){
+    var score=0;
+    function runs(line){
+      var s=0,run=1;
+      for(var i=1;i<=line.length;i++){
+        if(i<line.length&&line[i]===line[i-1])run++;
+        else{if(run>=5)s+=run-2;run=1;}
+      }
+      return s;
+    }
+    for(var r=0;r<size;r++){score+=runs(m[r]);
+      score+=runs(m.map(function(row){return row[r];}));}
+    for(var r=0;r<size-1;r++)for(var c=0;c<size-1;c++)
+      if(m[r][c]===m[r][c+1]&&m[r][c]===m[r+1][c]&&m[r][c]===m[r+1][c+1])score+=3;
+    var pat=[1,0,1,1,1,0,1,0,0,0,0],pat2=[0,0,0,0,1,0,1,1,1,0,1];
+    function hasPat(line,i,p){for(var k=0;k<11;k++)if(line[i+k]!==p[k])return false;return true;}
+    for(var r=0;r<size;r++)for(var i=0;i+11<=size;i++){
+      var col=m.map(function(row){return row[r];});
+      if(hasPat(m[r],i,pat)||hasPat(m[r],i,pat2))score+=40;
+      if(hasPat(col,i,pat)||hasPat(col,i,pat2))score+=40;
+    }
+    var dark=0;m.forEach(function(row){row.forEach(function(b){dark+=b;});});
+    var pct=dark*100/(size*size);
+    score+=Math.floor(Math.abs(pct-50)/5)*10;
+    return score;
+  }
+  var best=null,bestScore=1e18;
+  for(var mask=0;mask<8;mask++){
+    drawFormat(mask);
+    var cand=place(mask);
+    // format modules were drawn into mod; copy them over
+    for(var r=0;r<size;r++)for(var c=0;c<size;c++)if(fn[r][c])cand[r][c]=mod[r][c];
+    var s=penalty(cand);
+    if(s<bestScore){bestScore=s;best=cand;}
+  }
+  return best;
+}
+
+
+// QR code for promoter links: generated on-device, link never leaves the page.
+var qrCurrentLink='';
+function openQr(link,title){
+  var overlay=document.getElementById('qrOverlay');if(!overlay||!link)return;
+  var m=qrMatrix(link);
+  if(!m){queueToast('⚠️ QR could not be made','Copy the link instead.');return;}
+  qrCurrentLink=link;
+  document.getElementById('qrTitle').textContent=(title||'⭐ My Link')+' QR';
+  document.getElementById('qrLinkText').textContent=link;
+  var size=m.length,d='';
+  for(var r=0;r<size;r++){var c=0;while(c<size){
+    if(m[r][c]){var start=c;while(c<size&&m[r][c])c++;
+      d+='M'+start+' '+r+'h'+(c-start)+'v1h-'+(c-start)+'z';}
+    else c++;
+  }}
+  document.getElementById('qrCard').innerHTML=
+    '<svg viewBox="-4 -4 '+(size+8)+' '+(size+8)+'" shape-rendering="crispEdges" role="img" aria-label="QR code">'
+    +'<rect x="-4" y="-4" width="'+(size+8)+'" height="'+(size+8)+'" fill="#ffffff"/>'
+    +'<path d="'+d+'" fill="#0b1734"/></svg>';
+  overlay.classList.add('open');document.body.style.overflow='hidden';
+}
+function closeQr(){var o=document.getElementById('qrOverlay');if(o)o.classList.remove('open');document.body.style.overflow='';}
+document.addEventListener('click',function(e){
+  var b=e.target.closest?e.target.closest('[data-qr]'):null;
+  if(b)openQr(b.dataset.qr||'',b.dataset.qrTitle||'');
+});
+var qrCloseBtn=document.getElementById('qrClose');if(qrCloseBtn)qrCloseBtn.addEventListener('click',closeQr);
+var qrOverlayEl=document.getElementById('qrOverlay');
+if(qrOverlayEl)qrOverlayEl.addEventListener('click',function(e){if(e.target===qrOverlayEl)closeQr();});
+document.addEventListener('keydown',function(e){if(e.key==='Escape')closeQr();});
+var qrCopyBtn=document.getElementById('qrCopyBtn');
+if(qrCopyBtn)qrCopyBtn.addEventListener('click',function(){
+  copyText(qrCurrentLink).then(function(ok){
+    queueToast(ok?'✅ Link copied!':'⚠️ Copy failed',ok?'Share it anywhere.':'Long-press the link to copy.');});
+});
+var qrDlBtn=document.getElementById('qrDownloadBtn');
+if(qrDlBtn)qrDlBtn.addEventListener('click',function(){
+  var m=qrMatrix(qrCurrentLink);if(!m)return;
+  var size=m.length,quiet=4,scale=24,px=(size+quiet*2)*scale;
+  var cv=document.createElement('canvas');cv.width=px;cv.height=px;
+  var ctx=cv.getContext('2d');ctx.fillStyle='#ffffff';ctx.fillRect(0,0,px,px);
+  ctx.fillStyle='#0b1734';
+  for(var r=0;r<size;r++)for(var c=0;c<size;c++)
+    if(m[r][c])ctx.fillRect((c+quiet)*scale,(r+quiet)*scale,scale,scale);
+  var a=document.createElement('a');
+  a.href=cv.toDataURL('image/png');a.download='giftcash-qr.png';
+  document.body.appendChild(a);a.click();a.remove();
+  queueToast('⬇ QR picture saved','Print it or send it anywhere.');
+});
+var qrShareBtn=document.getElementById('qrShareBtn');
+if(qrShareBtn)qrShareBtn.addEventListener('click',function(){
+  if(navigator.share){navigator.share({title:'GiftCash',url:qrCurrentLink}).catch(function(){});}
+  else copyText(qrCurrentLink).then(function(ok){
+    queueToast(ok?'✅ Link copied!':'⚠️ Copy failed',ok?'Paste it anywhere to share.':'Long-press the link to copy.');});
+});
 var slb=document.getElementById('saveLtcBtn');if(slb)slb.addEventListener('click',function(){
  var addr=(document.getElementById('setLtcAddress')||{}).value||'';var msg=document.getElementById('ltcMsg');
  slb.disabled=true;
@@ -2170,7 +2402,7 @@ var gl=document.getElementById('genLinkBtn');if(gl)gl.addEventListener('click',f
   if(page>=pages)page=pages-1;if(page<0)page=0;
   var slice=rows.slice(page*per,page*per+per);
   box.innerHTML=slice.length?slice.map(function(l){
-   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'">🔗 Copy</button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
+   return '<div class="myLinkRow"><div class="myLinkInfo"><b>'+esc2(l.name)+'</b><small>'+esc2(l.link)+'</small></div><button type="button" class="myLinkCopy" data-copy="'+esc2(l.link)+'">🔗 Copy</button><button type="button" class="myLinkQr" data-qr="'+esc2(l.link)+'" data-qr-title="🔗 '+esc2(l.name)+'" aria-label="Show QR code"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></svg></button><button type="button" class="myLinkDel" data-del="'+esc2(l.token||'')+'" data-name="'+esc2(l.name)+'" aria-label="Delete link">🗑</button></div>';
   }).join(''):'<div class="marginNote">No links match your search.</div>';
   pageEl.textContent='Page '+(page+1)+' / '+pages+' · '+rows.length+' links';
   prevB.disabled=page<=0;nextB.disabled=page>=pages-1;
@@ -2475,7 +2707,7 @@ ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <script type="application/json" id="myLinksData">${JSON.stringify([...promoLinks].reverse().map(l => ({ name: l.name || "Default link", margin: l.margin_percent, link: l.link, token: l.token }))).replace(/</g, "\\u003c")}</script>
 </div>` : ""}
 ${ownPage ? `<div id="overviewBox">
-<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
+<div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="qrBtn" data-qr="${escAttr(myLink)}" data-qr-title="⭐ My Link" aria-label="Show QR code for My Link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></svg><span>QR</span></button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
 </div>
 <div id="withdrawBox" style="display:none">
 <div class="secHead"><h2>💸 Withdraw</h2><p>No minimum — withdraw any amount up to your balance. Choose LTC or Binance Pay.</p></div>
@@ -2502,7 +2734,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Member since</span><b>${account.created_at ? new Date(account.created_at).toISOString().slice(0,10) : "—"}</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Total leads</span><b>${Number(progress.totalLeads)||0}</b></div><div class="infoRow"><span>Total income</span><b>$${money(progress.earned).toFixed(2)}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
 <div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance.</p></div>
 <div class="promoLinkOut">${escHtml(myLink)}</div>
-<button type="button" class="accountBtn" id="copyMyLinkSettings" data-copy="${escAttr(myLink)}" style="width:100%;margin-top:9px">🔗 Copy My Link</button>
+<div class="settingsLinkRow"><button type="button" class="accountBtn" id="copyMyLinkSettings" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="qrBtn" data-qr="${escAttr(myLink)}" data-qr-title="⭐ My Link" aria-label="Show QR code for My Link"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><path d="M14 14h3v3h-3zM21 14v.01M14 21v.01M18 18h3v3h-3z"/></svg><span>QR</span></button></div>
 <div class="secHead"><h2>💸 Saved LTC address</h2><p>Withdraw page will use this address automatically.</p></div>
 <div class="cashField"><label>Your LTC (Litecoin) address</label><input id="setLtcAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
 <button type="button" class="genLinkFull" id="saveLtcBtn">Save LTC address</button>
@@ -2570,8 +2802,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v29.css">
-<link rel="preload" as="script" href="/assets/gc-v29.js">
+<link rel="stylesheet" href="/assets/gc-v30.css">
+<link rel="preload" as="script" href="/assets/gc-v30.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2630,6 +2862,15 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <button type="button" class="delDanger" id="delLinkConfirm" disabled>Delete this link</button>
 <div class="cashMsg" id="delLinkMsg"></div>
 </div></div>
+<div class="overlay" id="qrOverlay" role="dialog" aria-modal="true" aria-labelledby="qrTitle">
+<div class="sheet qrSheet">
+<div class="sheetTop"><h3 id="qrTitle">⭐ My Link</h3><button type="button" class="x" id="qrClose" aria-label="Close">×</button></div>
+<div class="qrSub">📷 Scan with any phone camera to open this link.</div>
+<div class="qrFrame"><div class="qrCard" id="qrCard"></div></div>
+<div class="qrLink" id="qrLinkText"></div>
+<div class="qrActions"><button type="button" class="accountBtn" id="qrCopyBtn">🔗 Copy</button><button type="button" class="qrDlBtn" id="qrDownloadBtn">⬇ PNG</button><button type="button" class="accountBtn ghost" id="qrShareBtn">↗ Share</button></div>
+<div class="sheetNote">Print it, stick it in your shop, or send the picture — anyone who scans lands on your link.</div>
+</div></div>
 <div class="overlay" id="cashOverlay" role="dialog" aria-modal="true" aria-labelledby="cashTitle">
 <div class="sheet">
 <div class="sheetTop"><h3 id="cashTitle">💸 Cash Out</h3><button type="button" class="x" id="cashClose" aria-label="Close">×</button></div>
@@ -2645,7 +2886,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v29.js" defer></script>
+<script src="/assets/gc-v30.js" defer></script>
 </body></html>`;
 }
 
@@ -2897,9 +3138,9 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
-    <label>Default Admin Cut % — new promoters + Promote links (My Link always 100%, no cut) <span class="badge" id="cutBadge">full payout</span></label>
+    <label>Default Admin Cut % — new promoters (this % of gross is the 100% base price on My Link + Promote links) <span class="badge" id="cutBadge">full payout</span></label>
     <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
-    <div class="sub">0 = show the full payout. Cut 50 means a $1.00 lead shows $0.50 in Telegram. The real payout is still saved in Recent leads.</div>
+    <div class="sub">0 = base is the full payout. Cut 50 means a $1.00 offer shows $0.50 on My Link (100% of base) and in Telegram. The real gross payout is still saved in Recent leads.</div>
   </div>
 
   <div class="card">
@@ -3171,7 +3412,7 @@ function renderPresence(list){
   const cutInput=$('cutPercent');
   if(cutInput){const lbl=cutInput.previousElementSibling;const note=cutInput.nextElementSibling;
     if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(cutInput);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
-  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">My Link is always 100% to the promoter — no Admin cut. Promote links: promoter sets their own cut, visitor gets the rest. Per-promoter cut is in Promoters page.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">My Link offer prices show the Admin-cut base (100% of pool) and the promoter receives that full pool, then pays their own people manually. Promote links: visitor gets the pool minus promoter margin. Per-promoter cut is in Promoters page.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
   pages.cut.appendChild(cutCard);
   // Shield settings move out of offers card
   const shCard=document.createElement('div');shCard.className='card';
@@ -3253,7 +3494,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v29.css" || url.pathname === "/assets/gc-v29.js") {
+    if (url.pathname === "/assets/gc-v30.css" || url.pathname === "/assets/gc-v30.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4086,8 +4327,9 @@ async function handleFetch(request, env, ctx) {
         const poolPercent = cutPercent || 100;
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
       } else if (visitorMode) {
-        // My Link: full payment, no Admin cut — display = 100% of gross.
-        cutPercent = 100;
+        // My Link: Admin cut % is the base — display = 100% of the pool
+        // (cut% of gross), matching what the promoter actually receives.
+        cutPercent = cutPercent || 100;
       }
       const feedS1 = visitorMode ? `gc_${promo.token}` : s1;
       const feedS2 = visitorMode ? visitorId : ownPage ? "promoter_self" : visitorId;

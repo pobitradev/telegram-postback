@@ -252,8 +252,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v29.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v29.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v30.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v30.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -588,6 +588,9 @@ check("account me returns rahim link", (await r.json()).account?.username === "r
 r = await worker.fetch(req("/?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 html = (await r.text()) + assetText;
 check("own page: Copy my link + Logout + margin box", html.includes("Copy My Link") && html.includes("⭐ My Link") && html.includes("Promote Links") && html.includes('id="logoutBtn2"') && html.includes('id="marginInput"') && html.includes("Generate promote link"));
+check("My Link QR button beside Copy + QR modal + on-device encoder",
+  html.includes('data-qr="https://giftcash.fun/p/') && html.includes('id="qrOverlay"') &&
+  html.includes('id="qrDownloadBtn"') && html.includes("function qrMatrix") && html.includes("function openQr"));
 r = await worker.fetch(post("/api/account/signup", { username: "karim", password: "karimpass123", terms: true }), env, ctx);
 acct = await r.json();
 check("new promoter self-signup gets encrypted link, general cut snapshot",
@@ -1095,8 +1098,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v29.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v29.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v30.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v30.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1104,7 +1107,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v29.css") && gateHtml.includes("/assets/gc-v29.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v30.css") && gateHtml.includes("/assets/gc-v30.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "7");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1177,9 +1180,10 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v29.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v30.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v29.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v30.js"));
+  check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
   check("delete blocked without DELETE", rr.status === 400);
@@ -1272,6 +1276,18 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
     oh.includes('data-main-link="1"') && oh.includes("The promoter pays you manually") &&
     !oh.includes('id="cashOutBtn"') && !oh.includes("Minimum withdraw") && !oh.includes("cash out when ready"));
   check("ratio promote visitor: withdraw button stays", vh.includes('id="cashOutBtn"'));
+  // Admin cut % is the 100% base on My Link: cut 50 -> $1 offer shows
+  // $0.50 (not full payout), and the lead credits the $0.50 pool.
+  users.get("settings1").cut_percent = 50;
+  rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
+  const oh50 = await rr.text();
+  check("My Link cut 50: offer price = Admin-cut base $0.50 on $1 offer, not full payout",
+    oh50.includes('data-reward="$0.50 · 500 coins"') && !oh50.includes('data-reward="$1.00'));
+  rr = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OwnBase&payout=2.00&s1=gc_${ownTok}&s2=abcdef012345&lead_id=900000777&country_code=BD&ip=8.8.8.9`), env, ctx);
+  const ownLead = leads.get("900000777");
+  check("My Link lead credit = pool only (cut50 of $2 = $1 promoter, $0 visitor)",
+    rr.status === 200 && !!ownLead && ownLead.pool_amount === 1 &&
+    ownLead.promoter_share === 1 && ownLead.visitor_share === 0);
 }
 
 // ---- audit regressions: snapshot, double-pay, chargeback, claim ----
