@@ -3160,7 +3160,7 @@ async function handleFetch(request, env, ctx) {
       // Admin shell holds no data (API calls load it) — short browser cache.
       return new Response(PAGE, { headers: {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "public, max-age=60, stale-while-revalidate=600",
+        "cache-control": "no-cache",
         "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "origin",
         "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src https: data:; base-uri 'none'; form-action 'self'",
       } });
