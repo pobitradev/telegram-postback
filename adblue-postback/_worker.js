@@ -82,6 +82,9 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS presence (k TEXT PRIMARY KEY, kind TEXT, username TEXT, country TEXT, device TEXT, page TEXT, last_seen INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS shield_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT, ip_hash TEXT, fp_hash TEXT, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS offer_clicks (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, promoter TEXT, link_label TEXT,
+      offer_name TEXT, country TEXT, device TEXT, created_at INTEGER NOT NULL)`),
   ]);
 }
 async function ensureAccountColumns(db) {
@@ -102,8 +105,57 @@ async function ensureAccountColumns(db) {
   // One pending cashout per identity — atomic double-cashout guard.
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_one_pending ON withdrawals(username_lower) WHERE status='pending'`).run(); } catch {}
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS promo_links_short_code ON promo_links(short_code) WHERE short_code IS NOT NULL`).run(); } catch {}
+  try { await db.prepare(`CREATE INDEX IF NOT EXISTS offer_clicks_created ON offer_clicks(created_at)`).run(); } catch {}
 }
-function deviceOf(ua){ua=String(ua||"");if(/iPhone/i.test(ua))return "iPhone";if(/iPad/i.test(ua))return "iPad";if(/Android/i.test(ua))return /Mobile/i.test(ua)?"Android phone":"Android tablet";if(/Windows/i.test(ua))return "Windows PC";if(/Macintosh/i.test(ua))return "Mac";if(/Linux/i.test(ua))return "Linux PC";return "Device";}
+function deviceOf(ua, platform, mobile){
+  ua=String(ua||""); platform=String(platform||"").replace(/"/g,"").trim();
+  const isMobile = mobile===true || String(mobile||"")==="?1" || /Mobile|iPhone|iPod/i.test(ua);
+  if(/iPad/i.test(ua))return "iPad";
+  if(/iPhone|iPod|CPU iPhone OS|CriOS|FxiOS|EdgiOS/i.test(ua))return "iPhone";
+  if(/Android/i.test(ua))return /Mobile/i.test(ua)?"Android phone":"Android tablet";
+  if(/HarmonyOS|HUAWEI|HONOR/i.test(ua))return isMobile?"Android phone":"Android tablet";
+  if(/^Android$/i.test(platform))return isMobile?"Android phone":"Android tablet";
+  if(/^iOS$/i.test(platform))return "iPhone";
+  if(/CrOS/i.test(ua)||/^Chrome OS$/i.test(platform))return "Chromebook";
+  if(/Windows/i.test(ua)||/^Windows$/i.test(platform))return "Windows PC";
+  if(/Macintosh|Mac OS X/i.test(ua)||/^macOS$/i.test(platform))return "Mac";
+  if(/Linux|X11/i.test(ua)||/^Linux$/i.test(platform))return "Linux PC";
+  if(isMobile)return "Mobile";
+  return "Unknown device";
+}
+function deviceOfRequest(request){
+  return deviceOf(request.headers.get("user-agent"),
+    request.headers.get("sec-ch-ua-platform"),
+    request.headers.get("sec-ch-ua-mobile"));
+}
+async function recordOfferClick(db, s1, offerName, request){
+  try{
+    let promoter="Admin/direct", linkLabel="Direct";
+    const tok=String(s1||"").startsWith("gc_")?String(s1).slice(3):"";
+    if(tok){
+      const pl=await db.prepare(`SELECT username_lower, name, kind FROM promo_links WHERE token=?`).bind(tok).first().catch(()=>null);
+      if(pl){promoter=pl.username_lower;linkLabel=pl.kind==="own"?"My Link":(pl.name||"Promote link");}
+    }else if(s1){promoter=String(s1);linkLabel="Direct s1";}
+    const country=(request.cf&&request.cf.country)||request.headers.get("cf-ipcountry")||"";
+    await db.prepare(`INSERT INTO offer_clicks(promoter,link_label,offer_name,country,device,created_at) VALUES(?,?,?,?,?,?)`)
+      .bind(cap(promoter,64),cap(linkLabel,80),cap(offerName||"Offer",200),cap(country,8),deviceOfRequest(request),Date.now()).run();
+  }catch{}
+}
+async function clickStats(db){
+  const now=Date.now(), H=3600*1000;
+  const todayStart=Math.floor((now+6*H)/(24*H))*(24*H)-6*H; // Asia/Dhaka day
+  const weekStart=todayStart-6*24*H;
+  const q=async(sql,...a)=>(await db.prepare(sql).bind(...a).all().catch(()=>({results:[]}))).results||[];
+  const [totals,byPromoter,byOffer]=await Promise.all([
+    q(`SELECT SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS today, COUNT(*) AS week FROM offer_clicks WHERE created_at>=?`,todayStart,weekStart),
+    q(`SELECT promoter, link_label, SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS today, COUNT(*) AS week FROM offer_clicks WHERE created_at>=? GROUP BY promoter, link_label ORDER BY week DESC LIMIT 20`,todayStart,weekStart),
+    q(`SELECT offer_name, SUM(CASE WHEN created_at>=? THEN 1 ELSE 0 END) AS today, COUNT(*) AS week FROM offer_clicks WHERE created_at>=? GROUP BY offer_name ORDER BY week DESC LIMIT 15`,todayStart,weekStart),
+  ]);
+  const t=totals[0]||{};
+  return {today:Number(t.today)||0,last7:Number(t.week)||0,
+    by_promoter:byPromoter.map(r=>({promoter:r.promoter||"Admin/direct",link:r.link_label||"Direct",today:Number(r.today)||0,last7:Number(r.week)||0})),
+    by_offer:byOffer.map(r=>({offer:r.offer_name||"Offer",today:Number(r.today)||0,last7:Number(r.week)||0}))};
+}
 async function recordPresence(db,k,kind,username,country,device,page){
   try{await db.prepare(`INSERT INTO presence(k,kind,username,country,device,page,last_seen) VALUES(?,?,?,?,?,?,?)
     ON CONFLICT(k) DO UPDATE SET kind=excluded.kind,username=excluded.username,country=excluded.country,device=excluded.device,page=excluded.page,last_seen=excluded.last_seen`)
@@ -3341,6 +3393,7 @@ async function load(){
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
   $('statCashouts').textContent=s.pending_withdrawals||0;
   renderPresence(s.presence||[]);
+  renderClickStats(s.click_stats||{});
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
   $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
@@ -3519,7 +3572,13 @@ $('setupPw2').addEventListener('keydown',e=>{if(e.key==='Enter')$('setupBtn').cl
 try{if(localStorage.getItem('gc_admin_theme')==='light')document.documentElement.classList.add('light');}catch(e){}
 function flagOf(cc){cc=String(cc||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))return '🌍';return String.fromCodePoint(...[...cc].map(c=>127397+c.charCodeAt(0)));}
 function ago(ts){const m=Math.max(0,Math.round((Date.now()-ts)/60000));return m<1?'just now':m+' min ago';}
-function presenceRows(list){return list.length?list.map(r=>'<div class="onlineRow"><div><b>'+(Date.now()-r.last_seen<5*60*1000?'🟢 ':'⚪ ')+esc(r.kind==='promoter'?r.username:'Visitor'+(r.username?' via '+r.username:''))+'</b><small>'+esc(r.page||'')+' · '+ago(r.last_seen)+'</small></div><div style="text-align:right">'+flagOf(r.country)+' '+esc(r.country||'')+'<small>'+esc(r.device||'')+'</small></div></div>').join(''):'<span class="sub">No one seen in the last 30 minutes yet.</span>';}
+function presenceRows(list){return list.length?list.map(r=>'<div class="onlineRow"><div><b>'+(Date.now()-r.last_seen<5*60*1000?'🟢 ':'⚪ ')+esc(r.kind==='promoter'?r.username:'Visitor'+(r.username?' via '+r.username:''))+'</b><small>'+esc(r.page||'')+' · '+ago(r.last_seen)+'</small></div><div style="text-align:right">'+flagOf(r.country)+' '+esc(r.country||'')+'<small>'+esc(r.device==='Device'?'Unknown device':(r.device||'Unknown device'))+'</small></div></div>').join(''):'<span class="sub">No one seen in the last 30 minutes yet.</span>';}
+function renderClickStats(cs){
+  const t=$('clickToday'),w=$('clickWeek');if(t)t.textContent=cs.today||0;if(w)w.textContent=cs.last7||0;
+  const bp=$('clickByPromoter'),bo=$('clickByOffer');if(!bp||!bo)return;
+  bp.innerHTML=(cs.by_promoter&&cs.by_promoter.length)?cs.by_promoter.map(r=>'<div class="onlineRow"><div><b>'+esc(r.promoter)+'</b><small>'+esc(r.link)+'</small></div><div style="text-align:right"><b>'+r.today+'</b> today<small>'+r.last7+' in 7 days</small></div></div>').join(''):'<span class="sub">No offer clicks recorded yet.</span>';
+  bo.innerHTML=(cs.by_offer&&cs.by_offer.length)?cs.by_offer.map(r=>'<div class="onlineRow"><div><b>'+esc(r.offer)+'</b></div><div style="text-align:right"><b>'+r.today+'</b> today<small>'+r.last7+' in 7 days</small></div></div>').join(''):'<span class="sub">No offer clicks recorded yet.</span>';
+}
 function renderPresence(list){
   const online=list.filter(r=>Date.now()-r.last_seen<5*60*1000);
   const oc=$('onlineCount');if(oc)oc.textContent=online.length;
@@ -3550,6 +3609,12 @@ function renderPresence(list){
   const oc=document.createElement('div');oc.className='card';
   oc.innerHTML='<div class="cardHead"><h2>🟢 Online now — <span id="onlineCount">0</span></h2></div><div class="sub">Active in the last 5 minutes. List shows last 30 minutes with country and device.</div><div id="onlineList"><span class="sub">Loading…</span></div>';
   pages.dashboard.appendChild(oc);
+  const cc=document.createElement('div');cc.className='card';
+  cc.innerHTML='<div class="cardHead"><h2>👆 Offer clicks</h2></div><div class="sub">Real clicks — counted when a visitor passes Bullet Shield and the offer opens. Today = Bangladesh day.</div>'
+    +'<div style="display:flex;gap:12px;margin:10px 0"><div style="flex:1;text-align:center"><div style="font-size:34px;font-weight:900" id="clickToday">0</div><div class="sub">Today</div></div><div style="flex:1;text-align:center"><div style="font-size:34px;font-weight:900" id="clickWeek">0</div><div class="sub">Last 7 days</div></div></div>'
+    +'<h3>By promoter / link</h3><div id="clickByPromoter"><span class="sub">Loading…</span></div>'
+    +'<h3 style="margin-top:14px">By offer</h3><div id="clickByOffer"><span class="sub">Loading…</span></div>';
+  pages.dashboard.appendChild(cc);
   // Visitors page
   const vc=document.createElement('div');vc.className='card';
   vc.innerHTML='<div class="cardHead"><h2>👀 Visitors &amp; promoters seen</h2></div><div class="sub" id="visitorsCount"></div><div id="visitorsList"><span class="sub">Loading…</span></div>';
@@ -3666,7 +3731,7 @@ async function handleFetch(request, env, ctx) {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "8") return;
+        if (row && row.v === "9") return;
         await initDb(db);
         await ensureAccountColumns(db);
         // One-time backfill: freeze current split onto old leads so future
@@ -3679,8 +3744,23 @@ async function handleFetch(request, env, ctx) {
               .bind(sp.promoterShare, sp.visitorShare, sp.pool, sp.kind, l.lead_id).run().catch(() => {});
           }
         } catch {}
+        // One-time backfill of offer clicks from used Shield passes.
+        try {
+          const existing = await db.prepare(`SELECT COUNT(*) AS c FROM offer_clicks`).first().catch(() => null);
+          if (!existing || !Number(existing.c)) {
+            await db.prepare(`INSERT INTO offer_clicks(promoter,link_label,offer_name,country,device,created_at)
+              SELECT CASE WHEN pl.username_lower IS NOT NULL THEN pl.username_lower
+                          WHEN c.s1 LIKE 'gc_%' OR c.s1='' OR c.s1 IS NULL THEN 'Admin/direct' ELSE c.s1 END,
+                     CASE WHEN pl.kind='own' THEN 'My Link'
+                          WHEN pl.token IS NOT NULL THEN COALESCE(NULLIF(pl.name,''),'Promote link') ELSE 'Direct' END,
+                     c.offer_name, '', '', sp.used_at
+              FROM shield_passes sp JOIN clicks c ON c.token=sp.click_token
+              LEFT JOIN promo_links pl ON c.s1='gc_'||pl.token
+              WHERE sp.used_at IS NOT NULL`).run().catch(() => {});
+          }
+        } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "8").run().catch(() => {});
+          .bind("__schema_version", "9").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3701,7 +3781,7 @@ async function handleFetch(request, env, ctx) {
         return json({ ok: false, detail: "Too many Shield attempts — wait a minute and try again." }, 429);
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
-        row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
+        row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
       const passRules = await visitorRules(db);
@@ -3777,6 +3857,7 @@ async function handleFetch(request, env, ctx) {
       const vpn = await vpnVerdict(request, db);
       if (vpn.status === "fail")
         return new Response(shieldBlockedPage(vpn.detail), { status: 403, headers: htmlHeadersOpen });
+      await recordOfferClick(db, row.s1, row.offer_name, request);
       return new Response(null, { status: 302, headers: { location: row.link, "cache-control": "no-store", "referrer-policy": "origin" } });
     }
 
@@ -4238,6 +4319,7 @@ async function handleFetch(request, env, ctx) {
         shield_warn_score: shieldCfgState.warnScore,
         shield_block_score: shieldCfgState.blockScore,
         presence,
+        click_stats: await clickStats(db),
       });
     }
 
@@ -4473,7 +4555,7 @@ async function handleFetch(request, env, ctx) {
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
       const presP = recordPresence(db, ownPage ? "promoter:"+account.username_lower : "visitor:"+visitorId,
         ownPage ? "promoter" : "visitor", ownPage ? account.username : (visitorMode ? promo.username : ""),
-        visitorCountry, deviceOf(request.headers.get("user-agent")),
+        visitorCountry, deviceOfRequest(request),
         ownPage ? "Promoter dashboard" : visitorMode ? (promo.kind==="own" ? "My Link offers" : "Promote link offers") : gate ? "Gate" : "Offers");
       if (ctx && ctx.waitUntil) ctx.waitUntil(presP); else await presP;
       if (gate) {

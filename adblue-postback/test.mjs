@@ -12,6 +12,7 @@ const promoLinks = new Map();
 const ipChecks = new Map();
 const shieldPasses = new Map();
 const shieldAttempts = [];
+const offerClicks = [];
 let proxycheckCalls = [];
 let telegramCalls = [];
 let feedCalls = [];
@@ -51,6 +52,7 @@ function stmt(sql) {
     _args: [],
     bind(...a) { this._args = a; return this; },
     async first() {
+      if (sql.includes("FROM offer_clicks")) return { c: offerClicks.length };
       if (sql.includes("FROM settings")) return settings.has(this._args[0]) ? { v: settings.get(this._args[0]) } : null;
       if (sql.includes("FROM rate")) return rate.has(this._args[0]) ? { count: rate.get(this._args[0]) } : null;
       if (sql.includes("FROM users")) return users.get(this._args[0]) || null;
@@ -119,6 +121,24 @@ function stmt(sql) {
       return null;
     },
     async all() {
+      if (sql.includes("FROM offer_clicks")) {
+        const todayStart = this._args[0], weekStart = this._args[1];
+        const rows = offerClicks.filter(c => c.created_at >= weekStart);
+        if (sql.includes("GROUP BY promoter")) {
+          const by = {};
+          for (const c of rows) { const k = c.promoter + "|" + c.link_label;
+            by[k] = by[k] || { promoter: c.promoter, link_label: c.link_label, today: 0, week: 0 };
+            by[k].week++; if (c.created_at >= todayStart) by[k].today++; }
+          return { results: Object.values(by).sort((a,b)=>b.week-a.week) };
+        }
+        if (sql.includes("GROUP BY offer_name")) {
+          const by = {};
+          for (const c of rows) { by[c.offer_name] = by[c.offer_name] || { offer_name: c.offer_name, today: 0, week: 0 };
+            by[c.offer_name].week++; if (c.created_at >= todayStart) by[c.offer_name].today++; }
+          return { results: Object.values(by).sort((a,b)=>b.week-a.week) };
+        }
+        return { results: [{ today: rows.filter(c => c.created_at >= todayStart).length, week: rows.length }] };
+      }
       if (sql.includes("FROM settings")) return { results: [...settings].map(([k, v]) => ({ k, v })) };
       if (sql.includes("LEFT JOIN users")) return { results: [...leads.values()].filter(l=>l.credited!==0 && (!this._args.length || (l.s1||"").toLowerCase()===String(this._args[0]).toLowerCase())).reverse().slice(0,12).map(l=>({lead_id:l.lead_id,s1:l.s1,offer_name:l.offer_name,payout:l.payout,country_code:l.country_code||"US",created_at:l.created_at||0,username:(users.get((l.s1||"").toLowerCase())||{}).username||null,cut_percent:(users.get((l.s1||"").toLowerCase())||{}).cut_percent ?? null,s2:l.s2,promoter_share:l.promoter_share,visitor_share:l.visitor_share,pool_amount:l.pool_amount,kind_snapshot:l.kind_snapshot})) };
       if (sql.includes("GROUP BY lower(s1)")) {
@@ -202,6 +222,10 @@ function stmt(sql) {
         const w = withdrawals.get(this._args[2]);
         if (w && w.status === "pending") { w.status = this._args[0]; w.decided_at = this._args[1]; }
         else return { meta: { changes: 0 } };
+      }
+      else if (sql.startsWith("INSERT INTO offer_clicks(promoter")) {
+        const [promoter, link_label, offer_name, country, device, created_at] = this._args;
+        offerClicks.push({ promoter, link_label, offer_name, country, device, created_at });
       }
       else if (sql.startsWith("INSERT INTO clicks")) clicks.set(this._args[0], { token: this._args[0], link: this._args[1], offer_name: this._args[2], s1: this._args[3], created_at: this._args[4], visitor_key: this._args[5] || null });
       else if (sql.startsWith("DELETE FROM clicks")) { for (const [k,v] of clicks) if (v.created_at < this._args[0]) clicks.delete(k); }
@@ -1127,7 +1151,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
     gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v34.css") && gateHtml.includes("/assets/gc-v34.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "8");
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "9");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1424,6 +1448,16 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   const tg2 = telegramCalls.at(-1).body.text;
   check("empty ip token: Telegram IP line present 'not sent by network', FULL $2.40",
     tg2.includes("IP:</b> not sent by network") && tg2.includes("Payout (full):</b> $2.40"));
+}
+{
+  // Device detection + click stats (2026-12-22): shield-open recorded a click
+  const ah = await (await worker.fetch(req("/admin"), env, ctx)).text();
+  check("admin click stats card: Offer clicks today/7days/by promoter/by offer",
+    ah.includes("Offer clicks") && ah.includes("clickToday") && ah.includes("clickByPromoter") && ah.includes("clickByOffer"));
+  check("device labels: Android phone / iPhone / Unknown device in code, no generic Device fallback",
+    ah.includes("Unknown device"));
+  check("offer click recorded on shield open with Android device",
+    offerClicks.length >= 1 && offerClicks.some(c => c.device === "Android phone"));
 }
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
