@@ -598,36 +598,58 @@ async function userProgress(db, s1, visitorCtx = null) {
   return { ...stats, goal: 1, locked: false };
 }
 
-async function liveLeads(db, account = null) {
-  const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
+async function liveLeads(db) {
+  // Public live ticker for EVERY page (gate, visitor, promoter dashboard,
+  // admin): real credited leads + real PAID withdrawals only, always
+  // anonymized — no username, no lead/withdrawal id ever leaves the server.
   try {
-    const rows = await db.prepare(
-      `SELECT l.lead_id AS lead_id, l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout,
-              l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot,
-              u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
-       FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
-       WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
-       ${account ? "AND lower(l.s1)=lower(?)" : ""}
-       ORDER BY l.created_at DESC LIMIT 12`
-    ).bind(...(account ? [account.username] : [])).all();
+    const [rows, wd] = await Promise.all([
+      db.prepare(
+        `SELECT l.lead_id AS lead_id, l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout,
+                l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot,
+                u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
+         FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
+         WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
+         ORDER BY l.created_at DESC LIMIT 12`
+      ).all(),
+      db.prepare(
+        `SELECT amount, status, created_at, decided_at FROM withdrawals
+         WHERE status='paid' ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 12`
+      ).all().catch(() => ({ results: [] })),
+    ]);
     const picked = (rows.results || []).filter(r => (r.username || r.s1 || "").trim());
     const splits = await Promise.all(picked.map((r) => splitForRow(db, r)));
     const out = [];
     picked.forEach((r, i) => {
       const sp = splits[i];
       out.push({
-        id: account ? cap(r.lead_id || "", 64) : "",
-        user: account ? cap(r.username || r.s1, 32) : "A member",
+        id: "",
+        kind: "lead",
+        user: "A member",
         offer: cap(r.offer_name || "an offer", 60),
         amount: (sp.kind === "own" ? sp.pool : sp.visitorShare).toFixed(2),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
     });
-    return out;
+    for (const w of (wd.results || [])) {
+      if (w.status && w.status !== "paid") continue;
+      const amt = Number(w.amount) || 0;
+      if (!(amt > 0)) continue;
+      out.push({
+        id: "",
+        kind: "withdrawal",
+        user: "A member",
+        offer: "withdrawal",
+        amount: amt.toFixed(2),
+        country: "",
+        created_at: Number(w.decided_at || w.created_at) || 0,
+      });
+    }
+    out.sort((a, b) => b.created_at - a.created_at);
+    return out.slice(0, 12);
   } catch { return []; }
 }
-
 function maskIp(ip) {
   const v = String(ip || "").trim();
   if (!v || v === "unknown") return "-";
@@ -1543,7 +1565,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v27.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v28.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1997,12 +2019,12 @@ var seenLeadIds={};
 try{JSON.parse(liveTicker.dataset.ids||'[]').forEach(function(id){if(id)seenLeadIds[id]=1;});}catch(e){}
 function tickItemEl(t){
   var item=document.createElement('span');item.className='tickItem';
-  var av=document.createElement('span');av.className='tickAvatar';av.textContent=(liveTicker&&liveTicker.dataset.visitor)?'★':(t.user||'?').slice(0,1).toUpperCase();
-  var who=document.createElement('b');who.textContent=(liveTicker&&liveTicker.dataset.visitor)?'A member':(t.user||'Admin');
+  var av=document.createElement('span');av.className='tickAvatar';av.textContent=t.kind==='withdrawal'?'💸':'★';
+  var who=document.createElement('b');who.textContent='A member';
   var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=t.offer||'an offer';
-  var amt=document.createElement('b');amt.className='tickAmt';amt.textContent='+$'+t.amount;
+  var amt=document.createElement('b');amt.className='tickAmt';amt.textContent=(t.kind==='withdrawal'?'$':'+$')+t.amount;
   item.appendChild(av);item.appendChild(who);
-  item.appendChild(document.createTextNode(' completed '));
+  item.appendChild(document.createTextNode(t.kind==='withdrawal'?' withdrew ':' completed '));
   item.appendChild(offer);item.appendChild(document.createTextNode(' '));item.appendChild(amt);
   return item;
 }
@@ -2024,11 +2046,12 @@ function pollLive(){
   fetch('/api/live',{headers:{accept:'application/json'}})
   .then(function(r){return r.json();}).then(function(d){
     if(!d||!Array.isArray(d.leads))return;
-    var fresh=d.leads.filter(function(t){return t.id&&!seenLeadIds[t.id];});
-    d.leads.forEach(function(t){if(t.id)seenLeadIds[t.id]=1;});
+    var keyOf=function(t){return (t.kind||'lead')+'|'+(t.created_at||'')+'|'+(t.offer||'')+'|'+(t.amount||'');};
+    var fresh=d.leads.filter(function(t){return !seenLeadIds[keyOf(t)];});
+    d.leads.forEach(function(t){seenLeadIds[keyOf(t)]=1;});
     renderTicker(d.leads);
     fresh.reverse().forEach(function(t){
-      queueToast('🎉 '+((liveTicker&&liveTicker.dataset.visitor)?'A member':(t.user||'Admin'))+' — Offer completed! +$'+t.amount,(t.offer||'Reward')+(t.country?' • '+t.country:''),true);
+      queueToast(t.kind==='withdrawal'?'💸 A member — Withdrawal paid! $'+t.amount:'🎉 A member — Offer completed! +$'+t.amount,(t.kind==='withdrawal'?'Litecoin (LTC)':(t.offer||'Reward'))+(t.country?' • '+t.country:''),true);
     });
   }).catch(function(){});
 }
@@ -2446,10 +2469,10 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 </section>`;
   }
   const tickItems = ticker.length
-    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${escHtml(visitorMode ? "★" : (t.user || "?").slice(0,1).toUpperCase())}</span><b>${escHtml(visitorMode ? "A member" : (t.user || "Admin"))}</b> completed <span class="tickOffer">${escHtml(t.offer || "an offer")}</span> <b class="tickAmt">+$${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
+    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${t.kind === "withdrawal" ? "💸" : "★"}</span><b>A member</b> ${t.kind === "withdrawal" ? "withdrew" : "completed"} <span class="tickOffer">${escHtml(t.kind === "withdrawal" ? "withdrawal" : (t.offer || "an offer"))}</span> <b class="tickAmt">${t.kind === "withdrawal" ? "$" : "+$"}${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
     : `<span class="tickItem tickEmpty">Live completions will appear here — complete an offer to be the first!</span>`;
   const tickDur = Math.max(18, ticker.length * 7);
-  const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => t.id || "")))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
+  const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
   const offersLocked = !ownPage && progress && !!progress.locked;
   let body = "";
   // Never show a $0.00 / 0-coins offer: BD payouts are tiny and the split
@@ -2492,11 +2515,11 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v27.css">
-<link rel="preload" as="script" href="/assets/gc-v27.js">
+<link rel="stylesheet" href="/assets/gc-v28.css">
+<link rel="preload" as="script" href="/assets/gc-v28.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
-${gate || ownPage ? "" : tickerHtml}
+${tickerHtml}
 <section class="hero">
 <h1>${gate ? "Promote offers.<br><span class=\"grad\">Earn your margin.</span>" : ownPage && account ? `Hi, ${escHtml(account.username)} 👋` : "Complete offers.<br><span class=\"grad\">Earn real rewards.</span>"}</h1>${ownPage ? `<p class="lead" style="font-size:14px">Your promoter dashboard — balance, links, history and withdraw, all in one place.</p>` : ""}
 ${chip}
@@ -2565,7 +2588,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v27.js" defer></script>
+<script src="/assets/gc-v28.js" defer></script>
 </body></html>`;
 }
 
@@ -2669,6 +2692,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 .adminPage{display:none}.adminPage.on{display:block}.pageTitle{font-size:21px;margin:6px 2px 2px}.pageSub{color:var(--muted);font-size:13.5px;margin:0 2px 8px}
 .onlineRow{display:flex;justify-content:space-between;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:14px}.onlineRow small{color:var(--muted);display:block;margin-top:2px}
 @media(max-width:899px){.adminShell{display:block}.adminNav{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:auto;flex-direction:row;overflow-x:auto;border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}.adminNav button{flex:0 0 auto;width:auto;flex-direction:column;gap:2px;padding:7px 11px;font-size:17px}.adminNav button span{font-size:10px;font-weight:800}.wrap{padding-bottom:96px}}
+.adminTicker{display:flex;align-items:center;gap:10px;margin:0 0 16px;background:linear-gradient(90deg,rgba(34,197,94,.14),rgba(13,24,48,.9) 35%);border:1px solid rgba(74,222,128,.35);border-radius:14px;padding:9px 14px;overflow:hidden;font-size:13.5px}.adminTicker .liveDot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}.adminTickView{overflow:hidden;flex:1}.adminTickTrack{display:inline-flex;gap:14px;white-space:nowrap;animation:adminTick 30s linear infinite}@keyframes adminTick{from{transform:translateX(0)}to{transform:translateX(-50%)}}@media(prefers-reduced-motion:reduce){.adminTickTrack{animation:none}}
 @media(max-width:680px){.wrap{padding:16px 12px 96px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
@@ -2677,6 +2701,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 <button type="button" class="themeBtn secondary" id="themeBtn" aria-label="Light / dark mode" title="Light / dark mode">☀️</button>
 </header>
+<section class="adminTicker" id="liveTicker" aria-label="Live leads"><span class="liveDot"></span><div class="adminTickView"><div class="adminTickTrack" id="adminTickTrack"><span>Live completions will appear here</span></div></div></section>
 <div class="adminShell"><nav class="adminNav" id="adminNav" aria-label="Admin sections">
 <button type="button" data-nav="dashboard" class="on">🏠<span>Dashboard</span></button>
 <button type="button" data-nav="promoters">👥<span>Promoters</span></button>
@@ -3116,6 +3141,28 @@ function syncThemeBtn(){$('themeBtn').textContent=document.documentElement.class
 syncThemeBtn();
 $('themeBtn').onclick=()=>{const light=document.documentElement.classList.toggle('light');try{localStorage.setItem('gc_admin_theme',light?'light':'dark');}catch(e){}syncThemeBtn();};
 load();
+</script>
+<script>
+(function(){
+  var track=document.getElementById('adminTickTrack');
+  function render(leads){
+    if(!track)return;
+    track.textContent='';
+    var list=leads&&leads.length?leads:null;
+    for(var round=0;round<2;round++){
+      if(!list){var e=document.createElement('span');e.textContent='Live completions will appear here';track.appendChild(e);}
+      else list.forEach(function(t){
+        var s=document.createElement('span');
+        s.textContent=(t.kind==='withdrawal'?'💸 A member withdrew withdrawal $':'★ A member completed '+(t.offer||'an offer')+' +$')+t.amount;
+        track.appendChild(s);
+        var d=document.createElement('span');d.textContent='•';track.appendChild(d);
+      });
+    }
+    track.style.animationDuration=Math.max(18,(list?list.length:1)*7)+'s';
+  }
+  function poll(){fetch('/api/live',{headers:{accept:'application/json'}}).then(function(r){return r.json();}).then(function(d){render(d&&d.leads);}).catch(function(){});}
+  poll();setInterval(poll,5000);
+})();
 </script></body></html>`;
 
 export default {
@@ -3149,7 +3196,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v27.css" || url.pathname === "/assets/gc-v27.js") {
+    if (url.pathname === "/assets/gc-v28.css" || url.pathname === "/assets/gc-v28.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3334,7 +3381,7 @@ async function handleFetch(request, env, ctx) {
     }
     if (url.pathname === "/api/live" && request.method === "GET") {
       if (!(await rateLimit(db, `live:${ip}`, 120))) return json({ error: "rate limited" }, 429);
-      return json({ leads: await liveLeads(db, await promoterFromCookie(request, db)) });
+      return json({ leads: await liveLeads(db) });
     }
 
     if (url.pathname === "/api/progress" && request.method === "GET") {
@@ -3948,9 +3995,11 @@ async function handleFetch(request, env, ctx) {
         ownPage ? "Promoter dashboard" : visitorMode ? (promo.kind==="own" ? "My Link offers" : "Promote link offers") : gate ? "Gate" : "Offers");
       if (ctx && ctx.waitUntil) ctx.waitUntil(presP); else await presP;
       if (gate) {
-        // Direct visitor: no offers/balance/ticker queries at all.
+        // Direct visitor: no offers/balance queries, but the live ticker
+        // shows on the gate too (real leads + paid withdrawals).
+        const ticker = await liveLeads(db);
         const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-        return new Response(landingPage("", "", { gate: true, visitorId, country: visitorCountry }), { headers });
+        return new Response(landingPage("", "", { gate: true, visitorId, country: visitorCountry, ticker }), { headers });
       }
       let cutPercent;
       if (visitorMode) cutPercent = parseCutPercent(promo.cut_percent);
@@ -3988,7 +4037,7 @@ async function handleFetch(request, env, ctx) {
         feedPromise,
         ownPage ? userProgress(db, account.username)
           : userProgress(db, "", { token: visitorMode ? promo.token : "", visitorId, identityKey }),
-        liveLeads(db, account),
+        liveLeads(db),
         ownPage ? promoterHistory(db, account.username) : Promise.resolve([]),
         ownPage ? ensurePromoLink(db, account) : Promise.resolve(null),
         ownPage ? allPromoLinks(db, account.username_lower) : Promise.resolve([]),
