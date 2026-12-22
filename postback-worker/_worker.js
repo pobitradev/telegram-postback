@@ -805,6 +805,10 @@ async function liveLeads(db) {
     return out.slice(0, 12);
   } catch { return []; }
 }
+function cleanIp(ip) {
+  const v = String(ip || "").trim();
+  return (!v || v === "unknown" || /^\{[a-z0-9_]*\}?$/i.test(v)) ? "" : v;
+}
 function maskIp(ip) {
   const v = String(ip || "").trim();
   if (!v || v === "unknown") return "-";
@@ -844,6 +848,14 @@ async function handlePostback(request, env, ctx, url) {
     city: q("city", 80),
     region: q("region", 80) || q("state", 80),
   };
+  // AdBlue "test postback" sends literal unreplaced tokens
+  // ({lead_id}, {offer_name}, {ip}...). That is a test, not a lead:
+  // never insert, credit, Telegram or show it in Admin (Pobitra
+  // 2026-12-22: "{offer_name} $0" lead in Admin list).
+  const isToken = (v) => /^\{[a-z0-9_]*\}?$/i.test(String(v || "").trim());
+  if (isToken(lead.lead_id) || (isToken(lead.offer_name) && isToken(lead.payout)))
+    return new Response("OK test ignored", { status: 200 });
+  for (const k of Object.keys(lead)) if (isToken(lead[k])) lead[k] = "";
   if (!lead.lead_id) return new Response("missing lead_id", { status: 400 });
   // Encrypted promoter link: feed s1 = gc_<token>, s2 = visitor id.
   // Normalize to promoter username + gc1_<token>_<visitor> for balance split.
@@ -3330,7 +3342,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
   </div>
 
   <div class="card">
-    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg></div><h2 id="sec-withdrawals">Withdraw requests — Cash Out (LTC)</h2></div>
+    <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg></div><h2 id="sec-withdrawals">Withdraw requests — Cash Out (LTC / Binance Pay)</h2></div>
     <div class="sub">Promoters can withdraw any amount up to their balance (MAX = full balance, no minimum). Visitors withdraw their full balance once they reach the minimum coins. Check the request, send LTC to their address or pay their Binance Pay UID, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
     <div class="msg" id="wdMsg"></div>
     <div id="withdrawals" class="tableWrap"><span class="sub">No withdraw requests yet.</span></div>
@@ -3461,11 +3473,11 @@ function renderLeads(){
     const when=new Date(l.created_at).toLocaleString();
     const clickLine=l.click_at?('🖱️ Click '+esc(new Date(l.click_at).toLocaleString())+' → 🎉 Lead '+esc(when)+(l.minutes_click_to_lead!==null?' ('+esc(l.minutes_click_to_lead)+' min)':'')):'🖱️ Click time not recorded → 🎉 Lead '+esc(when);
     return '<div class="leadRow" data-lead-row><div class="leadTop"><b>'+esc(l.offer_name||l.offer_id||'Offer')+'</b><span class="pill '+(l.credited?'ok':'bad')+'">'+(l.credited?'credited':'capped')+'</span></div>'+
-    '<div class="leadMeta">👤 '+esc(l.promoter)+' · 🔗 '+esc(l.source)+' · 🌍 '+esc(l.country_code||'-')+'<br>💰 $'+esc(l.payout||'0')+' · visitor '+esc(l.visitor_coins||0)+' coins · promoter $'+Number(l.promoter_share||0).toFixed(2)+'<br>🕒 '+esc(when)+'</div>'+
+    '<div class="leadMeta">👤 '+esc(l.promoter)+' · 🔗 '+esc(l.source)+' · 🌍 '+esc(l.country_code||'-')+'<br>💰 $'+esc(l.payout||'0')+' · visitor '+esc(l.visitor_coins||0)+' coins · promoter $'+Number(l.promoter_share||0).toFixed(2)+'<br>🌐 IP: '+esc(l.ip||'not sent by network')+'<br>🕒 '+esc(when)+'</div>'+
     '<div class="leadDetail">'+clickLine+'<br>🧾 Lead ID: '+esc(l.lead_id)+(l.offer_id?'<br>🎯 Offer ID: '+esc(l.offer_id):'')+(l.click_id?'<br>🖱️ Click ID: '+esc(l.click_id):'')+
     '<br>👤 Promoter: '+esc(l.promoter)+'<br>🔗 Source: '+esc(l.source)+(l.margin_percent!==null&&l.margin_percent!==undefined?' · margin '+esc(l.margin_percent)+'%':'')+
     '<br>💰 Gross $'+esc(l.payout||'0')+' → promoter $'+Number(l.promoter_share||0).toFixed(2)+' · visitor $'+Number(l.visitor_share||0).toFixed(2)+' ('+esc(l.visitor_coins||0)+' coins)'+
-    '<br>🌍 Country: '+esc(l.country_code||'-')+' · IP: '+esc(l.ip_masked||'-')+
+    '<br>🌍 Country: '+esc(l.country_code||'-')+' · 🌐 IP: '+esc(l.ip||'not sent by network')+
     '<br>📨 Telegram: '+esc(l.telegram_status||'-')+(l.status?'<br>🏷️ Network status: '+esc(l.status):'')+'</div></div>';
   }).join('');
 }
@@ -4225,7 +4237,7 @@ async function handleFetch(request, env, ctx) {
       const tpl = "offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
       const { results } = await db.prepare(
         `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,ip,visitor_key,credited,telegram_status,created_at,promoter_share,visitor_share,pool_amount,kind_snapshot
-         FROM leads ORDER BY created_at DESC LIMIT 100`
+         FROM leads WHERE lead_id NOT LIKE '{%' AND COALESCE(offer_name,'') NOT LIKE '{%' ORDER BY created_at DESC LIMIT 100`
       ).all();
       // Full lead detail for admin: promoter, named link, split, click timeline.
       const leadDetails = await Promise.all((results || []).map(async (l) => {
@@ -4246,7 +4258,7 @@ async function handleFetch(request, env, ctx) {
           margin_percent: sp.promo ? sp.margin : null,
           promoter_share: sp.promoterShare, visitor_share: sp.visitorShare,
           visitor_coins: coinsOf(sp.visitorShare),
-          ip_masked: maskIp(l.ip), click_id: l.click_id || "", status: l.status || "",
+          ip: cleanIp(l.ip), ip_masked: maskIp(l.ip), click_id: l.click_id || "", status: l.status || "",
           credited: Number(l.credited ?? 1) !== 0,
           telegram_status: l.telegram_status || "", created_at: Number(l.created_at) || 0,
           click_at: clickAt, click_offer: clickOffer,
@@ -4268,10 +4280,10 @@ async function handleFetch(request, env, ctx) {
         `SELECT username, cut_percent, cut_override, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
       const statsRes = await db.prepare(
-        `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' AND COALESCE(credited,1)=1 GROUP BY lower(s1)`
+        `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' AND lead_id NOT LIKE '{%' AND COALESCE(credited,1)=1 GROUP BY lower(s1)`
       ).all().catch(() => ({ results: [] }));
       const totalsRow = await db.prepare(
-        `SELECT COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE COALESCE(credited,1)=1`
+        `SELECT COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE lead_id NOT LIKE '{%' AND COALESCE(credited,1)=1`
       ).first().catch(() => null);
       const stats = {};
       for (const r of statsRes.results || []) stats[r.u] = { leads: Number(r.c) || 0, total_payout: Number(r.total) || 0 };

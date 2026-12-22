@@ -1459,5 +1459,18 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   check("offer click recorded on shield open with Android device",
     offerClicks.length >= 1 && offerClicks.some(c => c.device === "Android phone"));
 }
+{
+  // AdBlue test postback literal tokens + Admin IP card (2026-12-22)
+  const sec = settings.get("postback_secret");
+  const before = leads.size; const tgBefore = telegramCalls.length;
+  const rr = await worker.fetch(req(`/postback?secret=${sec}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&ip={ip}&s1={s1}&lead_id={lead_id}&country_code={country_code}`), env, ctx);
+  await new Promise((res) => setTimeout(res, 30));
+  check("literal token test postback ignored: no lead, no Telegram",
+    rr.status === 200 && leads.size === before && telegramCalls.length === tgBefore && !leads.has("{lead_id}"));
+  const ah = await (await worker.fetch(req("/admin"), env, ctx)).text();
+  check("admin lead card shows full IP line + payments LTC/Binance heading",
+    ah.includes("🌐 IP: ") && ah.includes("not sent by network") &&
+    ah.includes("Cash Out (LTC / Binance Pay)") && ah.includes("Binance Pay UID"));
+}
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);
