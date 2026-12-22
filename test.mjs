@@ -1278,5 +1278,11 @@ check("Bullet Shield highlighted name + Activated/checking wording",
     hh.includes("BULLET SHIELD") && hh.includes("Bullet Shield Activated") &&
     !hh.includes("GIFTCASH SHIELD"));
 }
+{
+  const rr = await worker.fetch(req("/admin"), env, ctx);
+  const ah = await rr.text();
+  check("admin side menu pages: dashboard/promoters/visitors/leads/payments/cut/telegram/shield/offers",
+    ['data-nav="dashboard"','data-nav="promoters"','data-nav="visitors"','data-nav="leads"','data-nav="payments"','data-nav="cut"','data-nav="telegram"','data-nav="shield"','data-nav="offers"','Online now','buildAdminPages'].every(x=>ah.includes(x)));
+}
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

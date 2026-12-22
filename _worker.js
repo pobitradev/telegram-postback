@@ -79,6 +79,7 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS shield_passes (
       token_hash TEXT PRIMARY KEY, click_token TEXT NOT NULL, ip_hash TEXT, ua_hash TEXT,
       fp_hash TEXT, exp INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS presence (k TEXT PRIMARY KEY, kind TEXT, username TEXT, country TEXT, device TEXT, page TEXT, last_seen INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS shield_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT, ip_hash TEXT, fp_hash TEXT, created_at INTEGER NOT NULL)`),
   ]);
@@ -101,6 +102,12 @@ async function ensureAccountColumns(db) {
   // One pending cashout per identity — atomic double-cashout guard.
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_one_pending ON withdrawals(username_lower) WHERE status='pending'`).run(); } catch {}
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS promo_links_short_code ON promo_links(short_code) WHERE short_code IS NOT NULL`).run(); } catch {}
+}
+function deviceOf(ua){ua=String(ua||"");if(/iPhone/i.test(ua))return "iPhone";if(/iPad/i.test(ua))return "iPad";if(/Android/i.test(ua))return /Mobile/i.test(ua)?"Android phone":"Android tablet";if(/Windows/i.test(ua))return "Windows PC";if(/Macintosh/i.test(ua))return "Mac";if(/Linux/i.test(ua))return "Linux PC";return "Device";}
+async function recordPresence(db,k,kind,username,country,device,page){
+  try{await db.prepare(`INSERT INTO presence(k,kind,username,country,device,page,last_seen) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(k) DO UPDATE SET kind=excluded.kind,username=excluded.username,country=excluded.country,device=excluded.device,page=excluded.page,last_seen=excluded.last_seen`)
+    .bind(k,kind,username||"",country||"",device||"",page||"",Date.now()).run();}catch{}
 }
 async function promoterFromCookie(request, db) {
   const cookie = request.headers.get("cookie") || "";
@@ -2655,7 +2662,14 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 .leadRow.open .leadDetail{display:block}
 .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap}
 .pill.ok{background:#14532d;color:#bbf7d0}.pill.bad{background:#7f1d1d;color:#fecaca}.pill.warn{background:#713f12;color:#fde68a}
-@media(max-width:680px){.wrap{padding:16px 12px 44px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
+.wrap{max-width:1320px}.adminShell{display:flex;gap:18px;align-items:flex-start}.adminMain{flex:1;min-width:0}
+.adminNav{flex-direction:column;overflow:visible;position:sticky;top:14px;width:212px;flex:0 0 212px;padding:10px;border:1px solid var(--line);border-radius:18px;background:var(--card)}
+.adminNav button{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:11px 13px;border-radius:12px;background:transparent;color:var(--text);font-size:14px;text-align:left;box-shadow:none}
+.adminNav button.on{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#171200}
+.adminPage{display:none}.adminPage.on{display:block}.pageTitle{font-size:21px;margin:6px 2px 2px}.pageSub{color:var(--muted);font-size:13.5px;margin:0 2px 8px}
+.onlineRow{display:flex;justify-content:space-between;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:14px}.onlineRow small{color:var(--muted);display:block;margin-top:2px}
+@media(max-width:899px){.adminShell{display:block}.adminNav{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:auto;flex-direction:row;overflow-x:auto;border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}.adminNav button{flex:0 0 auto;width:auto;flex-direction:column;gap:2px;padding:7px 11px;font-size:17px}.adminNav button span{font-size:10px;font-weight:800}.wrap{padding-bottom:96px}}
+@media(max-width:680px){.wrap{padding:16px 12px 96px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
 <div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
@@ -2663,9 +2677,18 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 <button type="button" class="themeBtn secondary" id="themeBtn" aria-label="Light / dark mode" title="Light / dark mode">☀️</button>
 </header>
-<nav class="adminNav" id="adminNav">
-<a href="#sec-overview">Overview</a><a href="#sec-postback">Postback</a><a href="#sec-offers">Offers &amp; Visitor</a><a href="#sec-promoters">Promoters</a><a href="#sec-telegram">Telegram &amp; Cut</a><a href="#sec-withdrawals">Withdrawals</a><a href="#sec-leads">Leads</a><a href="#sec-shield">Shield</a>
-</nav>
+<div class="adminShell"><nav class="adminNav" id="adminNav" aria-label="Admin sections">
+<button type="button" data-nav="dashboard" class="on">🏠<span>Dashboard</span></button>
+<button type="button" data-nav="promoters">👥<span>Promoters</span></button>
+<button type="button" data-nav="visitors">👀<span>Visitors</span></button>
+<button type="button" data-nav="leads">🎯<span>Leads</span></button>
+<button type="button" data-nav="payments">💸<span>Payments</span></button>
+<button type="button" data-nav="cut">✂️<span>Cut / Ratio</span></button>
+<button type="button" data-nav="telegram">✈️<span>Telegram Bot</span></button>
+<button type="button" data-nav="shield">🛡️<span>Shield</span></button>
+<button type="button" data-nav="offers">🎁<span>Offers</span></button>
+<button type="button" data-nav="postback">🔗<span>Postback</span></button>
+</nav><div class="adminMain">
 
 <noscript><div class="card"><h2>JavaScript is off</h2><div class="sub">Turn JavaScript on in your browser to open the GiftCash admin.</div></div></noscript>
 <div class="card" id="loadingCard">
@@ -2825,7 +2848,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
   </div>
 </div>
-</div>
+</div></div>
 <script>
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
@@ -2845,6 +2868,7 @@ async function load(){
   $('statLeads').textContent=s.total_leads||0;
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
   $('statCashouts').textContent=s.pending_withdrawals||0;
+  renderPresence(s.presence||[]);
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
   $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
@@ -3014,6 +3038,71 @@ $('loginEye').onclick=()=>{const i=$('loginPw');const show=i.type==='password';i
 $('loginPw').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('setupPw2').addEventListener('keydown',e=>{if(e.key==='Enter')$('setupBtn').click()});
 try{if(localStorage.getItem('gc_admin_theme')==='light')document.documentElement.classList.add('light');}catch(e){}
+function flagOf(cc){cc=String(cc||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))return '🌍';return String.fromCodePoint(...[...cc].map(c=>127397+c.charCodeAt(0)));}
+function ago(ts){const m=Math.max(0,Math.round((Date.now()-ts)/60000));return m<1?'just now':m+' min ago';}
+function presenceRows(list){return list.length?list.map(r=>'<div class="onlineRow"><div><b>'+(Date.now()-r.last_seen<5*60*1000?'🟢 ':'⚪ ')+esc(r.kind==='promoter'?r.username:'Visitor'+(r.username?' via '+r.username:''))+'</b><small>'+esc(r.page||'')+' · '+ago(r.last_seen)+'</small></div><div style="text-align:right">'+flagOf(r.country)+' '+esc(r.country||'')+'<small>'+esc(r.device||'')+'</small></div></div>').join(''):'<span class="sub">No one seen in the last 30 minutes yet.</span>';}
+function renderPresence(list){
+  const online=list.filter(r=>Date.now()-r.last_seen<5*60*1000);
+  const oc=$('onlineCount');if(oc)oc.textContent=online.length;
+  const ol=$('onlineList');if(ol)ol.innerHTML=presenceRows(list.slice(0,20));
+  const vl=$('visitorsList');if(vl)vl.innerHTML=presenceRows(list);
+  const vc=$('visitorsCount');if(vc)vc.textContent=list.length+' seen in last 30 min · '+online.length+' online now';
+}
+(function buildAdminPages(){
+  const dash=$('dash');if(!dash||dash.dataset.paged)return;dash.dataset.paged='1';
+  const titles={dashboard:['🏠 Dashboard','Online now, totals and latest activity.'],promoters:['👥 Promoters','Promoter accounts, cut % and links.'],visitors:['👀 Visitors','Who came, from where, on which device.'],leads:['🎯 Leads','Every completed offer, full detail.'],payments:['💸 Payments / Withdrawals','Cash Out requests — mark paid or reject.'],cut:['✂️ Cut / Ratio','Admin cut and visitor rules.'],telegram:['✈️ Telegram Bot','Bot token, chat and channel control.'],shield:['🛡️ Shield','Risk settings and Shield log.'],offers:['🎁 Offers','AdBlue API, offer display and country explore.'],postback:['🔗 Postback','Paste this URL in your network.']};
+  const pages={};
+  Object.keys(titles).forEach(k=>{const d=document.createElement('section');d.className='adminPage';d.id='page-'+k;d.innerHTML='<h2 class="pageTitle">'+titles[k][0]+'</h2><p class="pageSub">'+titles[k][1]+'</p>';pages[k]=d;dash.appendChild(d);});
+  const kids=[...dash.children].filter(el=>!el.classList.contains('adminPage'));
+  let cur='dashboard';
+  kids.forEach(el=>{
+    if(el.id==='sec-overview')cur='dashboard';
+    else if(el.id==='sec-postback')cur='postback';
+    else if(el.id==='sec-offers'||el.id==='exploreCard')cur='offers';
+    else if(el.id==='sec-promoters')cur='promoters';
+    else if(el.querySelector&&el.querySelector('#users'))cur='promoters';
+    else if(el.querySelector&&el.querySelector('#botToken'))cur='telegram';
+    else if(el.querySelector&&el.querySelector('#withdrawals'))cur='payments';
+    else if(el.querySelector&&el.querySelector('#leads'))cur='leads';
+    else if(el.querySelector&&el.querySelector('#shieldLog'))cur='shield';
+    pages[cur].appendChild(el);
+  });
+  // Dashboard online card
+  const oc=document.createElement('div');oc.className='card';
+  oc.innerHTML='<div class="cardHead"><h2>🟢 Online now — <span id="onlineCount">0</span></h2></div><div class="sub">Active in the last 5 minutes. List shows last 30 minutes with country and device.</div><div id="onlineList"><span class="sub">Loading…</span></div>';
+  pages.dashboard.appendChild(oc);
+  // Visitors page
+  const vc=document.createElement('div');vc.className='card';
+  vc.innerHTML='<div class="cardHead"><h2>👀 Visitors &amp; promoters seen</h2></div><div class="sub" id="visitorsCount"></div><div id="visitorsList"><span class="sub">Loading…</span></div>';
+  pages.visitors.appendChild(vc);
+  // Cut page: move cut field out of telegram card
+  const cutCard=document.createElement('div');cutCard.className='card';
+  cutCard.innerHTML='<div class="cardHead"><h2>✂️ Default Admin Cut %</h2></div>';
+  const cutInput=$('cutPercent');
+  if(cutInput){const lbl=cutInput.previousElementSibling;const note=cutInput.nextElementSibling;
+    if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(cutInput);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
+  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">My Link is always 100% to the promoter — no Admin cut. Promote links: promoter sets their own cut, visitor gets the rest. Per-promoter cut is in Promoters page.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  pages.cut.appendChild(cutCard);
+  // Shield settings move out of offers card
+  const shCard=document.createElement('div');shCard.className='card';
+  shCard.innerHTML='<div class="cardHead"><h2>🛡️ Bullet Shield settings</h2></div>';
+  ['shieldTzBlock','shieldWarnScore','shieldBlockScore'].forEach(id=>{const el=$(id);if(!el)return;
+    const lbl=el.closest('label')||el.previousElementSibling;const note=el.nextElementSibling;
+    if(lbl&&lbl!==el)shCard.appendChild(lbl);if(el.parentNode!==shCard)shCard.appendChild(el);
+    if(note&&note.classList&&note.classList.contains('sub'))shCard.appendChild(note);});
+  shCard.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  pages.shield.insertBefore(shCard,pages.shield.children[2]||null);
+  // Telegram save/test row
+  const tg=pages.telegram.querySelector('.card');
+  if(tg)tg.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button><button type="button" class="secondary" onclick="document.getElementById(\'testBtn\').click()">Send test message</button></div>');
+  document.querySelectorAll('.saveAllBtn').forEach(b=>b.addEventListener('click',()=>$('saveBtn').click()));
+  function showPage(k){Object.keys(pages).forEach(x=>pages[x].classList.toggle('on',x===k));
+    document.querySelectorAll('#adminNav button').forEach(b=>b.classList.toggle('on',b.dataset.nav===k));
+    try{localStorage.setItem('gc_admin_page',k);}catch(e){}window.scrollTo({top:0});}
+  document.querySelectorAll('#adminNav button').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.nav)));
+  let start='dashboard';try{start=localStorage.getItem('gc_admin_page')||'dashboard';}catch(e){}
+  showPage(pages[start]?start:'dashboard');
+})();
 function syncThemeBtn(){$('themeBtn').textContent=document.documentElement.classList.contains('light')?'🌙':'☀️';}
 syncThemeBtn();
 $('themeBtn').onclick=()=>{const light=document.documentElement.classList.toggle('light');try{localStorage.setItem('gc_admin_theme',light?'light':'dark');}catch(e){}syncThemeBtn();};
@@ -3556,6 +3645,8 @@ async function handleFetch(request, env, ctx) {
         verdict: r.verdict || "-", reasons: r.reasons || "", created_at: Number(r.created_at) || 0,
       }));
       const shieldCfgState = await shieldSettings(db);
+      const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
+      const presence = presRes.results||[];
       const usersRes = await db.prepare(
         `SELECT username, cut_percent, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
@@ -3611,6 +3702,7 @@ async function handleFetch(request, env, ctx) {
         shield_tz_block: shieldCfgState.tzBlock,
         shield_warn_score: shieldCfgState.warnScore,
         shield_block_score: shieldCfgState.blockScore,
+        presence,
       });
     }
 
@@ -3838,6 +3930,11 @@ async function handleFetch(request, env, ctx) {
       const identityKey = visitorMode ? `p:${promo.token}:${visitorId}`
         : ownPage ? null : (s1 ? `s:${s1.toLowerCase()}:${visitorId}` : `d:${visitorId}`);
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+      const presP = recordPresence(db, ownPage ? "promoter:"+account.username_lower : "visitor:"+visitorId,
+        ownPage ? "promoter" : "visitor", ownPage ? account.username : (visitorMode ? promo.username : ""),
+        visitorCountry, deviceOf(request.headers.get("user-agent")),
+        ownPage ? "Promoter dashboard" : visitorMode ? (promo.kind==="own" ? "My Link offers" : "Promote link offers") : gate ? "Gate" : "Offers");
+      if (ctx && ctx.waitUntil) ctx.waitUntil(presP); else await presP;
       if (gate) {
         // Direct visitor: no offers/balance/ticker queries at all.
         const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
