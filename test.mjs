@@ -254,8 +254,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v33.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v33.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v34.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v34.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -510,8 +510,8 @@ check("s1 visitor landing progress 0/1 + bar + toast + poll",
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
 check("live ticker shows promoter username + cut amount (Pobitra 2026-12-22)",
-  html.includes('class="ticker"') && html.includes("liveDot") && html.includes("<b>rahim</b> completed") && !html.includes("<b>A member</b> completed"));
-check("live ticker: no-username lead hidden (no Admin)", !html.includes("<b>Admin</b> completed"));
+  html.includes('class="ticker"') && html.includes("liveDot") && html.includes("rahim") && html.includes("completed ✓") && html.includes("tickLogo") && html.includes("🪙") && html.includes('tickWho">rahim'));
+check("live ticker: no-username lead hidden (no Admin)", !html.includes('tickWho">Admin'));
 check("normal sticky top bar, no floating pill",
   html.includes(".wrap>nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
   !html.includes("position:sticky;top:12px"));
@@ -1106,8 +1106,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v33.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v33.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v34.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v34.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1115,7 +1115,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v33.css") && gateHtml.includes("/assets/gc-v33.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v34.css") && gateHtml.includes("/assets/gc-v34.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "8");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1188,9 +1188,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v33.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v34.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v33.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v34.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);

@@ -687,6 +687,7 @@ async function liveLeads(db) {
         user: cap((r.username || r.s1 || "").trim(), 40) || "A member",
         offer: cap(r.offer_name || "an offer", 60),
         amount: (sp.kind === "own" ? sp.pool : sp.visitorShare).toFixed(2),
+        coins: Math.round((sp.kind === "own" ? sp.pool : sp.visitorShare) * COINS_PER_USD),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
@@ -703,6 +704,7 @@ async function liveLeads(db) {
         user: cap(via ? via[1] : wdName, 40) || "A member",
         offer: "withdrawal",
         amount: amt.toFixed(2),
+        coins: Math.round(amt * COINS_PER_USD),
         country: "",
         created_at: Number(w.decided_at || w.created_at) || 0,
       });
@@ -1632,7 +1634,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v33.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v34.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1745,7 +1747,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .payTab.on{opacity:1;transform:translateY(-1px)}
 .payTabLtc.on{border-color:#bae6fd}
 .payTabBinance.on{border-color:#fff7cc}
-.ticker{display:flex;align-items:center;gap:12px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
+.ticker{display:flex;align-items:center;gap:12px;padding-top:10px;padding-bottom:10px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
 .liveBadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:950;letter-spacing:1.4px;color:#4ade80;background:linear-gradient(120deg,rgba(34,197,94,.28),rgba(20,184,166,.16));border:1px solid rgba(74,222,128,.7);padding:7px;border-radius:50%;box-shadow:0 0 16px rgba(74,222,128,.55),0 0 34px rgba(34,197,94,.3),inset 0 1px 0 rgba(255,255,255,.18);animation:liveGlow 1.6s ease-in-out infinite}
 @keyframes liveGlow{0%,100%{box-shadow:0 0 12px rgba(74,222,128,.45),0 0 26px rgba(34,197,94,.22),inset 0 1px 0 rgba(255,255,255,.18)}50%{box-shadow:0 0 20px rgba(74,222,128,.8),0 0 42px rgba(34,197,94,.42),inset 0 1px 0 rgba(255,255,255,.18)}}
 .liveDot{width:9px;height:9px;border-radius:50%;background:#22c55e;box-shadow:0 0 0 4px rgba(34,197,94,.18),0 0 14px rgba(74,222,128,.9);animation:pulse 1.1s ease-in-out infinite}
@@ -1754,12 +1756,17 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .tickTrack{display:inline-flex;align-items:center;gap:16px;white-space:nowrap;animation:tickScroll 28s linear infinite;will-change:transform}
 .ticker:hover .tickTrack{animation-play-state:paused}
 @keyframes tickScroll{from{transform:translateX(0)}to{transform:translateX(-50%)}}
-.tickItem{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:#c7d6f5}
-.tickItem b{color:#fff}
-.tickAvatar{width:26px;height:26px;border-radius:50%;display:grid;place-items:center;font-size:12px;font-weight:950;color:#04160a;background:linear-gradient(135deg,#4ade80,#0ea5e9);flex:0 0 26px}
-.tickOffer{color:#9db0d6;max-width:220px;overflow:hidden;text-overflow:ellipsis}
-.tickAmt{color:#4ade80!important}
-.tickDot{color:#4ade80}
+.tickItem{display:inline-flex;align-items:center;gap:10px;background:linear-gradient(135deg,rgba(255,255,255,.09),rgba(255,255,255,.03));border:1px solid rgba(148,184,255,.35);border-radius:14px;padding:7px 13px 7px 8px;box-shadow:0 6px 18px rgba(0,0,0,.35),inset 0 1px 0 rgba(255,255,255,.14);color:#c7d6f5}
+.tickLogo{width:36px;height:36px;border-radius:11px;display:grid;place-items:center;font-size:19px;flex:0 0 36px;background:linear-gradient(135deg,#ec4899,#8b5cf6 55%,#2563eb);box-shadow:0 4px 12px rgba(139,92,246,.5)}
+.tickLogo.wd{background:linear-gradient(135deg,#22c55e,#0ea5e9);box-shadow:0 4px 12px rgba(34,197,94,.5)}
+.tickMain{display:flex;flex-direction:column;line-height:1.25;min-width:0}
+.tickWho{font-size:13.5px;font-weight:950;color:#fff;white-space:nowrap}
+.tickWho .tickVerb{color:#86efac;font-weight:800;font-size:11.5px}
+.tickOffer{color:#9db0d6;font-size:11.5px;font-weight:700;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tickReward{display:flex;flex-direction:column;align-items:flex-end;line-height:1.25;padding-left:10px;border-left:1px solid rgba(148,184,255,.25)}
+.tickCoins{font-size:13.5px;font-weight:950;color:#fbbf24;white-space:nowrap}
+.tickAmt{font-size:11.5px;font-weight:900;color:#4ade80;white-space:nowrap}
+.tickDot{display:none}
 .coverArt{position:absolute;inset:0;width:100%;height:100%}
 .coverInitial{position:relative;z-index:1}
 .listHead{display:flex;align-items:center;justify-content:space-between;margin:28px 2px 12px}
@@ -2112,15 +2119,23 @@ function queueToast(title,sub,sound){toastQueue.push({title:title,sub:sub,sound:
 var tickTrack=document.getElementById('tickTrack'), liveTicker=document.getElementById('liveTicker');
 var seenLeadIds={};
 try{JSON.parse(liveTicker.dataset.ids||'[]').forEach(function(id){if(id)seenLeadIds[id]=1;});}catch(e){}
+function tickFlag(cc){cc=String(cc||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))return '';return String.fromCodePoint.apply(null,cc.split('').map(function(c){return 127397+c.charCodeAt(0);}));}
 function tickItemEl(t){
+  var wd=t.kind==='withdrawal';
   var item=document.createElement('span');item.className='tickItem';
-  var av=document.createElement('span');av.className='tickAvatar';av.textContent=t.kind==='withdrawal'?'💸':'★';
-  var who=document.createElement('b');who.textContent=t.user||'A member';
-  var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=t.offer||'an offer';
-  var amt=document.createElement('b');amt.className='tickAmt';amt.textContent=(t.kind==='withdrawal'?'$':'+$')+t.amount;
-  item.appendChild(av);item.appendChild(who);
-  item.appendChild(document.createTextNode(t.kind==='withdrawal'?' withdrew ':' completed '));
-  item.appendChild(offer);item.appendChild(document.createTextNode(' '));item.appendChild(amt);
+  var logo=document.createElement('span');logo.className='tickLogo'+(wd?' wd':'');logo.textContent=wd?'💸':'🎁';
+  var main=document.createElement('span');main.className='tickMain';
+  var who=document.createElement('span');who.className='tickWho';
+  who.textContent=(t.user||'A member')+(t.country?' '+tickFlag(t.country):'')+' ';
+  var verb=document.createElement('span');verb.className='tickVerb';verb.textContent=wd?'withdrew':'completed ✓';who.appendChild(verb);
+  var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=wd?'Withdrawal paid':(t.offer||'an offer');
+  main.appendChild(who);main.appendChild(offer);
+  var rew=document.createElement('span');rew.className='tickReward';
+  var coins=document.createElement('span');coins.className='tickCoins';
+  coins.textContent='🪙 '+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'));
+  var amt=document.createElement('span');amt.className='tickAmt';amt.textContent=(wd?'$':'+$')+t.amount;
+  rew.appendChild(coins);rew.appendChild(amt);
+  item.appendChild(logo);item.appendChild(main);item.appendChild(rew);
   return item;
 }
 function renderTicker(leads){
@@ -2132,7 +2147,6 @@ function renderTicker(leads){
       if(t){tickTrack.appendChild(tickItemEl(t));}
       else{var e=document.createElement('span');e.className='tickItem tickEmpty';
         e.textContent='Live completions will appear here — complete an offer to be the first!';tickTrack.appendChild(e);}
-      var dot=document.createElement('span');dot.className='tickDot';dot.textContent='•';tickTrack.appendChild(dot);
     });
   }
   tickTrack.style.animationDuration=Math.max(18,leads.length*7)+'s';
@@ -2827,11 +2841,14 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 </div>` : ""}
 </section>`;
   }
+  const tickFlag = (cc) => /^[A-Z]{2}$/.test(String(cc||"").toUpperCase()) ? String.fromCodePoint(...[...String(cc).toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : "";
+  const tickCard = (t) => { const wd = t.kind === "withdrawal"; const coins = Number(t.coins) || Math.round((Number(t.amount)||0)*COINS_PER_USD);
+    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${escHtml(t.user || "A member")}${t.country ? " " + tickFlag(t.country) : ""} <span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins">🪙 ${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
   const tickItems = ticker.length
-    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${t.kind === "withdrawal" ? "💸" : "★"}</span><b>${escHtml(t.user || "A member")}</b> ${t.kind === "withdrawal" ? "withdrew" : "completed"} <span class="tickOffer">${escHtml(t.kind === "withdrawal" ? "withdrawal" : (t.offer || "an offer"))}</span> <b class="tickAmt">${t.kind === "withdrawal" ? "$" : "+$"}${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
-    : `<span class="tickItem tickEmpty">Live completions will appear here — complete an offer to be the first!</span>`;
+    ? ticker.map(tickCard).join("")
+    : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
   const tickDur = Math.max(18, ticker.length * 7);
-  const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
+  const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}${tickItems}</div></div></section>`;
   const offersLocked = !ownPage && progress && !!progress.locked;
   let body = "";
   // Never show a $0.00 / 0-coins offer: BD payouts are tiny and the split
@@ -2874,8 +2891,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v33.css">
-<link rel="preload" as="script" href="/assets/gc-v33.js">
+<link rel="stylesheet" href="/assets/gc-v34.css">
+<link rel="preload" as="script" href="/assets/gc-v34.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2958,7 +2975,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v33.js" defer></script>
+<script src="/assets/gc-v34.js" defer></script>
 </body></html>`;
 }
 
@@ -3062,7 +3079,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 .adminPage{display:none}.adminPage.on{display:block}.pageTitle{font-size:21px;margin:6px 2px 2px}.pageSub{color:var(--muted);font-size:13.5px;margin:0 2px 8px}
 .onlineRow{display:flex;justify-content:space-between;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:14px}.onlineRow small{color:var(--muted);display:block;margin-top:2px}
 @media(max-width:899px){.adminShell{display:block}.adminNav{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:auto;flex-direction:row;overflow-x:auto;border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}.adminNav button{flex:0 0 auto;width:auto;flex-direction:column;gap:2px;padding:7px 11px;font-size:17px}.adminNav button span{font-size:10px;font-weight:800}.wrap{padding-bottom:96px}}
-.adminTicker{display:flex;align-items:center;gap:10px;margin:0 0 16px;background:linear-gradient(90deg,rgba(34,197,94,.14),rgba(13,24,48,.9) 35%);border:1px solid rgba(74,222,128,.35);border-radius:14px;padding:9px 14px;overflow:hidden;font-size:13.5px}.adminTicker .liveDot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}.adminTickView{overflow:hidden;flex:1}.adminTickTrack{display:inline-flex;gap:14px;white-space:nowrap;animation:adminTick 30s linear infinite}@keyframes adminTick{from{transform:translateX(0)}to{transform:translateX(-50%)}}@media(prefers-reduced-motion:reduce){.adminTickTrack{animation:none}}
+.adminTicker{display:flex;align-items:center;gap:10px;margin:0 0 16px;background:linear-gradient(90deg,rgba(34,197,94,.14),rgba(13,24,48,.9) 35%);border:1px solid rgba(74,222,128,.35);border-radius:14px;padding:9px 14px;overflow:hidden;font-size:13.5px}.adminTicker .liveDot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}.adminTickView{overflow:hidden;flex:1}.adminTickCard{background:linear-gradient(135deg,rgba(255,255,255,.09),rgba(255,255,255,.03));border:1px solid rgba(148,184,255,.35);border-radius:12px;padding:7px 12px;font-weight:800;color:#e8f0ff}.adminTickTrack{display:inline-flex;gap:12px;align-items:center;white-space:nowrap;animation:adminTick 30s linear infinite}@keyframes adminTick{from{transform:translateX(0)}to{transform:translateX(-50%)}}@media(prefers-reduced-motion:reduce){.adminTickTrack{animation:none}}
 @media(max-width:680px){.wrap{padding:16px 12px 96px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
@@ -3542,9 +3559,9 @@ load();
       if(!list){var e=document.createElement('span');e.textContent='Live completions will appear here';track.appendChild(e);}
       else list.forEach(function(t){
         var s=document.createElement('span');
-        s.textContent=(t.kind==='withdrawal'?'💸 '+(t.user||'A member')+' withdrew withdrawal $':'★ '+(t.user||'A member')+' completed '+(t.offer||'an offer')+' +$')+t.amount;
+        s.className='adminTickCard';
+        s.textContent=(t.kind==='withdrawal'?'💸 ':'🎁 ')+(t.user||'A member')+(t.country?' '+flag(t.country):'')+(t.kind==='withdrawal'?' withdrew ':' completed ✓ '+(t.offer||'an offer')+' · ')+'🪙 '+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'))+' · '+(t.kind==='withdrawal'?'$':'+$')+t.amount;
         track.appendChild(s);
-        var d=document.createElement('span');d.textContent='•';track.appendChild(d);
       });
     }
     track.style.animationDuration=Math.max(18,(list?list.length:1)*7)+'s';
@@ -3585,7 +3602,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v33.css" || url.pathname === "/assets/gc-v33.js") {
+    if (url.pathname === "/assets/gc-v34.css" || url.pathname === "/assets/gc-v34.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
