@@ -379,6 +379,7 @@ check("admin page at /admin promoter design + link copy", r.status === 200 && ht
 check("GiftCash one word, no space, in landing + admin titles", html.includes('<span class="wordmark">Gift<span>Cash</span></span> Admin') && !html.includes("Gift Cash"));
 check("admin script quote-safe (no broken inline onclick)", !html.includes('onclick="copyUserLink(') && html.includes("data-copy-user") && html.includes("data-del-user"));
 check("admin never blank: visible loading card + retry + noscript", html.includes('<div class="card" id="loadingCard">') && html.includes("Loading admin") && html.includes('id="retryBtn"') && html.includes("<noscript>") && html.includes("Could not load admin"));
+{ const m = html.match(/<script>([\s\S]*?)<\/script>/); let ok = false; try { new Function(m[1]); ok = true; } catch (e) { console.log("admin script parse error:", e.message); } check("admin inline script parses (no syntax error trapping Loading)", ok && !html.includes('onclick="')); }
 r = await worker.fetch(req("/nope"), env, ctx);
 check("unknown path 404", r.status === 404);
 // offer link: invalid rejected, https with {s1} saved, landing button carries s1

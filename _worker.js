@@ -2851,19 +2851,27 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 </div></div>
 <script>
 const $=id=>document.getElementById(id);
-async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
+async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
 function show(id){['loadingCard','setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
 async function load(){
-  show('loadingCard');$('loadingTitle').textContent='Loading admin…';$('loadingMsg').textContent='Checking your login, one moment.';$('retryBtn').classList.add('hidden');
-  let s;
-  try{s=await api('/api/state')}catch(e){
+  // Instant: lightweight session check first — login form shows immediately,
+  // heavy dashboard data loads after, never blocking on a loading card.
+  let sess;
+  try{sess=await api('/api/admin-session')}catch(e){
     show('loadingCard');$('loadingTitle').textContent='Could not load admin';
     $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span><br>If this keeps happening, open <b>www.giftcash.fun/admin</b> instead.';
     $('retryBtn').classList.remove('hidden');return;
   }
-  if(!s.setup_done){show('setupCard');return}
-  if(!s.authed){show('loginCard');return}
+  if(!sess.setup_done){show('setupCard');return}
+  if(!sess.authed){show('loginCard');return}
   show('dash');
+  let s;
+  try{s=await api('/api/state')}catch(e){
+    $('loadingTitle').textContent='Could not load data';
+    $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>';
+    $('retryBtn').classList.remove('hidden');show('loadingCard');return;
+  }
+  if(!s.authed){show('loginCard');return}
   $('statPromoters').textContent=(s.users||[]).length;
   $('statLeads').textContent=s.total_leads||0;
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
@@ -3094,8 +3102,9 @@ function renderPresence(list){
   pages.shield.insertBefore(shCard,pages.shield.children[2]||null);
   // Telegram save/test row
   const tg=pages.telegram.querySelector('.card');
-  if(tg)tg.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button><button type="button" class="secondary" onclick="document.getElementById(\'testBtn\').click()">Send test message</button></div>');
+  if(tg)tg.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button><button type="button" class="secondary testAllBtn">Send test message</button></div>');
   document.querySelectorAll('.saveAllBtn').forEach(b=>b.addEventListener('click',()=>$('saveBtn').click()));
+  document.querySelectorAll('.testAllBtn').forEach(b=>b.addEventListener('click',()=>$('testBtn').click()));
   function showPage(k){Object.keys(pages).forEach(x=>pages[x].classList.toggle('on',x===k));
     document.querySelectorAll('#adminNav button').forEach(b=>b.classList.toggle('on',b.dataset.nav===k));
     try{localStorage.setItem('gc_admin_page',k);}catch(e){}window.scrollTo({top:0});}
@@ -3149,10 +3158,10 @@ async function handleFetch(request, env, ctx) {
       } });
     }
     if (url.pathname === "/admin" || url.pathname === "/login") {
-      // Admin shell holds no data (API calls load it) — short browser cache.
+      // Admin shell: never cache — a stale shell must not trap the phone.
       return new Response(PAGE, { headers: {
         "content-type": "text/html; charset=utf-8",
-        "cache-control": "public, max-age=60, stale-while-revalidate=600",
+        "cache-control": "no-store",
         "x-content-type-options": "nosniff", "x-frame-options": "DENY", "referrer-policy": "origin",
         "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://static.cloudflareinsights.com; connect-src 'self' https://cloudflareinsights.com; img-src https: data:; base-uri 'none'; form-action 'self'",
       } });
@@ -3599,6 +3608,12 @@ async function handleFetch(request, env, ctx) {
       return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount });
     }
 
+    if (url.pathname === "/api/admin-session" && request.method === "GET") {
+      const pwHash = await getSetting(db, "pw_hash");
+      if (!pwHash) return json({ setup_done: false, authed: false });
+      return json({ setup_done: true, authed: await isAuthed(request, db) });
+    }
+
     if (url.pathname === "/api/state" && request.method === "GET") {
       const pwHash = await getSetting(db, "pw_hash");
       if (!pwHash) return json({ setup_done: false, authed: false });
@@ -3610,8 +3625,7 @@ async function handleFetch(request, env, ctx) {
          FROM leads ORDER BY created_at DESC LIMIT 100`
       ).all();
       // Full lead detail for admin: promoter, named link, split, click timeline.
-      const leadDetails = [];
-      for (const l of results || []) {
+      const leadDetails = await Promise.all((results || []).map(async (l) => {
         const sp = await splitForRow(db, l);
         const linkName = sp.promo ? (sp.promo.name || "") : "";
         let clickAt = null, clickOffer = "";
@@ -3621,7 +3635,7 @@ async function handleFetch(request, env, ctx) {
           ).bind(l.visitor_key, Number(l.created_at) || Date.now()).first().catch(() => null);
           if (ck) { clickAt = Number(ck.created_at) || null; clickOffer = cap(ck.offer_name || "", 120); }
         }
-        leadDetails.push({
+        return {
           lead_id: l.lead_id, offer_id: l.offer_id || "", offer_name: l.offer_name || "",
           payout: l.payout || "0", country_code: l.country_code || "",
           promoter: sp.user ? sp.user.username : (l.s1 || "Admin"), s1: l.s1 || "",
@@ -3634,8 +3648,8 @@ async function handleFetch(request, env, ctx) {
           telegram_status: l.telegram_status || "", created_at: Number(l.created_at) || 0,
           click_at: clickAt, click_offer: clickOffer,
           minutes_click_to_lead: clickAt ? Math.max(0, Math.round(((Number(l.created_at) || 0) - clickAt) / 60000)) : null,
-        });
-      }
+        };
+      }));
       const shieldLogRes = await db.prepare(
         `SELECT ip_hash, visitor_key, score, verdict, reasons, created_at FROM shield_attempts ORDER BY created_at DESC LIMIT 30`
       ).all().catch(() => ({ results: [] }));
@@ -3662,18 +3676,16 @@ async function handleFetch(request, env, ctx) {
         `SELECT id,username,amount,ltc_address,status,created_at,decided_at,ltc_rate,ltc_amount,coins FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
       ).all().catch(() => ({ results: [] }));
       const withdrawals = wdRes.results || [];
-      const users = [];
-      for (const u of usersRes.results || []) {
-        const b = await promoterStats(db, u.username);
-        const pl = await latestPromoLink(db, String(u.username).toLowerCase());
-        users.push({
+      const users = await Promise.all((usersRes.results || []).map(async (u) => {
+        const [b, pl] = await Promise.all([promoterStats(db, u.username), latestPromoLink(db, String(u.username).toLowerCase())]);
+        return {
           username: u.username, cut_percent: u.cut_percent, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
           earned: b.earned, balance: b.balance, pending: b.pending, own_earned: b.ownEarned, promote_earned: b.promoteEarned, own_leads: b.ownLeads, promote_leads: b.promoteLeads,
-        });
-      }
+        };
+      }));
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
