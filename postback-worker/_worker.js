@@ -79,6 +79,7 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS shield_passes (
       token_hash TEXT PRIMARY KEY, click_token TEXT NOT NULL, ip_hash TEXT, ua_hash TEXT,
       fp_hash TEXT, exp INTEGER NOT NULL, used_at INTEGER, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS presence (k TEXT PRIMARY KEY, kind TEXT, username TEXT, country TEXT, device TEXT, page TEXT, last_seen INTEGER NOT NULL)`),
     db.prepare(`CREATE TABLE IF NOT EXISTS shield_attempts (
       id INTEGER PRIMARY KEY AUTOINCREMENT, ip_hash TEXT, fp_hash TEXT, created_at INTEGER NOT NULL)`),
   ]);
@@ -101,6 +102,12 @@ async function ensureAccountColumns(db) {
   // One pending cashout per identity — atomic double-cashout guard.
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_one_pending ON withdrawals(username_lower) WHERE status='pending'`).run(); } catch {}
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS promo_links_short_code ON promo_links(short_code) WHERE short_code IS NOT NULL`).run(); } catch {}
+}
+function deviceOf(ua){ua=String(ua||"");if(/iPhone/i.test(ua))return "iPhone";if(/iPad/i.test(ua))return "iPad";if(/Android/i.test(ua))return /Mobile/i.test(ua)?"Android phone":"Android tablet";if(/Windows/i.test(ua))return "Windows PC";if(/Macintosh/i.test(ua))return "Mac";if(/Linux/i.test(ua))return "Linux PC";return "Device";}
+async function recordPresence(db,k,kind,username,country,device,page){
+  try{await db.prepare(`INSERT INTO presence(k,kind,username,country,device,page,last_seen) VALUES(?,?,?,?,?,?,?)
+    ON CONFLICT(k) DO UPDATE SET kind=excluded.kind,username=excluded.username,country=excluded.country,device=excluded.device,page=excluded.page,last_seen=excluded.last_seen`)
+    .bind(k,kind,username||"",country||"",device||"",page||"",Date.now()).run();}catch{}
 }
 async function promoterFromCookie(request, db) {
   const cookie = request.headers.get("cookie") || "";
@@ -1536,7 +1543,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v26.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v27.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2190,7 +2197,8 @@ function setBalance(b,pending,coins,canCashout){
     btn.disabled=!can;btn.setAttribute('aria-disabled',can?'false':'true');btn.textContent='Cash Out →';}
   if(typeof loadPromoRate==='function')loadPromoRate();
   var sub=document.getElementById('balanceSub');
-  if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
+  if(sub&&pc&&pc.dataset.mainLink)sub.textContent='⭐ The promoter pays you manually.';
+  else if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
 }
 function loadCashRate(){
   var rateEl=document.getElementById('cashRate'),recEl=document.getElementById('cashReceive'),note=document.getElementById('cashNote');
@@ -2365,14 +2373,15 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const coins = Math.max(0, Number(progress.coins) || 0);
     const earnedCoins = Math.max(coins, Number(progress.earnedCoins) || 0);
     const locked = !ownPage && done >= maxOffers;
+    const mainLinkVisitor = visitorMode && promoKind === "own";
     const canCashout = ownPage ? Number(progress.balance) > 0 : !!progress.canCashout;
     const coinPct = minCoins > 0 ? Math.min(100, Math.round(earnedCoins / minCoins * 100)) : 100;
     progressCard = `${ownPage ? `<nav class="promoTabs" id="promoTabs" aria-label="Promoter sections">
 <button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
-</nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
+</nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-main-link="${mainLinkVisitor ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>${ownPage ? "" : `<div class="balanceCoins" id="balanceCoins">${coins.toLocaleString("en-US")} coins · 1000 coins = $1</div>`}
-<div class="balanceSub" id="balanceSub">${Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
-${ownPage ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
+<div class="balanceSub" id="balanceSub">${mainLinkVisitor ? "⭐ The promoter pays you manually." : Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
+${ownPage || mainLinkVisitor ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
 ${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
 ${ownPage
   ? `<button type="button" class="accountBtn ghost" id="logoutBtn2">Logout (${escHtml(account.username)})</button>`
@@ -2413,7 +2422,7 @@ ${ownPage ? `<div id="overviewBox">
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
 <div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
-<div class="progressNote">No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready.</div>`}
+<div class="progressNote">${mainLinkVisitor ? "No account needed. Complete offers here — the promoter pays you manually." : "No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready."}</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your account, payout address and password.</p></div>
 <div class="infoRows"><div class="infoRow"><span>Promoter</span><b>${escHtml(account.username)}</b></div><div class="infoRow"><span>Member since</span><b>${account.created_at ? new Date(account.created_at).toISOString().slice(0,10) : "—"}</b></div><div class="infoRow"><span>Balance</span><b>$${bal}</b></div><div class="infoRow"><span>Total leads</span><b>${Number(progress.totalLeads)||0}</b></div><div class="infoRow"><span>Total income</span><b>$${money(progress.earned).toFixed(2)}</b></div><div class="infoRow"><span>Promote links</span><b>${promoLinks.length}/5</b></div></div>
@@ -2483,8 +2492,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v26.css">
-<link rel="preload" as="script" href="/assets/gc-v26.js">
+<link rel="stylesheet" href="/assets/gc-v27.css">
+<link rel="preload" as="script" href="/assets/gc-v27.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${gate || ownPage ? "" : tickerHtml}
@@ -2556,7 +2565,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v26.js" defer></script>
+<script src="/assets/gc-v27.js" defer></script>
 </body></html>`;
 }
 
@@ -2653,7 +2662,14 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 .leadRow.open .leadDetail{display:block}
 .pill{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11.5px;font-weight:800;white-space:nowrap}
 .pill.ok{background:#14532d;color:#bbf7d0}.pill.bad{background:#7f1d1d;color:#fecaca}.pill.warn{background:#713f12;color:#fde68a}
-@media(max-width:680px){.wrap{padding:16px 12px 44px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
+.wrap{max-width:1320px}.adminShell{display:flex;gap:18px;align-items:flex-start}.adminMain{flex:1;min-width:0}
+.adminNav{flex-direction:column;overflow:visible;position:sticky;top:14px;width:212px;flex:0 0 212px;padding:10px;border:1px solid var(--line);border-radius:18px;background:var(--card)}
+.adminNav button{display:flex;align-items:center;gap:10px;width:100%;margin:0;padding:11px 13px;border-radius:12px;background:transparent;color:var(--text);font-size:14px;text-align:left;box-shadow:none}
+.adminNav button.on{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#171200}
+.adminPage{display:none}.adminPage.on{display:block}.pageTitle{font-size:21px;margin:6px 2px 2px}.pageSub{color:var(--muted);font-size:13.5px;margin:0 2px 8px}
+.onlineRow{display:flex;justify-content:space-between;gap:10px;padding:10px 4px;border-bottom:1px solid var(--line);font-size:14px}.onlineRow small{color:var(--muted);display:block;margin-top:2px}
+@media(max-width:899px){.adminShell{display:block}.adminNav{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:auto;flex-direction:row;overflow-x:auto;border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}.adminNav button{flex:0 0 auto;width:auto;flex-direction:column;gap:2px;padding:7px 11px;font-size:17px}.adminNav button span{font-size:10px;font-weight:800}.wrap{padding-bottom:96px}}
+@media(max-width:680px){.wrap{padding:16px 12px 96px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
 <div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
@@ -2661,9 +2677,18 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 <button type="button" class="themeBtn secondary" id="themeBtn" aria-label="Light / dark mode" title="Light / dark mode">☀️</button>
 </header>
-<nav class="adminNav" id="adminNav">
-<a href="#sec-overview">Overview</a><a href="#sec-postback">Postback</a><a href="#sec-offers">Offers &amp; Visitor</a><a href="#sec-promoters">Promoters</a><a href="#sec-telegram">Telegram &amp; Cut</a><a href="#sec-withdrawals">Withdrawals</a><a href="#sec-leads">Leads</a><a href="#sec-shield">Shield</a>
-</nav>
+<div class="adminShell"><nav class="adminNav" id="adminNav" aria-label="Admin sections">
+<button type="button" data-nav="dashboard" class="on">🏠<span>Dashboard</span></button>
+<button type="button" data-nav="promoters">👥<span>Promoters</span></button>
+<button type="button" data-nav="visitors">👀<span>Visitors</span></button>
+<button type="button" data-nav="leads">🎯<span>Leads</span></button>
+<button type="button" data-nav="payments">💸<span>Payments</span></button>
+<button type="button" data-nav="cut">✂️<span>Cut / Ratio</span></button>
+<button type="button" data-nav="telegram">✈️<span>Telegram Bot</span></button>
+<button type="button" data-nav="shield">🛡️<span>Shield</span></button>
+<button type="button" data-nav="offers">🎁<span>Offers</span></button>
+<button type="button" data-nav="postback">🔗<span>Postback</span></button>
+</nav><div class="adminMain">
 
 <noscript><div class="card"><h2>JavaScript is off</h2><div class="sub">Turn JavaScript on in your browser to open the GiftCash admin.</div></div></noscript>
 <div class="card" id="loadingCard">
@@ -2823,26 +2848,35 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <div class="row"><button id="logoutBtn" class="secondary">Logout</button></div>
   </div>
 </div>
-</div>
+</div></div>
 <script>
 const $=id=>document.getElementById(id);
-async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),15000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
+async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
 function show(id){['loadingCard','setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
 async function load(){
-  show('loadingCard');$('loadingTitle').textContent='Loading admin…';$('loadingMsg').textContent='Checking your login, one moment.';$('retryBtn').classList.add('hidden');
-  let s;
-  try{s=await api('/api/state')}catch(e){
+  // Instant: lightweight session check first — login form shows immediately,
+  // heavy dashboard data loads after, never blocking on a loading card.
+  let sess;
+  try{sess=await api('/api/admin-session')}catch(e){
     show('loadingCard');$('loadingTitle').textContent='Could not load admin';
     $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span><br>If this keeps happening, open <b>www.giftcash.fun/admin</b> instead.';
     $('retryBtn').classList.remove('hidden');return;
   }
-  if(!s.setup_done){show('setupCard');return}
-  if(!s.authed){show('loginCard');return}
+  if(!sess.setup_done){show('setupCard');return}
+  if(!sess.authed){show('loginCard');return}
   show('dash');
+  let s;
+  try{s=await api('/api/state')}catch(e){
+    $('loadingTitle').textContent='Could not load data';
+    $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>';
+    $('retryBtn').classList.remove('hidden');show('loadingCard');return;
+  }
+  if(!s.authed){show('loginCard');return}
   $('statPromoters').textContent=(s.users||[]).length;
   $('statLeads').textContent=s.total_leads||0;
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
   $('statCashouts').textContent=s.pending_withdrawals||0;
+  renderPresence(s.presence||[]);
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
   $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
@@ -3012,6 +3046,71 @@ $('loginEye').onclick=()=>{const i=$('loginPw');const show=i.type==='password';i
 $('loginPw').addEventListener('keydown',e=>{if(e.key==='Enter')$('loginBtn').click()});
 $('setupPw2').addEventListener('keydown',e=>{if(e.key==='Enter')$('setupBtn').click()});
 try{if(localStorage.getItem('gc_admin_theme')==='light')document.documentElement.classList.add('light');}catch(e){}
+function flagOf(cc){cc=String(cc||'').toUpperCase();if(!/^[A-Z]{2}$/.test(cc))return '🌍';return String.fromCodePoint(...[...cc].map(c=>127397+c.charCodeAt(0)));}
+function ago(ts){const m=Math.max(0,Math.round((Date.now()-ts)/60000));return m<1?'just now':m+' min ago';}
+function presenceRows(list){return list.length?list.map(r=>'<div class="onlineRow"><div><b>'+(Date.now()-r.last_seen<5*60*1000?'🟢 ':'⚪ ')+esc(r.kind==='promoter'?r.username:'Visitor'+(r.username?' via '+r.username:''))+'</b><small>'+esc(r.page||'')+' · '+ago(r.last_seen)+'</small></div><div style="text-align:right">'+flagOf(r.country)+' '+esc(r.country||'')+'<small>'+esc(r.device||'')+'</small></div></div>').join(''):'<span class="sub">No one seen in the last 30 minutes yet.</span>';}
+function renderPresence(list){
+  const online=list.filter(r=>Date.now()-r.last_seen<5*60*1000);
+  const oc=$('onlineCount');if(oc)oc.textContent=online.length;
+  const ol=$('onlineList');if(ol)ol.innerHTML=presenceRows(list.slice(0,20));
+  const vl=$('visitorsList');if(vl)vl.innerHTML=presenceRows(list);
+  const vc=$('visitorsCount');if(vc)vc.textContent=list.length+' seen in last 30 min · '+online.length+' online now';
+}
+(function buildAdminPages(){
+  const dash=$('dash');if(!dash||dash.dataset.paged)return;dash.dataset.paged='1';
+  const titles={dashboard:['🏠 Dashboard','Online now, totals and latest activity.'],promoters:['👥 Promoters','Promoter accounts, cut % and links.'],visitors:['👀 Visitors','Who came, from where, on which device.'],leads:['🎯 Leads','Every completed offer, full detail.'],payments:['💸 Payments / Withdrawals','Cash Out requests — mark paid or reject.'],cut:['✂️ Cut / Ratio','Admin cut and visitor rules.'],telegram:['✈️ Telegram Bot','Bot token, chat and channel control.'],shield:['🛡️ Shield','Risk settings and Shield log.'],offers:['🎁 Offers','AdBlue API, offer display and country explore.'],postback:['🔗 Postback','Paste this URL in your network.']};
+  const pages={};
+  Object.keys(titles).forEach(k=>{const d=document.createElement('section');d.className='adminPage';d.id='page-'+k;d.innerHTML='<h2 class="pageTitle">'+titles[k][0]+'</h2><p class="pageSub">'+titles[k][1]+'</p>';pages[k]=d;dash.appendChild(d);});
+  const kids=[...dash.children].filter(el=>!el.classList.contains('adminPage'));
+  let cur='dashboard';
+  kids.forEach(el=>{
+    if(el.id==='sec-overview')cur='dashboard';
+    else if(el.id==='sec-postback')cur='postback';
+    else if(el.id==='sec-offers'||el.id==='exploreCard')cur='offers';
+    else if(el.id==='sec-promoters')cur='promoters';
+    else if(el.querySelector&&el.querySelector('#users'))cur='promoters';
+    else if(el.querySelector&&el.querySelector('#botToken'))cur='telegram';
+    else if(el.querySelector&&el.querySelector('#withdrawals'))cur='payments';
+    else if(el.querySelector&&el.querySelector('#leads'))cur='leads';
+    else if(el.querySelector&&el.querySelector('#shieldLog'))cur='shield';
+    pages[cur].appendChild(el);
+  });
+  // Dashboard online card
+  const oc=document.createElement('div');oc.className='card';
+  oc.innerHTML='<div class="cardHead"><h2>🟢 Online now — <span id="onlineCount">0</span></h2></div><div class="sub">Active in the last 5 minutes. List shows last 30 minutes with country and device.</div><div id="onlineList"><span class="sub">Loading…</span></div>';
+  pages.dashboard.appendChild(oc);
+  // Visitors page
+  const vc=document.createElement('div');vc.className='card';
+  vc.innerHTML='<div class="cardHead"><h2>👀 Visitors &amp; promoters seen</h2></div><div class="sub" id="visitorsCount"></div><div id="visitorsList"><span class="sub">Loading…</span></div>';
+  pages.visitors.appendChild(vc);
+  // Cut page: move cut field out of telegram card
+  const cutCard=document.createElement('div');cutCard.className='card';
+  cutCard.innerHTML='<div class="cardHead"><h2>✂️ Default Admin Cut %</h2></div>';
+  const cutInput=$('cutPercent');
+  if(cutInput){const lbl=cutInput.previousElementSibling;const note=cutInput.nextElementSibling;
+    if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(cutInput);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
+  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">My Link is always 100% to the promoter — no Admin cut. Promote links: promoter sets their own cut, visitor gets the rest. Per-promoter cut is in Promoters page.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  pages.cut.appendChild(cutCard);
+  // Shield settings move out of offers card
+  const shCard=document.createElement('div');shCard.className='card';
+  shCard.innerHTML='<div class="cardHead"><h2>🛡️ Bullet Shield settings</h2></div>';
+  ['shieldTzBlock','shieldWarnScore','shieldBlockScore'].forEach(id=>{const el=$(id);if(!el)return;
+    const lbl=el.closest('label')||el.previousElementSibling;const note=el.nextElementSibling;
+    if(lbl&&lbl!==el)shCard.appendChild(lbl);if(el.parentNode!==shCard)shCard.appendChild(el);
+    if(note&&note.classList&&note.classList.contains('sub'))shCard.appendChild(note);});
+  shCard.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  pages.shield.insertBefore(shCard,pages.shield.children[2]||null);
+  // Telegram save/test row
+  const tg=pages.telegram.querySelector('.card');
+  if(tg)tg.insertAdjacentHTML('beforeend','<div class="row"><button type="button" class="saveAllBtn">Save settings</button><button type="button" class="secondary" onclick="document.getElementById(\'testBtn\').click()">Send test message</button></div>');
+  document.querySelectorAll('.saveAllBtn').forEach(b=>b.addEventListener('click',()=>$('saveBtn').click()));
+  function showPage(k){Object.keys(pages).forEach(x=>pages[x].classList.toggle('on',x===k));
+    document.querySelectorAll('#adminNav button').forEach(b=>b.classList.toggle('on',b.dataset.nav===k));
+    try{localStorage.setItem('gc_admin_page',k);}catch(e){}window.scrollTo({top:0});}
+  document.querySelectorAll('#adminNav button').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.nav)));
+  let start='dashboard';try{start=localStorage.getItem('gc_admin_page')||'dashboard';}catch(e){}
+  showPage(pages[start]?start:'dashboard');
+})();
 function syncThemeBtn(){$('themeBtn').textContent=document.documentElement.classList.contains('light')?'🌙':'☀️';}
 syncThemeBtn();
 $('themeBtn').onclick=()=>{const light=document.documentElement.classList.toggle('light');try{localStorage.setItem('gc_admin_theme',light?'light':'dark');}catch(e){}syncThemeBtn();};
@@ -3049,7 +3148,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v26.css" || url.pathname === "/assets/gc-v26.js") {
+    if (url.pathname === "/assets/gc-v27.css" || url.pathname === "/assets/gc-v27.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3422,6 +3521,7 @@ async function handleFetch(request, env, ctx) {
         // balance is tied to this browser's visitor cookie.
         const promo = await promoFromToken(db, pTok);
         if (!promo) return json({ error: "This promoted link is not valid" }, 400);
+        if (promo.kind === "own") return json({ error: "The promoter pays you manually on this link." }, 400);
         const vcm = (request.headers.get("cookie") || "").match(/(?:^|;\s*)gc_visitor=([a-f0-9]{12})/);
         const bodyVid = /^[a-f0-9]{12}$/.test(String(body.visitor_id || "")) ? String(body.visitor_id) : "";
         const vid12 = vcm ? vcm[1] : bodyVid;
@@ -3507,6 +3607,12 @@ async function handleFetch(request, env, ctx) {
       return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount });
     }
 
+    if (url.pathname === "/api/admin-session" && request.method === "GET") {
+      const pwHash = await getSetting(db, "pw_hash");
+      if (!pwHash) return json({ setup_done: false, authed: false });
+      return json({ setup_done: true, authed: await isAuthed(request, db) });
+    }
+
     if (url.pathname === "/api/state" && request.method === "GET") {
       const pwHash = await getSetting(db, "pw_hash");
       if (!pwHash) return json({ setup_done: false, authed: false });
@@ -3518,8 +3624,7 @@ async function handleFetch(request, env, ctx) {
          FROM leads ORDER BY created_at DESC LIMIT 100`
       ).all();
       // Full lead detail for admin: promoter, named link, split, click timeline.
-      const leadDetails = [];
-      for (const l of results || []) {
+      const leadDetails = await Promise.all((results || []).map(async (l) => {
         const sp = await splitForRow(db, l);
         const linkName = sp.promo ? (sp.promo.name || "") : "";
         let clickAt = null, clickOffer = "";
@@ -3529,7 +3634,7 @@ async function handleFetch(request, env, ctx) {
           ).bind(l.visitor_key, Number(l.created_at) || Date.now()).first().catch(() => null);
           if (ck) { clickAt = Number(ck.created_at) || null; clickOffer = cap(ck.offer_name || "", 120); }
         }
-        leadDetails.push({
+        return {
           lead_id: l.lead_id, offer_id: l.offer_id || "", offer_name: l.offer_name || "",
           payout: l.payout || "0", country_code: l.country_code || "",
           promoter: sp.user ? sp.user.username : (l.s1 || "Admin"), s1: l.s1 || "",
@@ -3542,8 +3647,8 @@ async function handleFetch(request, env, ctx) {
           telegram_status: l.telegram_status || "", created_at: Number(l.created_at) || 0,
           click_at: clickAt, click_offer: clickOffer,
           minutes_click_to_lead: clickAt ? Math.max(0, Math.round(((Number(l.created_at) || 0) - clickAt) / 60000)) : null,
-        });
-      }
+        };
+      }));
       const shieldLogRes = await db.prepare(
         `SELECT ip_hash, visitor_key, score, verdict, reasons, created_at FROM shield_attempts ORDER BY created_at DESC LIMIT 30`
       ).all().catch(() => ({ results: [] }));
@@ -3553,6 +3658,8 @@ async function handleFetch(request, env, ctx) {
         verdict: r.verdict || "-", reasons: r.reasons || "", created_at: Number(r.created_at) || 0,
       }));
       const shieldCfgState = await shieldSettings(db);
+      const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
+      const presence = presRes.results||[];
       const usersRes = await db.prepare(
         `SELECT username, cut_percent, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
@@ -3568,18 +3675,16 @@ async function handleFetch(request, env, ctx) {
         `SELECT id,username,amount,ltc_address,status,created_at,decided_at,ltc_rate,ltc_amount,coins FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
       ).all().catch(() => ({ results: [] }));
       const withdrawals = wdRes.results || [];
-      const users = [];
-      for (const u of usersRes.results || []) {
-        const b = await promoterStats(db, u.username);
-        const pl = await latestPromoLink(db, String(u.username).toLowerCase());
-        users.push({
+      const users = await Promise.all((usersRes.results || []).map(async (u) => {
+        const [b, pl] = await Promise.all([promoterStats(db, u.username), latestPromoLink(db, String(u.username).toLowerCase())]);
+        return {
           username: u.username, cut_percent: u.cut_percent, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
           earned: b.earned, balance: b.balance, pending: b.pending, own_earned: b.ownEarned, promote_earned: b.promoteEarned, own_leads: b.ownLeads, promote_leads: b.promoteLeads,
-        });
-      }
+        };
+      }));
       return json({
         setup_done: true, authed: true,
         bot_token_set: !!(await getSetting(db, "bot_token")),
@@ -3608,6 +3713,7 @@ async function handleFetch(request, env, ctx) {
         shield_tz_block: shieldCfgState.tzBlock,
         shield_warn_score: shieldCfgState.warnScore,
         shield_block_score: shieldCfgState.blockScore,
+        presence,
       });
     }
 
@@ -3835,6 +3941,11 @@ async function handleFetch(request, env, ctx) {
       const identityKey = visitorMode ? `p:${promo.token}:${visitorId}`
         : ownPage ? null : (s1 ? `s:${s1.toLowerCase()}:${visitorId}` : `d:${visitorId}`);
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+      const presP = recordPresence(db, ownPage ? "promoter:"+account.username_lower : "visitor:"+visitorId,
+        ownPage ? "promoter" : "visitor", ownPage ? account.username : (visitorMode ? promo.username : ""),
+        visitorCountry, deviceOf(request.headers.get("user-agent")),
+        ownPage ? "Promoter dashboard" : visitorMode ? (promo.kind==="own" ? "My Link offers" : "Promote link offers") : gate ? "Gate" : "Offers");
+      if (ctx && ctx.waitUntil) ctx.waitUntil(presP); else await presP;
       if (gate) {
         // Direct visitor: no offers/balance/ticker queries at all.
         const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
