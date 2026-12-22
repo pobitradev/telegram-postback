@@ -258,22 +258,42 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
   // never show a placeholder like {source} in Telegram.
   const src = String(l.source || "").trim();
   const realSource = src && !/^[{[%<].*[}%>\]]$/.test(src) && !/^(undefined|null|none|n\/a)$/i.test(src) ? src : "";
+  // Telegram ALWAYS leads with the FULL gross payout (Pobitra,
+  // 2026-12-22): the 30% pool is only a split line below, never the
+  // headline amount. $2.40 lead -> Payout $2.40, Admin keeps 70%
+  // $1.68, promoter pool 30% $0.72.
+  const gross = Math.max(0, Number(l.payout) || 0);
+  const tied = !!(split && split.tied);
   const lines = [
     `🎉 <b>New Lead!</b>` + (realSource ? ` (${escHtml(realSource)})` : ""),
     ``,
-    `💰 <b>Payout:</b> $${escHtml(displayPayout(l.payout, cutPercent))}`,
+    `💰 <b>Payout (full):</b> $${gross.toFixed(2)}`,
   ];
-  if (split && split.promo && split.kind === "own") {
-    // My Link: promoter keeps the whole Admin pool (default 30% of
-    // gross) and pays their visitor manually — not "100% margin",
-    // and no $0.00 visitor line.
-    lines.push(`🤝 <b>Promoter keeps (${split.poolPercent}% pool):</b> $${split.promoterShare.toFixed(2)}`);
-    lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
-  } else if (split && split.promo) {
-    lines.push(`🤝 <b>Promoter keeps (${split.margin}% margin):</b> $${split.promoterShare.toFixed(2)}`);
-    lines.push(`🎁 <b>Visitor gets:</b> $${split.visitorShare.toFixed(2)}`);
+  if (tied) {
+    const adminPercent = Math.max(0, 100 - split.poolPercent);
+    lines.push(`👑 <b>Admin keeps (${adminPercent}%):</b> $${(split.adminShare ?? (gross - split.pool)).toFixed(2)}`);
+    lines.push(`✂️ <b>Promoter pool (${split.poolPercent}%):</b> $${split.pool.toFixed(2)}`);
+    if (split.kind === "own") {
+      // My Link: promoter keeps the whole pool and pays their visitor
+      // manually — not "100% margin", and no $0.00 visitor line.
+      lines.push(`🤝 <b>Promoter keeps (whole pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
+    } else if (split.promo) {
+      lines.push(`🤝 <b>Promoter keeps (${split.margin}% of pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🎁 <b>Visitor gets:</b> $${split.visitorShare.toFixed(2)}`);
+    } else {
+      // Plain s1 lead of a registered promoter: whole pool is theirs.
+      lines.push(`🤝 <b>Promoter keeps (whole pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
+    }
+  } else {
+    // No GiftCash promo link and s1 is not a registered promoter:
+    // Admin completed it via another locker/source. Full amount is
+    // Admin's — no 30% cut, no promoter pool, nobody credited.
+    lines.push(`👑 <b>Admin / direct source (full, no GiftCash cut):</b> $${gross.toFixed(2)}`);
   }
-  lines.push(`👤 <b>User:</b> ${escHtml(user ? user.username : (l.s1 || "Admin"))}`);
+  lines.push(`👤 <b>User:</b> ${escHtml(tied && user ? user.username : "Admin")}`);
+  if (!tied && l.s1) lines.push(`🏷️ <b>Source s1:</b> ${escHtml(l.s1)} (not a GiftCash promoter)`);
   const ci = countryInfo(l.country_code);
   const clean = (v) => { const t = String(v || "").trim();
     return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
@@ -286,7 +306,9 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
   );
   if (clean(l.ip)) lines.push(`🌐 <b>IP:</b> <code>${escHtml(clean(l.ip))}</code>`);
   if (device || osBrowser) lines.push(`📱 <b>Device:</b> ${escHtml([device, osBrowser].filter(Boolean).join(" · "))}`);
-  if (split && split.promo) lines.push(`🔗 <b>Link:</b> ${split.kind === "own" ? "⭐ My Link (direct)" : "Promote link"}`);
+  if (tied && split.promo) lines.push(`🔗 <b>Link:</b> ${split.kind === "own" ? "⭐ My Link (direct)" : "Promote link"}`);
+  else if (tied) lines.push(`🔗 <b>Link:</b> Direct s1 link`);
+  else lines.push(`🔗 <b>Link:</b> Admin / other source (outside GiftCash)`);
   if (l.s2 && !/^gc1_/.test(l.s2)) lines.push(`🏷️ <b>s2:</b> ${escHtml(l.s2)}`);
   lines.push(`🧾 <b>Lead ID:</b> ${escHtml(l.lead_id)}`);
   lines.push(`🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`);
@@ -403,19 +425,26 @@ async function splitForLead(db, payout, s1, s2) {
     user = await db.prepare(`SELECT username, cut_percent, cut_override FROM users WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).first().catch(() => null);
   const poolPercent = await poolPercentFor(db, user);
-  const kind = promo && promo.kind === "own" ? "own" : "promote";
+  // Tied = arrived through a GiftCash promo/My Link, or s1 is a
+  // registered promoter. Anything else (empty s1, or another
+  // locker/source id Admin used outside GiftCash) is an Admin/direct
+  // lead: full payout is Admin's, NO cut, and no promoter/visitor
+  // balance is credited (Pobitra, 2026-12-22).
+  const tied = !!(promo || user);
+  const kind = !tied ? "admin" : promo && promo.kind === "own" ? "own" : "promote";
   // Admin cut % = pool % of gross, and that pool is the 100% base price
   // shown on My Link. My Link: promoter receives the full pool (margin
   // 100% of pool) and pays own users manually — never the full gross.
   // Promote links: pool split by promoter margin. Plain s1 lead (no promo
   // link): promoter owns the whole pool, visitor share 0 in GiftCash,
   // never pay the same pool to both.
-  const pool = gross * poolPercent / 100;
+  const pool = tied ? gross * poolPercent / 100 : 0;
   const margin = kind === "own" ? 100 : promo ? promo.margin_percent : 100;
   const r4 = (n) => Math.round(n * 10000) / 10000;
-  return { gross, poolPercent, pool: r4(pool), margin, kind,
-           promoterShare: r4(pool * margin / 100),
-           visitorShare: r4(pool * (100 - margin) / 100),
+  return { gross, poolPercent, pool: r4(pool), margin, kind, tied,
+           adminShare: r4(gross - pool),
+           promoterShare: tied ? r4(pool * margin / 100) : 0,
+           visitorShare: tied ? r4(pool * (100 - margin) / 100) : 0,
            promo, user };
 }
 // Snapshot split: shares frozen on the lead at postback time. Later cut/
@@ -423,12 +452,15 @@ async function splitForLead(db, payout, s1, s2) {
 async function splitForRow(db, row) {
   if (row && row.promoter_share !== null && row.promoter_share !== undefined &&
       row.visitor_share !== null && row.visitor_share !== undefined) {
-    const kind = row.kind_snapshot === "own" ? "own" : "promote";
+    const kind = row.kind_snapshot === "own" ? "own" : row.kind_snapshot === "admin" ? "admin" : "promote";
     const tok = promoTokenFromLead(row.s1, row.s2);
     const promo = tok ? await promoFromToken(db, tok) : null;
-    return { gross: Number(row.payout) || 0, pool: Number(row.pool_amount) || 0,
+    const gross = Number(row.payout) || 0, pool = Number(row.pool_amount) || 0;
+    return { gross, pool,
       promoterShare: Number(row.promoter_share) || 0,
       visitorShare: Number(row.visitor_share) || 0,
+      adminShare: Math.round((gross - pool) * 10000) / 10000,
+      tied: kind !== "admin",
       kind, margin: promo ? promo.margin_percent : kind === "own" ? 100 : null,
       promo: promo || (tok ? { kind, name: "" } : null),
       user: promo ? { username: promo.username } : null };
@@ -676,7 +708,10 @@ async function liveLeads(db) {
          WHERE status='paid' ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 12`
       ).all().catch(() => ({ results: [] })),
     ]);
-    const picked = (rows.results || []).filter(r => (r.username || r.s1 || "").trim());
+    // Only real GiftCash promoter leads in the public ticker: an
+    // Admin/other-source lead (s1 not a registered promoter, or kind
+    // admin) stays in Telegram + Admin only, like no-username leads.
+    const picked = (rows.results || []).filter(r => (r.username || "").trim() && r.kind_snapshot !== "admin");
     const splits = await Promise.all(picked.map((r) => splitForRow(db, r)));
     const out = [];
     picked.forEach((r, i) => {
@@ -4117,8 +4152,8 @@ async function handleFetch(request, env, ctx) {
         return {
           lead_id: l.lead_id, offer_id: l.offer_id || "", offer_name: l.offer_name || "",
           payout: l.payout || "0", country_code: l.country_code || "",
-          promoter: sp.user ? sp.user.username : (l.s1 || "Admin"), s1: l.s1 || "",
-          link_name: linkName, source: sp.promo ? (linkName ? "Link: " + linkName : "Promoted link") : (l.s1 ? "Direct s1 link" : "Admin/direct"),
+          promoter: sp.kind === "admin" ? "Admin" : sp.user ? sp.user.username : (l.s1 || "Admin"), s1: l.s1 || "",
+          link_name: linkName, source: sp.kind === "admin" ? "Admin / other source (full, no cut)" : sp.promo ? (linkName ? "Link: " + linkName : "Promoted link") : (l.s1 ? "Direct s1 link" : "Admin/direct"),
           margin_percent: sp.promo ? sp.margin : null,
           promoter_share: sp.promoterShare, visitor_share: sp.visitorShare,
           visitor_coins: coinsOf(sp.visitorShare),
