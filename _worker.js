@@ -85,7 +85,7 @@ async function initDb(db) {
   ]);
 }
 async function ensureAccountColumns(db) {
-  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50", "ltc_address TEXT", "binance_uid TEXT"]) {
+  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50", "ltc_address TEXT", "binance_uid TEXT", "cut_override REAL"]) {
     try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
@@ -116,11 +116,11 @@ async function promoterFromCookie(request, db) {
   const hash = await sha256hex(m[1]);
   const row = await db.prepare(`SELECT s.username_lower AS username_lower, s.exp AS exp,
       u.username AS username, u.cut_percent AS cut_percent, u.margin_percent AS margin_percent,
-      u.ltc_address AS ltc_address, u.binance_uid AS binance_uid, u.created_at AS created_at
+      u.ltc_address AS ltc_address, u.binance_uid AS binance_uid, u.created_at AS created_at, u.cut_override AS cut_override
     FROM promoter_sessions s JOIN users u ON u.username_lower = s.username_lower
     WHERE s.token_hash=?`).bind(hash).first().catch(() => null);
   if (!row || Date.now() > Number(row.exp)) return null;
-  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), ltc_address: row.ltc_address || "", binance_uid: row.binance_uid || "", created_at: Number(row.created_at) || 0 };
+  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), ltc_address: row.ltc_address || "", binance_uid: row.binance_uid || "", created_at: Number(row.created_at) || 0, cut_override: row.cut_override ?? null };
 }
 async function makePromoterSession(db, usernameLower) {
   const token = randToken(32);
@@ -217,6 +217,20 @@ function parseCutPercent(v) {
   const n = Number(v);
   if (!Number.isFinite(n) || n <= 0) return 0;
   return Math.min(n, 100);
+}
+// Cut model (Pobitra, 2026-12-22): ONE big Admin margin for everyone.
+// Default: Admin keeps 30%, promoter gets 70% of gross (the pool).
+// Stored cut_percent = promoter pool %; unset/0 = default 70, never 100.
+// A per-user cut_override (set in Admin user list) beats the global.
+const DEFAULT_PROMOTER_PERCENT = 70;
+function effectivePoolPercent(v) { return parseCutPercent(v) || DEFAULT_PROMOTER_PERCENT; }
+async function globalPoolPercent(db) {
+  return effectivePoolPercent(await getSetting(db, "cut_percent"));
+}
+async function poolPercentFor(db, user) {
+  if (user && user.cut_override !== null && user.cut_override !== undefined && user.cut_override !== "")
+    return effectivePoolPercent(user.cut_override);
+  return globalPoolPercent(db);
 }
 function displayPayout(payout, cutPercent) {
   const cut = parseCutPercent(cutPercent);
@@ -318,12 +332,12 @@ async function promoFromToken(db, token) {
   if (!/^[a-f0-9]{16}$/.test(String(token || ""))) return null;
   const row = await db.prepare(`SELECT p.token AS token, p.username_lower AS username_lower,
       p.margin_percent AS margin_percent, p.name AS name, p.kind AS kind,
-      u.username AS username, u.cut_percent AS cut_percent
+      u.username AS username, u.cut_percent AS cut_percent, u.cut_override AS cut_override
     FROM promo_links p JOIN users u ON u.username_lower = p.username_lower
     WHERE p.token=?`).bind(token).first().catch(() => null);
   if (!row) return null;
   return { token: row.token, username: row.username, username_lower: row.username_lower,
-           cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
+           cut_percent: row.cut_percent, cut_override: row.cut_override ?? null, margin_percent: parseMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
 }
 function promoTokenFromLead(s1, s2) {
   const a = String(s1 || "").match(/^gc_([a-f0-9]{16})$/);
@@ -353,11 +367,9 @@ async function splitForLead(db, payout, s1, s2) {
   const promo = token ? await promoFromToken(db, token) : null;
   let user = promo;
   if (!user && s1 && !token)
-    user = await db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
+    user = await db.prepare(`SELECT username, cut_percent, cut_override FROM users WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).first().catch(() => null);
-  let poolPercent = parseCutPercent(await getSetting(db, "cut_percent"));
-  if (user) poolPercent = parseCutPercent(user.cut_percent);
-  if (!poolPercent) poolPercent = 100;
+  const poolPercent = await poolPercentFor(db, user);
   const kind = promo && promo.kind === "own" ? "own" : "promote";
   // Admin cut % = pool % of gross, and that pool is the 100% base price
   // shown on My Link. My Link: promoter receives the full pool (margin
@@ -1568,7 +1580,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v30.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v31.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2802,8 +2814,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v30.css">
-<link rel="preload" as="script" href="/assets/gc-v30.js">
+<link rel="stylesheet" href="/assets/gc-v31.css">
+<link rel="preload" as="script" href="/assets/gc-v31.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2886,7 +2898,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v30.js" defer></script>
+<script src="/assets/gc-v31.js" defer></script>
 </body></html>`;
 }
 
@@ -3116,11 +3128,11 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
   <div class="sectionHead" id="sec-promoters"><div class="sectionNum">2</div><div><h2>Cut Ratio &amp; Promoter Links</h2><div class="sub">Create promoter links, set each cut %, leads arrive in Telegram.</div></div></div>
   <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div><h2>Promoters &amp; their links</h2></div>
-    <div class="sub">Add a promoter with their own cut % — their link is generated instantly. They share it, offers complete under their name, and Telegram shows the amount after their cut. Example: promoter <code>rahim</code>, cut 50, link <code>giftcash.fun/?s1=rahim</code> — a $1.00 lead shows User: rahim, Payout: $0.50. Anyone not in this list uses the general Cut %.</div>
+    <div class="sub">Everyone uses the <b>global Promoter %</b> from Cut / Ratio (default <b>70%</b> — Admin keeps 30%). Only fill the override if this one promoter should get a different %. Example: global 70 → a $1.00 offer shows $0.70 on My Link.</div>
     <label>Promoter username / code</label>
     <input id="newUsername" placeholder="rahim" autocomplete="off">
-    <label>Their cut %</label>
-    <input id="newUserCut" type="number" min="0" max="100" step="any" placeholder="50" autocomplete="off">
+    <label>Promoter gets % — override only (blank = global)</label>
+    <input id="newUserCut" type="number" min="1" max="100" step="any" placeholder="blank = global 70%" autocomplete="off">
     <div class="row"><button id="addUserBtn">Add / update promoter</button></div>
     <div class="msg" id="userMsg"></div>
     <div id="users" class="tableWrap"><span class="sub">No promoters yet.</span></div>
@@ -3138,9 +3150,14 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
-    <label>Default Admin Cut % — new promoters (this % of gross is the 100% base price on My Link + Promote links) <span class="badge" id="cutBadge">full payout</span></label>
-    <input id="cutPercent" type="number" min="0" max="100" step="any" placeholder="0" autocomplete="off">
-    <div class="sub">0 = base is the full payout. Cut 50 means a $1.00 offer shows $0.50 on My Link (100% of base) and in Telegram. The real gross payout is still saved in Recent leads.</div>
+    <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">70%</span></label>
+    <div style="display:flex;align-items:center;gap:12px;margin:6px 0">
+      <input id="cutPercent" type="number" min="1" max="100" step="any" value="70" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
+      <div style="font-size:34px;font-weight:900">%</div>
+      <div class="sub" id="cutExample" style="font-size:15px;line-height:1.5">Promoter gets <b>70%</b> · Admin keeps <b>30%</b><br>$1.00 offer → My Link shows <b>$0.70</b></div>
+    </div>
+    <input id="cutRange" type="range" min="1" max="100" step="1" value="70" style="width:100%;height:34px">
+    <div class="sub">One setting for <b>everyone</b> — no need to set each promoter separately. Default 70% (Admin keeps 30%). A different % for one person: set it in the Promoters list (override).</div>
   </div>
 
   <div class="card">
@@ -3176,6 +3193,13 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
 function show(id){['loadingCard','setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
+function updateCutExample(){const v=Math.min(100,Math.max(1,Number($('cutPercent').value)||70));
+  const ex=$('cutExample');if(ex)ex.innerHTML='Promoter gets <b>'+v+'%</b> · Admin keeps <b>'+(100-v)+'%</b><br>$1.00 offer → My Link shows <b>$'+(v/100).toFixed(2)+'</b>';
+  const b=$('cutBadge');if(b)b.textContent='Promoter '+v+'% · Admin '+(100-v)+'%';}
+document.addEventListener('input',e=>{
+  if(e.target.id==='cutPercent'){const r=$('cutRange');if(r)r.value=e.target.value;updateCutExample();}
+  if(e.target.id==='cutRange'){$('cutPercent').value=e.target.value;updateCutExample();}
+});
 async function load(){
   // Instant: lightweight session check first — login form shows immediately,
   // heavy dashboard data loads after, never blocking on a loading card.
@@ -3210,9 +3234,11 @@ async function load(){
   $('channelId').value=s.channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
-  $('cutPercent').value=s.cut_percent||0;
-  $('cutBadge').textContent=s.cut_percent?('Cut saved ✓ '+s.cut_percent+'%'):'full payout';
-  $('cutBadge').style.background=s.cut_percent?'#14532d':'#243356';
+  $('cutPercent').value=s.cut_percent||70;
+  if($('cutRange'))$('cutRange').value=s.cut_percent||70;
+  $('cutBadge').textContent='Promoter '+(s.cut_percent||70)+'% · Admin '+(100-(s.cut_percent||70))+'%';
+  $('cutBadge').style.background='#14532d';
+  updateCutExample();
   $('postbackLink').textContent=s.postback_url;
   $('offerLink').value=s.offer_link||'';
   $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
@@ -3237,8 +3263,8 @@ async function load(){
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
-    $('users').innerHTML='<table><tr><th>Promoter</th><th>Admin Cut %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+    $('users').innerHTML='<table><tr><th>Promoter</th><th>Promoter gets %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
+      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge" style="background:'+(u.is_override?'#713f12':'#243356')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>Destination</th><th>Status</th><th>Action</th></tr>'+
@@ -3284,14 +3310,14 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||0),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||70),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
   $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
   const d=await api('/api/test',{method:'POST',body:'{}'});$('saveMsg').innerHTML='<span class="ok">Test sent ✓ '+esc(JSON.stringify(d.results||{}))+'</span>';
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('addUserBtn').onclick=async()=>{try{
-  await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:Number($('newUserCut').value||0)})});
+  await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUsername').value.trim(),cut_percent:$('newUserCut').value.trim()===''?null:Number($('newUserCut').value)})});
   $('newUsername').value='';$('newUserCut').value='';$('userMsg').innerHTML='<span class="ok">Promoter saved ✓ link is ready below</span>';load();
 }catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 async function copySafe(t){try{await navigator.clipboard.writeText(t);return true}catch(e){const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);ta.select();let ok=false;try{ok=document.execCommand('copy')}catch(_){}ta.remove();return ok}}
@@ -3299,7 +3325,12 @@ window.copyUserLink=async(username,link)=>{const l=link||('https://giftcash.fun/
 window.delUser=async(username)=>{if(!confirm('Delete user '+username+'?'))return;
   try{await api('/api/users/delete',{method:'POST',body:JSON.stringify({username})});load();}
   catch(e){$('userMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
-$('users').addEventListener('click',e=>{const c=e.target.closest('[data-copy-user]');if(c){copyUserLink(c.dataset.copyUser,c.dataset.copyLink);return}const d=e.target.closest('[data-del-user]');if(d)delUser(d.dataset.delUser)});
+$('users').addEventListener('click',async e=>{const c=e.target.closest('[data-copy-user]');if(c){copyUserLink(c.dataset.copyUser,c.dataset.copyLink);return}const d=e.target.closest('[data-del-user]');if(d){delUser(d.dataset.delUser);return}
+  const sv=e.target.closest('[data-save-cut]');const rs=e.target.closest('[data-reset-cut]');
+  if(sv||rs){const username=(sv||rs).dataset.saveCut||(sv||rs).dataset.resetCut;const inp=document.querySelector('[data-cut-input="'+CSS.escape(username)+'"]');
+    try{await api('/api/users',{method:'POST',body:JSON.stringify({username,cut_percent:rs?null:Number(inp&&inp.value)})});
+      $('userMsg').innerHTML='<span class="ok">'+esc(username)+(rs?' back to global % ✓':' override saved ✓')+'</span>';load();}
+    catch(err){$('userMsg').innerHTML='<span class="err">'+esc(err.message)+'</span>'}}});
 async function decideWd(id,action){
   if(!confirm(action==='paid'?'Mark this withdraw as PAID? Send the LTC first.':'Reject this withdraw? The amount returns to their balance.'))return;
   try{await api('/api/withdrawals/decide',{method:'POST',body:JSON.stringify({id,action})});
@@ -3353,7 +3384,7 @@ function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="s
   var html=d.offers.map(function(o){return '<div style="display:flex;gap:10px;align-items:flex-start;border:1px solid rgba(148,184,255,.25);border-radius:12px;padding:10px">'
    +(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:10px;object-fit:cover">':'')
    +'<div style="flex:1"><b>'+esc(o.name)+'</b><div class="sub">'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'')+'</div></div>'
-   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">after Admin cut '+Number(d.cut_percent||100)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
+   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||70)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
    +(o.boosted?'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(o.key)+'">🚀 Boosted ✓ Unboost</button>'
               :'<button type="button" data-boost="'+esc(o.key)+'" data-name="'+esc(o.name)+'">🚀 Boost</button>')
    +'</div></div>';}).join('');
@@ -3408,11 +3439,11 @@ function renderPresence(list){
   pages.visitors.appendChild(vc);
   // Cut page: move cut field out of telegram card
   const cutCard=document.createElement('div');cutCard.className='card';
-  cutCard.innerHTML='<div class="cardHead"><h2>✂️ Default Admin Cut %</h2></div>';
+  cutCard.innerHTML='<div class="cardHead"><h2 style="font-size:22px">✂️ Promoter gets % — everyone</h2></div>';
   const cutInput=$('cutPercent');
-  if(cutInput){const lbl=cutInput.previousElementSibling;const note=cutInput.nextElementSibling;
-    if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(cutInput);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
-  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">My Link offer prices show the Admin-cut base (100% of pool) and the promoter receives that full pool, then pays their own people manually. Promote links: visitor gets the pool minus promoter margin. Per-promoter cut is in Promoters page.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  if(cutInput){const wrap=cutInput.parentElement;const lbl=wrap.previousElementSibling;const range=$('cutRange');const note=range?range.nextElementSibling:null;
+    if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(wrap);if(range)cutCard.appendChild(range);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
+  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">Example: Promoter gets 70% → $1.00 offer shows $0.70 on My Link and promoter receives $0.70, Admin keeps $0.30. Promote links: visitor gets that pool minus promoter margin. One person different? Override in Promoters list.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
   pages.cut.appendChild(cutCard);
   // Shield settings move out of offers card
   const shCard=document.createElement('div');shCard.className='card';
@@ -3494,7 +3525,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v30.css" || url.pathname === "/assets/gc-v30.js") {
+    if (url.pathname === "/assets/gc-v31.css" || url.pathname === "/assets/gc-v31.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3518,7 +3549,7 @@ async function handleFetch(request, env, ctx) {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "7") return;
+        if (row && row.v === "8") return;
         await initDb(db);
         await ensureAccountColumns(db);
         // One-time backfill: freeze current split onto old leads so future
@@ -3532,7 +3563,7 @@ async function handleFetch(request, env, ctx) {
           }
         } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "7").run().catch(() => {});
+          .bind("__schema_version", "8").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3651,7 +3682,7 @@ async function handleFetch(request, env, ctx) {
       if (!countryInfo(cc)) return json({ error: "Pick a valid country." }, 400);
       const dev = cap(url.searchParams.get("device") || "android", 10).toLowerCase();
       const feed = await fetchPreviewOffers(db, cc, dev);
-      const cut = account ? (parseCutPercent(account.cut_percent) || 100) : 100;
+      const cut = await poolPercentFor(db, account);
       const info = countryInfo(cc);
       const q = cap(url.searchParams.get("q") || "", 80).toLowerCase();
       const type = cap(url.searchParams.get("type") || "", 40);
@@ -3756,7 +3787,7 @@ async function handleFetch(request, env, ctx) {
         if (!upd.meta || upd.meta.changes === 0)
           return json({ error: "This username is taken — login instead" }, 409);
       } else {
-        const generalCut = parseCutPercent(await getSetting(db, "cut_percent"));
+        const generalCut = await globalPoolPercent(db);
         await db.prepare(
           `INSERT INTO users(username_lower,username,cut_percent,created_at,pw_salt,pw_hash) VALUES(?,?,?,?,?,?)`
         ).bind(lower, username, generalCut, Date.now(), salt, hash).run();
@@ -4022,7 +4053,7 @@ async function handleFetch(request, env, ctx) {
       const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
       const presence = presRes.results||[];
       const usersRes = await db.prepare(
-        `SELECT username, cut_percent, pw_hash FROM users ORDER BY username_lower ASC`
+        `SELECT username, cut_percent, cut_override, pw_hash FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
       const statsRes = await db.prepare(
         `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' AND COALESCE(credited,1)=1 GROUP BY lower(s1)`
@@ -4036,10 +4067,11 @@ async function handleFetch(request, env, ctx) {
         `SELECT id,username,amount,ltc_address,status,created_at,decided_at,ltc_rate,ltc_amount,coins,method,binance_uid FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
       ).all().catch(() => ({ results: [] }));
       const withdrawals = wdRes.results || [];
+      const globalCut = await globalPoolPercent(db);
       const users = await Promise.all((usersRes.results || []).map(async (u) => {
         const [b, pl] = await Promise.all([promoterStats(db, u.username), latestPromoLink(db, String(u.username).toLowerCase())]);
         return {
-          username: u.username, cut_percent: u.cut_percent, has_account: !!u.pw_hash,
+          username: u.username, cut_percent: (u.cut_override !== null && u.cut_override !== undefined) ? effectivePoolPercent(u.cut_override) : globalCut, cut_override: u.cut_override ?? null, is_override: u.cut_override !== null && u.cut_override !== undefined, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
@@ -4054,7 +4086,7 @@ async function handleFetch(request, env, ctx) {
         channel_id: (await getSetting(db, "channel_id")) || "",
         send_to_chat: (await getSetting(db, "send_to_chat")) !== "0",
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
-        cut_percent: parseCutPercent(await getSetting(db, "cut_percent")),
+        cut_percent: await globalPoolPercent(db), admin_keep_percent: 100 - (await globalPoolPercent(db)),
         offer_link: (await getSetting(db, "offer_link")) || "",
         adblue_user_id: (await getSetting(db, "adblue_user_id")) || "",
         adblue_key_set: !!(await getSetting(db, "adblue_api_key")),
@@ -4135,8 +4167,8 @@ async function handleFetch(request, env, ctx) {
         let cutPercent = null;
         if (body.cut_percent !== undefined && body.cut_percent !== null && body.cut_percent !== "") {
           cutPercent = Number(body.cut_percent);
-          if (!Number.isFinite(cutPercent) || cutPercent < 0 || cutPercent > 100)
-            return json({ error: "Cut % must be between 0 and 100" }, 400);
+          if (!Number.isFinite(cutPercent) || cutPercent < 1 || cutPercent > 100)
+            return json({ error: "Promoter % must be between 1 and 100" }, 400);
         }
         let offerLink = null;
         if (body.offer_link !== undefined) {
@@ -4205,13 +4237,19 @@ async function handleFetch(request, env, ctx) {
         const username = cap(body.username || "", 64).trim();
         if (!/^[A-Za-z0-9_.-]{1,64}$/.test(username))
           return json({ error: "Username can use letters, numbers, _ . - only" }, 400);
-        const cut = Number(body.cut_percent);
-        if (!Number.isFinite(cut) || cut < 0 || cut > 100)
-          return json({ error: "Cut % must be between 0 and 100" }, 400);
+        // cut_percent null/blank = no override, global Admin margin applies.
+        // A number = per-user override (promoter gets that % of gross).
+        let cut = null;
+        if (body.cut_percent !== undefined && body.cut_percent !== null && body.cut_percent !== "") {
+          cut = Number(body.cut_percent);
+          if (!Number.isFinite(cut) || cut < 1 || cut > 100)
+            return json({ error: "Promoter % must be between 1 and 100, or blank for global" }, 400);
+        }
+        const mirror = cut === null ? await globalPoolPercent(db) : cut;
         await db.prepare(
-          `INSERT INTO users(username_lower,username,cut_percent,created_at) VALUES(?,?,?,?)
-           ON CONFLICT(username_lower) DO UPDATE SET username=excluded.username, cut_percent=excluded.cut_percent`
-        ).bind(username.toLowerCase(), username, cut, Date.now()).run();
+          `INSERT INTO users(username_lower,username,cut_percent,created_at,cut_override) VALUES(?,?,?,?,?)
+           ON CONFLICT(username_lower) DO UPDATE SET username=excluded.username, cut_percent=excluded.cut_percent, cut_override=excluded.cut_override`
+        ).bind(username.toLowerCase(), username, mirror, Date.now(), cut).run();
         return json({ ok: true });
       }
       if (url.pathname === "/api/users/delete" && request.method === "POST") {
@@ -4229,9 +4267,9 @@ async function handleFetch(request, env, ctx) {
         if ((await getSetting(db, "send_to_chat")) !== "0" && chatId) targets.push(["chat", chatId]);
         if ((await getSetting(db, "send_to_channel")) !== "0" && channelId) targets.push(["channel", channelId]);
         if (!botToken || !targets.length) return json({ error: "Save the bot token and a chat or channel ID first" }, 400);
-        const cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+        const cutPercent = await globalPoolPercent(db);
         const testText = "✅ <b>Postback Worker test</b>\nAll good — conversion notifications will arrive here." +
-          (cutPercent ? `\n✂️ <b>Cut:</b> ${cutPercent}% — a $1.00 lead will show $${displayPayout("1.00", cutPercent)}.` : "");
+          (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "");
         const results = {};
         for (const [name, id] of targets) {
           try { await sendTelegram(botToken, id, testText); results[name] = "sent"; }
@@ -4314,22 +4352,17 @@ async function handleFetch(request, env, ctx) {
         const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
         return new Response(landingPage("", "", { gate: true, visitorId, country: visitorCountry, ticker }), { headers });
       }
-      let cutPercent;
-      if (visitorMode) cutPercent = parseCutPercent(promo.cut_percent);
-      else if (ownPage) cutPercent = parseCutPercent(account.cut_percent);
-      else if (s1) {
-        const user = await db.prepare(`SELECT cut_percent FROM users WHERE username_lower=?`)
+      let cutUser = visitorMode ? promo : ownPage ? account : null;
+      if (!cutUser && s1) {
+        cutUser = await db.prepare(`SELECT username, cut_percent, cut_override FROM users WHERE username_lower=?`)
           .bind(s1.toLowerCase()).first().catch(() => null);
-        cutPercent = user ? parseCutPercent(user.cut_percent)
-          : parseCutPercent(await getSetting(db, "cut_percent"));
-      } else cutPercent = parseCutPercent(await getSetting(db, "cut_percent"));
+      }
+      // Pool % = per-user override, else global Admin margin (default
+      // promoter 70 / Admin 30). My Link shows 100% of that pool.
+      let cutPercent = await poolPercentFor(db, cutUser);
+      const poolPercent = cutPercent;
       if (visitorMode && promo.kind !== "own") {
-        const poolPercent = cutPercent || 100;
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
-      } else if (visitorMode) {
-        // My Link: Admin cut % is the base — display = 100% of the pool
-        // (cut% of gross), matching what the promoter actually receives.
-        cutPercent = cutPercent || 100;
       }
       const feedS1 = visitorMode ? `gc_${promo.token}` : s1;
       const feedS2 = visitorMode ? visitorId : ownPage ? "promoter_self" : visitorId;
@@ -4368,7 +4401,7 @@ async function handleFetch(request, env, ctx) {
       let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: account ? parseCutPercent(account.cut_percent) || 100 : 100, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);

@@ -60,7 +60,7 @@ function stmt(sql) {
         const sess = promoterSessions.get(this._args[0]);
         if (!sess) return null;
         const u = users.get(sess.username_lower) || {};
-        return { ...sess, username: u.username, cut_percent: u.cut_percent, margin_percent: u.margin_percent, ltc_address: u.ltc_address || null, binance_uid: u.binance_uid || null, created_at: u.created_at || 0 };
+        return { ...sess, username: u.username, cut_percent: u.cut_percent, cut_override: u.cut_override ?? null, margin_percent: u.margin_percent, ltc_address: u.ltc_address || null, binance_uid: u.binance_uid || null, created_at: u.created_at || 0 };
       }
       if (sql.startsWith("INSERT INTO rate")) {
         const c = (rate.get(this._args[0]) || 0) + 1;
@@ -81,7 +81,7 @@ function stmt(sql) {
         const row = promoLinks.get(this._args[0]);
         if (!row) return null;
         const u = users.get(row.username_lower) || {};
-        return { ...row, username: u.username, cut_percent: u.cut_percent };
+        return { ...row, username: u.username, cut_percent: u.cut_percent, cut_override: u.cut_override ?? null };
       }
       if (sql.includes("FROM clicks") && sql.includes("visitor_key=?")) {
         const mine = [...clicks.values()].filter(c => c.visitor_key === this._args[0] && c.created_at <= this._args[1]);
@@ -170,9 +170,11 @@ function stmt(sql) {
       else if (sql.startsWith("UPDATE leads")) { const l = leads.get(this._args[1]); if (l) l.telegram_status = this._args[0]; }
       else if (sql.includes("INSERT INTO users")) {
         const prev = users.get(this._args[0]) || {};
-        users.set(this._args[0], { username: this._args[1], cut_percent: this._args[2],
-          pw_salt: this._args[4] !== undefined ? this._args[4] : prev.pw_salt,
-          pw_hash: this._args[5] !== undefined ? this._args[5] : prev.pw_hash });
+        const isOverrideInsert = sql.includes("cut_override");
+        users.set(this._args[0], { ...prev, username: this._args[1], cut_percent: this._args[2],
+          cut_override: isOverrideInsert ? this._args[4] : (prev.cut_override ?? null),
+          pw_salt: !isOverrideInsert && this._args[4] !== undefined ? this._args[4] : prev.pw_salt,
+          pw_hash: !isOverrideInsert && this._args[5] !== undefined ? this._args[5] : prev.pw_hash });
       }
       else if (sql.startsWith("UPDATE users SET pw_salt")) {
         const u = users.get(this._args[2]); if (u) { u.pw_salt = this._args[0]; u.pw_hash = this._args[1]; }
@@ -252,8 +254,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v30.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v30.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v31.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v31.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -295,7 +297,7 @@ check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length 
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 check("postback OK", r.status === 200);
 await new Promise((res) => setTimeout(res, 50));
-check("telegram lead sent chat+channel", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("$1.25") && telegramCalls[3].body.chat_id==="@mychannel");
+check("telegram lead sent chat+channel, default promoter 70% of $1.25 = $0.88", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("$0.88") && telegramCalls[3].body.chat_id==="@mychannel");
 check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
 
 // duplicate retry same lead_id
@@ -312,18 +314,20 @@ r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
 state = await r.json();
 check("state shows cut 50", state.cut_percent === 50);
 r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
-check("test message shows cut example $0.50", r.status === 200 && telegramCalls.at(-1).body.text.includes("Cut:</b> 50%") && telegramCalls.at(-1).body.text.includes("$0.50"));
+check("test message shows cut example $0.50", r.status === 200 && telegramCalls.at(-1).body.text.includes("Promoter gets 50%") && telegramCalls.at(-1).body.text.includes("$0.50"));
 const beforeCutLead = telegramCalls.length;
 r = await worker.fetch(pb(secret, "100000124", "1.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("cut lead telegram shows $0.50 not $1.00", telegramCalls.length === beforeCutLead + 2 &&
   telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50") && !telegramCalls.at(-1).body.text.includes("$1.00"));
 check("real payout still saved $1.00", leads.get("100000124").payout === "1.00");
-// cut 0 = full payout again
+// promoter % 0 rejected (never silently 100%); global 70 = Admin keeps 30
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 0 }, cookie), env, ctx);
+check("promoter % 0 rejected", r.status === 400);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 70 }, cookie), env, ctx);
 r = await worker.fetch(pb(secret, "100000125", "2.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("cut 0 shows full $2.00", telegramCalls.at(-1).body.text.includes("Payout:</b> $2.00"));
+check("global promoter 70%: $2.00 lead shows $1.40, Admin keeps 30%", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.40"));
 
 // user system: rahim cut 50, s1=rahim lead shows name + $0.50 (global cut is 0 here)
 r = await worker.fetch(post("/api/users", { username: "bad name!", cut_percent: 50 }, cookie), env, ctx);
@@ -339,10 +343,10 @@ r = await worker.fetch(pb(secret, "100000126", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("s1=rahim telegram shows User rahim + $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
   telegramCalls.at(-1).body.text.includes("Payout:</b> $0.50"));
-// unknown s1 uses global cut (0 = full), name shown as User
+// unknown s1 uses global promoter 70%, name shown as User
 r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("unknown s1 full payout + User unknown99", telegramCalls.at(-1).body.text.includes("Payout:</b> $1.00") &&
+check("unknown s1 global 70% $0.70 + User unknown99", telegramCalls.at(-1).body.text.includes("Payout:</b> $0.70") &&
   telegramCalls.at(-1).body.text.includes("User:</b> unknown99"));
 // no username at all -> Admin in Telegram only, hidden from live ticker
 r = await worker.fetch(pb(secret, "100000129", "1.00", ""), env, ctx);
@@ -377,6 +381,9 @@ check("landing shows GiftCash + user chip, offers-setup (no keys yet), no Admin 
 r = await worker.fetch(req("/admin"), env, ctx);
 html = (await r.text()) + assetText;
 check("admin page at /admin promoter design + link copy", r.status === 200 && html.includes("Gift") && html.includes("Promoters &amp; their links") && html.includes("statPromoters") && html.includes("https://giftcash.fun/?s1="));
+check("admin big Promoter gets % input default 70 + slider + per-user override editor",
+  html.includes("✂️ Promoter gets %") && html.includes('id="cutPercent"') && html.includes('value="70"') &&
+  html.includes('id="cutRange"') && html.includes("Admin keeps") && html.includes("data-save-cut") && html.includes("data-reset-cut"));
 check("GiftCash one word, no space, in landing + admin titles", html.includes('<span class="wordmark">Gift<span>Cash</span></span> Admin') && !html.includes("Gift Cash"));
 check("admin script quote-safe (no broken inline onclick)", !html.includes('onclick="copyUserLink(') && html.includes("data-copy-user") && html.includes("data-del-user"));
 check("admin never blank: visible loading card + retry + noscript", html.includes('<div class="card" id="loadingCard">') && html.includes("Loading admin") && html.includes('id="retryBtn"') && html.includes("<noscript>") && html.includes("Could not load admin"));
@@ -458,10 +465,10 @@ check("offer without image gets fallback cover (never blank)",
   html.includes("cover noImg") && html.includes("coverFallback"));
 check("second offer reward cut $1.25 + requirement in popup data",
   html.includes("$1.25") && html.includes('data-req="Install and reach level 5"'));
-// unknown s1 -> global cut 0 = full payout shown
+// unknown s1 -> global promoter 70% shown
 r = await worker.fetch(req("/?s1=unknown99"), env, ctx);
 html = (await r.text()) + assetText;
-check("unknown s1 sees full $1.00 reward", html.includes("$1.00"));
+check("unknown s1 sees global 70% $0.70 reward", html.includes("$0.70"));
 check("warning box: VPN/proxy, bot, multiple account, repeat offer",
   html.includes("No VPN or proxy") && html.includes("No bots or automation") &&
   html.includes("One account only") && html.includes("Each offer once"));
@@ -1098,8 +1105,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v30.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v30.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v31.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v31.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1107,8 +1114,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v30.css") && gateHtml.includes("/assets/gc-v30.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "7");
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v31.css") && gateHtml.includes("/assets/gc-v31.js"));
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "8");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1180,9 +1187,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v30.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v31.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v30.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v31.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1262,15 +1269,16 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const vh = await rr.text();
   check("visitor: no $0.00 / 0 coins offer shown", !vh.includes('data-reward="$0.00') && !vh.includes("· 0 coins") && !vh.includes("Zero Reward Offer"));
   check("visitor: tiny $0.04 payout parsed not zero", vh.includes("Tiny BD Offer"));
-  // regression: new promoter default cut_percent=0 (= full pool) opening
-  // My Link must see real rewards, not $0.00 / "No offers available"
+  // default: no global setting + no override = promoter 70 / Admin 30
+  settings.delete("cut_percent");
   users.get("settings1").cut_percent = 0;
+  users.get("settings1").cut_override = null;
   const ownTok = "0123456789abcdef";
   promoLinks.set(ownTok, { token: ownTok, username_lower: "settings1", margin_percent: 100, created_at: Date.now(), name: "My Link", short_code: "ownLnk", kind: "own" });
   rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
   const oh = await rr.text();
-  check("My Link cut 0: offers show with full-pool reward, no zero filter wipeout",
-    oh.includes("Tiny BD Offer") && oh.includes('data-reward="$0.04 · 40 coins"') &&
+  check("My Link default 70%: offers show 70% reward, no zero filter wipeout",
+    oh.includes("Tiny BD Offer") && oh.includes('data-reward="$0.70 · 700 coins"') &&
     !oh.includes("No offers available") && !oh.includes('data-reward="$0.00 ·'));
   check("My Link visitor: offers/progress only, no withdraw button/text",
     oh.includes('data-main-link="1"') && oh.includes("The promoter pays you manually") &&
@@ -1278,10 +1286,10 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("ratio promote visitor: withdraw button stays", vh.includes('id="cashOutBtn"'));
   // Admin cut % is the 100% base on My Link: cut 50 -> $1 offer shows
   // $0.50 (not full payout), and the lead credits the $0.50 pool.
-  users.get("settings1").cut_percent = 50;
+  users.get("settings1").cut_override = 50;
   rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
   const oh50 = await rr.text();
-  check("My Link cut 50: offer price = Admin-cut base $0.50 on $1 offer, not full payout",
+  check("My Link override 50: offer price $0.50 on $1 offer, beats global 70",
     oh50.includes('data-reward="$0.50 · 500 coins"') && !oh50.includes('data-reward="$1.00'));
   rr = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OwnBase&payout=2.00&s1=gc_${ownTok}&s2=abcdef012345&lead_id=900000777&country_code=BD&ip=8.8.8.9`), env, ctx);
   const ownLead = leads.get("900000777");
