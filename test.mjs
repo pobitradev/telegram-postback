@@ -60,7 +60,7 @@ function stmt(sql) {
         const sess = promoterSessions.get(this._args[0]);
         if (!sess) return null;
         const u = users.get(sess.username_lower) || {};
-        return { ...sess, username: u.username, cut_percent: u.cut_percent, margin_percent: u.margin_percent, ltc_address: u.ltc_address || null, created_at: u.created_at || 0 };
+        return { ...sess, username: u.username, cut_percent: u.cut_percent, margin_percent: u.margin_percent, ltc_address: u.ltc_address || null, binance_uid: u.binance_uid || null, created_at: u.created_at || 0 };
       }
       if (sql.startsWith("INSERT INTO rate")) {
         const c = (rate.get(this._args[0]) || 0) + 1;
@@ -182,6 +182,7 @@ function stmt(sql) {
       else if (sql.startsWith("DELETE FROM promoter_sessions WHERE username_lower")) { for (const [k,v] of promoterSessions) if (v.username_lower === this._args[0]) promoterSessions.delete(k); }
       else if (sql.startsWith("DELETE FROM promoter_sessions")) promoterSessions.delete(this._args[0]);
       else if (sql.startsWith("UPDATE users SET ltc_address")) { const u = users.get(this._args[1]); if (u) u.ltc_address = this._args[0]; }
+      else if (sql.startsWith("UPDATE users SET binance_uid")) { const u = users.get(this._args[1]); if (u) u.binance_uid = this._args[0]; }
       else if (sql.includes("INSERT INTO promo_links"))
         promoLinks.set(this._args[0], { token: this._args[0], username_lower: this._args[1], margin_percent: this._args[2], created_at: this._args[3], name: this._args[4] || '', short_code: this._args[5] || null, kind: this._args[6] || 'promote' });
       else if (sql.startsWith("UPDATE users SET margin_percent")) {
@@ -190,10 +191,10 @@ function stmt(sql) {
       else if (sql.startsWith("DELETE FROM promo_links")) promoLinks.delete(this._args[0]);
       else if (sql.startsWith("DELETE FROM users")) users.delete(this._args[0]);
       else if (sql.includes("INSERT INTO withdrawals")) {
-        const [id, username_lower, username, amount, ltc_address, created_at, ltc_rate, ltc_amount, coins] = this._args;
+        const [id, username_lower, username, amount, ltc_address, created_at, ltc_rate, ltc_amount, coins, method, binance_uid] = this._args;
         if ([...withdrawals.values()].some(w => w.username_lower === username_lower && w.status === "pending"))
           throw new Error("UNIQUE constraint failed: withdrawals_one_pending");
-        withdrawals.set(id, { id, username_lower, username, amount, ltc_address, status: "pending", created_at, decided_at: null, ltc_rate, ltc_amount, coins });
+        withdrawals.set(id, { id, username_lower, username, amount, ltc_address, status: "pending", created_at, decided_at: null, ltc_rate, ltc_amount, coins, method: method || 'ltc', binance_uid: binance_uid || null });
       }
       else if (sql.startsWith("UPDATE withdrawals")) {
         const w = withdrawals.get(this._args[2]);
@@ -251,8 +252,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v28.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v28.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v29.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v29.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -637,9 +638,9 @@ check("admin reject ok, balance restored $1.25", r.status === 200);
 r = await worker.fetch(req("/api/progress?s1=rahim", { headers: { cookie: pcookie } }), env, ctx);
 prog = await r.json();
 check("after reject balance back 1.25 pending 0", prog.balance === 1.25 && prog.pending === 0);
-r = await worker.fetch(post("/api/withdraw", { s1: "rahim", ltc_address: "LepRWK7F5RLjvcaYzDuUJQzPQZ6F1QvLkM" }, pcookie), env, ctx);
+r = await worker.fetch(post("/api/withdraw", { s1: "rahim", method: "binance", binance_uid: "123456789" }, pcookie), env, ctx);
 wd = await r.json();
-check("full-balance withdraw legacy LTC ok, balance $0", r.status === 200 && wd.balance === 0);
+check("full-balance Binance Pay UID withdraw ok, balance $0, no LTC rate", r.status === 200 && wd.balance === 0 && wd.method === "binance" && !wd.ltc_amount);
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }, cookie2), env, ctx);
 check("admin mark paid ok", r.status === 200);
 r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "paid" }, cookie2), env, ctx);
@@ -654,6 +655,21 @@ check("double decide 409", r.status === 409);
     promoHtml.includes('id="liveTicker"') && promoHtml.includes("withdrew") && promoHtml.includes("A member"));
   const adminHtml2 = await (await worker.fetch(req("/admin"), env, ctx)).text();
   check("live ticker on admin page", adminHtml2.includes('id="liveTicker"') && adminHtml2.includes("adminTickTrack"));
+}
+{
+  const promoHtml2 = await (await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx)).text();
+  check("cashout two colorful tabs LTC blue + Binance Pay yellow UID only",
+    promoHtml2.includes('id="wdTabLtc"') && promoHtml2.includes('id="wdTabBinance"') &&
+    promoHtml2.includes('id="cashTabLtc"') && promoHtml2.includes('id="cashTabBinance"') &&
+    promoHtml2.includes("Binance Pay") && promoHtml2.includes("UID only") &&
+    assetText.includes(".payTabLtc{background:linear-gradient(135deg,#2563eb") &&
+    assetText.includes(".payTabBinance{background:linear-gradient(135deg,#f0b90b"));
+  let rr = await worker.fetch(post("/api/withdraw", { s1: "rahim", method: "binance", binance_uid: "abc" }, pcookie), env, ctx);
+  check("binance UID non-numeric rejected", rr.status === 400);
+  rr = await worker.fetch(post("/api/account/binance-uid", { binance_uid: "123456789" }, pcookie), env, ctx);
+  check("save Binance UID ok", rr.status === 200);
+  rr = await worker.fetch(post("/api/account/binance-uid", { binance_uid: "12ab" }, pcookie), env, ctx);
+  check("save Binance UID invalid rejected", rr.status === 400);
 }
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
@@ -1034,7 +1050,7 @@ check("promoter tabs: Overview/My Links/History/Withdraw/Settings, one section a
 check("promoter simplify: clean URL no hash, filled sections, centered column, compact nav",
   !html.includes("'#tab-'+name") && html.includes("location.pathname+location.search") &&
   html.includes('id="overviewBox"') && html.includes('id="withdrawBox"') && !html.includes("How you earn") &&
-  html.includes("Withdraw — Litecoin (LTC)") && html.includes('id="wdAddress"') && html.includes("Your account, payout address and password") &&
+  html.includes("Choose LTC or Binance Pay") && html.includes('id="wdAddress"') && html.includes("Your account, payout address and password") &&
   html.includes("Every completed offer under your links") &&
   html.includes(".wrap.ownPage .hero{display:block") && html.includes("max-width:720px") &&
   html.includes(".wrap.ownPage .promoTabs button{min-height:40px"));
@@ -1079,8 +1095,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v28.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v28.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v29.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v29.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1088,8 +1104,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v28.css") && gateHtml.includes("/assets/gc-v28.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "6");
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v29.css") && gateHtml.includes("/assets/gc-v29.js"));
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "7");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1161,9 +1177,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v28.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v29.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v28.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v29.js"));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
   check("delete blocked without DELETE", rr.status === 400);

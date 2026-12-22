@@ -85,11 +85,11 @@ async function initDb(db) {
   ]);
 }
 async function ensureAccountColumns(db) {
-  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50", "ltc_address TEXT"]) {
+  for (const col of ["pw_salt TEXT", "pw_hash TEXT", "margin_percent REAL DEFAULT 50", "ltc_address TEXT", "binance_uid TEXT"]) {
     try { await db.prepare(`ALTER TABLE users ADD COLUMN ${col}`).run(); } catch {}
   }
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
-      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["promo_links","name TEXT"],
+      ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["withdrawals","method TEXT DEFAULT 'ltc'"],["withdrawals","binance_uid TEXT"],["promo_links","name TEXT"],
       ["promo_links","short_code TEXT"],["promo_links","kind TEXT DEFAULT 'promote'"],
       ["leads","promoter_share REAL"],["leads","visitor_share REAL"],["leads","pool_amount REAL"],["leads","kind_snapshot TEXT"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
@@ -116,11 +116,11 @@ async function promoterFromCookie(request, db) {
   const hash = await sha256hex(m[1]);
   const row = await db.prepare(`SELECT s.username_lower AS username_lower, s.exp AS exp,
       u.username AS username, u.cut_percent AS cut_percent, u.margin_percent AS margin_percent,
-      u.ltc_address AS ltc_address, u.created_at AS created_at
+      u.ltc_address AS ltc_address, u.binance_uid AS binance_uid, u.created_at AS created_at
     FROM promoter_sessions s JOIN users u ON u.username_lower = s.username_lower
     WHERE s.token_hash=?`).bind(hash).first().catch(() => null);
   if (!row || Date.now() > Number(row.exp)) return null;
-  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), ltc_address: row.ltc_address || "", created_at: Number(row.created_at) || 0 };
+  return { username: row.username, username_lower: row.username_lower, cut_percent: row.cut_percent, margin_percent: parseMargin(row.margin_percent), ltc_address: row.ltc_address || "", binance_uid: row.binance_uid || "", created_at: Number(row.created_at) || 0 };
 }
 async function makePromoterSession(db, usernameLower) {
   const token = randToken(32);
@@ -541,6 +541,9 @@ async function promoterBalance(db, s1) {
     registered: !!user,
     username: user ? user.username : s1,
   };
+}
+function validBinanceUid(a) {
+  return /^[0-9]{5,20}$/.test(String(a || "").trim());
 }
 function validLtcAddress(a) {
   a = String(a || "").trim();
@@ -1565,7 +1568,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v28.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v29.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1670,6 +1673,14 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .toast{position:fixed;bottom:calc(18px + env(safe-area-inset-bottom));left:50%;transform:translate(-50%,220%);opacity:0;visibility:hidden;z-index:120;width:min(92vw,460px);background:linear-gradient(135deg,#14532d,#166534);border:1px solid rgba(74,222,128,.65);color:#ecfdf5;border-radius:16px;padding:15px 18px;box-shadow:0 22px 50px rgba(0,0,0,.5);font-weight:800;text-align:center;transition:transform .45s cubic-bezier(.2,.9,.3,1.2),opacity .3s,visibility .3s;pointer-events:none}
 .toast.show{transform:translate(-50%,0);opacity:1;visibility:visible}
 .toast small{display:block;margin-top:4px;color:#bbf7d0;font-weight:700}
+.payTabs{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:0 0 14px}
+.payTab{border:2px solid transparent;border-radius:16px;padding:13px 10px;font:inherit;font-weight:950;font-size:15px;cursor:pointer;opacity:.55;transition:opacity .15s,transform .15s,box-shadow .15s;color:#fff}
+.payTab small{display:block;font-size:11px;font-weight:800;opacity:.85;margin-top:2px}
+.payTabLtc{background:linear-gradient(135deg,#2563eb,#38bdf8);box-shadow:0 8px 22px rgba(37,99,235,.35)}
+.payTabBinance{background:linear-gradient(135deg,#f0b90b,#f8d33a);color:#1a1200;box-shadow:0 8px 22px rgba(240,185,11,.35)}
+.payTab.on{opacity:1;transform:translateY(-1px)}
+.payTabLtc.on{border-color:#bae6fd}
+.payTabBinance.on{border-color:#fff7cc}
 .ticker{display:flex;align-items:center;gap:12px;margin:0 -16px;background:linear-gradient(90deg,rgba(34,197,94,.12),rgba(13,24,48,.94) 32%,rgba(13,24,48,.94));border-bottom:1px solid rgba(74,222,128,.32);padding:8px 16px;overflow:hidden}
 .liveBadge{flex:0 0 auto;display:inline-flex;align-items:center;gap:6px;font-size:10.5px;font-weight:950;letter-spacing:1.4px;color:#4ade80;background:linear-gradient(120deg,rgba(34,197,94,.28),rgba(20,184,166,.16));border:1px solid rgba(74,222,128,.7);padding:7px;border-radius:50%;box-shadow:0 0 16px rgba(74,222,128,.55),0 0 34px rgba(34,197,94,.3),inset 0 1px 0 rgba(255,255,255,.18);animation:liveGlow 1.6s ease-in-out infinite}
 @keyframes liveGlow{0%,100%{box-shadow:0 0 12px rgba(74,222,128,.45),0 0 26px rgba(34,197,94,.22),inset 0 1px 0 rgba(255,255,255,.18)}50%{box-shadow:0 0 20px rgba(74,222,128,.8),0 0 42px rgba(34,197,94,.42),inset 0 1px 0 rgba(255,255,255,.18)}}
@@ -2116,6 +2127,17 @@ var slb=document.getElementById('saveLtcBtn');if(slb)slb.addEventListener('click
   msg.textContent='✅ LTC address saved — Withdraw page will use it.';msg.className='cashMsg ok';
   var wd=document.getElementById('wdAddress');if(wd)wd.value=addr.trim();})
  .catch(function(){slb.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});});
+var sbb=document.getElementById('saveBinanceBtn');if(sbb)sbb.addEventListener('click',function(){
+ var uid=(document.getElementById('setBinanceUid')||{}).value||'';var msg=document.getElementById('binanceMsg');
+ if(uid.trim()&&!/^[0-9]{5,20}$/.test(uid.trim())){msg.textContent='Binance UID must be numbers only.';msg.className='cashMsg err';return;}
+ sbb.disabled=true;
+ fetch('/api/account/binance-uid',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({binance_uid:uid.trim()})})
+ .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
+ .then(function(x){sbb.disabled=false;
+  if(!x.ok){msg.textContent=x.d.error||'Could not save — try again.';msg.className='cashMsg err';return;}
+  msg.textContent='✅ Binance UID saved — Withdraw page will use it.';msg.className='cashMsg ok';
+  var wd=document.getElementById('wdBinanceUid');if(wd)wd.value=uid.trim();})
+ .catch(function(){sbb.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});});
 var cpb=document.getElementById('changePwBtn');if(cpb)cpb.addEventListener('click',function(){
  var cur=(document.getElementById('curPassword')||{}).value||'';
  var np=(document.getElementById('newPassword')||{}).value||'';
@@ -2221,8 +2243,28 @@ function setBalance(b,pending,coins,canCashout){
   if(typeof loadPromoRate==='function')loadPromoRate();
   var sub=document.getElementById('balanceSub');
   if(sub&&pc&&pc.dataset.mainLink)sub.textContent='⭐ The promoter pays you manually.';
-  else if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out to LTC.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
+  else if(sub&&pc&&pending!==undefined)sub.textContent=Number(pending)>0?'⏳ Withdraw pending — admin will check and pay.':(own?'Earned from completed offers under your promoter link.':(pc.dataset.canCashout?'✅ Ready — cash out now.':'Minimum withdraw '+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'.'));
 }
+var wdMethod='ltc',cashMethod='ltc';
+function setWdMethod(m){wdMethod=m;
+ var a=document.getElementById('wdTabLtc'),b=document.getElementById('wdTabBinance');
+ if(a)a.classList.toggle('on',m==='ltc');if(b)b.classList.toggle('on',m==='binance');
+ var lf=document.getElementById('wdLtcField'),bf=document.getElementById('wdBinanceField'),rr=document.getElementById('wdRateRow'),note=document.getElementById('wdNote');
+ if(lf)lf.style.display=m==='ltc'?'':'none';if(bf)bf.style.display=m==='binance'?'':'none';
+ if(rr)rr.style.display=m==='ltc'?'':'none';
+ if(note)note.textContent=m==='binance'?'Admin checks and sends payment to your Binance Pay UID.':'Admin checks and sends payment to your LTC address. The Rate above is locked when you request.';
+ loadPromoRate();}
+function setCashMethod(m){cashMethod=m;
+ var a=document.getElementById('cashTabLtc'),b=document.getElementById('cashTabBinance');
+ if(a)a.classList.toggle('on',m==='ltc');if(b)b.classList.toggle('on',m==='binance');
+ var lf=document.getElementById('cashLtcField'),bf=document.getElementById('cashBinanceField'),rr=document.getElementById('cashRateRow');
+ if(lf)lf.style.display=m==='ltc'?'':'none';if(bf)bf.style.display=m==='binance'?'':'none';
+ if(rr)rr.style.display=m==='ltc'?'':'none';
+ loadCashRate();}
+var wtl=document.getElementById('wdTabLtc');if(wtl)wtl.addEventListener('click',function(){setWdMethod('ltc');});
+var wtb=document.getElementById('wdTabBinance');if(wtb)wtb.addEventListener('click',function(){setWdMethod('binance');});
+var ctl=document.getElementById('cashTabLtc');if(ctl)ctl.addEventListener('click',function(){setCashMethod('ltc');});
+var ctb=document.getElementById('cashTabBinance');if(ctb)ctb.addEventListener('click',function(){setCashMethod('binance');});
 function loadCashRate(){
   var rateEl=document.getElementById('cashRate'),recEl=document.getElementById('cashReceive'),note=document.getElementById('cashNote');
   if(!rateEl||!pc)return;
@@ -2231,6 +2273,9 @@ function loadCashRate(){
   if(amountField)amountField.style.display=pc.dataset.own?'block':'none';
   var amount=Number(pc.dataset.balance||0);
   if(pc.dataset.own&&amountInput&&Number(amountInput.value)>0)amount=Math.min(amount,Number(amountInput.value));
+  if(cashMethod==='binance'){
+    if(note)note.innerHTML='Admin checks and pays to your <b>Binance Pay UID</b>.';
+    rateEl.textContent='—';if(recEl)recEl.textContent=fmtMoney(amount)+' via Binance Pay';return;}
   if(note&&pc.dataset.own)note.innerHTML='Withdraw any amount up to your balance, or tap <b>MAX</b> for the full balance. Admin checks and pays in LTC.';
   if(note&&!pc.dataset.own)note.innerHTML='Minimum withdraw <b>'+fmtMoney(Number(pc.dataset.minCoins||500)/1000)+'</b> (1000 coins = $1). Your full balance will be withdrawn to LTC; admin checks and pays.';
   rateEl.textContent='…';if(recEl)recEl.textContent='≈ — LTC';
@@ -2249,6 +2294,7 @@ function loadPromoRate(){
   var after=document.getElementById('wdAfter');if(after)after.textContent=fmtMoney(Math.max(0,bal-amount));
   var wdb=document.getElementById('wdBalance');if(wdb)wdb.textContent=fmtMoney(bal);
   var ws=document.getElementById('wdSubmit');if(ws)ws.disabled=!(bal>0&&amount>0&&amount<=bal);
+  if(wdMethod==='binance'){rateEl.textContent='—';if(recEl)recEl.textContent=fmtMoney(amount)+' via Binance Pay';return;}
   fetch('/api/ltc-rate?amount='+encodeURIComponent(amount),{headers:{accept:'application/json'}})
   .then(function(r){return r.json();}).then(function(d){
     if(d&&d.rate>0){rateEl.textContent='$'+Number(d.rate).toFixed(2)+' / LTC';
@@ -2261,18 +2307,19 @@ var wdAmt=document.getElementById('wdAmount');if(wdAmt)wdAmt.addEventListener('i
 var wdMax=document.getElementById('wdMaxBtn');if(wdMax)wdMax.addEventListener('click',function(){var a=document.getElementById('wdAmount');if(a&&pc)a.value=Number(pc.dataset.balance||0).toFixed(2);loadPromoRate();});
 var wdSub=document.getElementById('wdSubmit');if(wdSub)wdSub.addEventListener('click',function(){
   var msg=document.getElementById('wdMsg');var address=document.getElementById('wdAddress').value.trim();
+  var binanceUid=(document.getElementById('wdBinanceUid')||{}).value||'';binanceUid=binanceUid.trim();
   var amount=Number(document.getElementById('wdAmount').value||0);var bal=Number(pc?pc.dataset.balance:0);
   if(!(amount>0)){msg.textContent='Enter an amount.';msg.className='cashMsg err';return;}
   if(amount>bal){msg.textContent='Amount is more than your balance.';msg.className='cashMsg err';return;}
-  if(!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';document.getElementById('wdAddress').focus();return;}
+  if(wdMethod==='ltc'&&!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';document.getElementById('wdAddress').focus();return;}
+  if(wdMethod==='binance'&&!/^[0-9]{5,20}$/.test(binanceUid)){msg.textContent='Enter your Binance Pay UID (numbers only).';msg.className='cashMsg err';document.getElementById('wdBinanceUid').focus();return;}
   var btn=this;btn.disabled=true;msg.textContent='Sending request…';msg.className='cashMsg';
-  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:pc?pc.dataset.s1:'',p:pc?pc.dataset.p:'',ltc_address:address,visitor_id:gcVisitorId,amount:amount})})
+  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:pc?pc.dataset.s1:'',p:pc?pc.dataset.p:'',method:wdMethod,ltc_address:wdMethod==='ltc'?address:'',binance_uid:wdMethod==='binance'?binanceUid:'',visitor_id:gcVisitorId,amount:amount})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){btn.disabled=false;
     if(!x.ok){msg.textContent=x.d.error||'Request failed — try again.';msg.className='cashMsg err';return;}
     setBalance(x.d.balance,x.d.pending,x.d.coins,false);
-    msg.textContent='✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
-    document.getElementById('wdAddress').value='';var a=document.getElementById('wdAmount');if(a)a.value=Number(x.d.balance||0).toFixed(2);loadPromoRate();
+    msg.textContent=wdMethod==='binance'?'✅ Withdraw request sent! Admin will check and pay to your Binance Pay UID.':'✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';var a=document.getElementById('wdAmount');if(a)a.value=Number(x.d.balance||0).toFixed(2);loadPromoRate();
   }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
 });
 function closeCash(){cashOverlay.classList.remove('open');document.body.style.overflow='';}
@@ -2338,12 +2385,14 @@ cashOverlay.addEventListener('click',function(e){if(e.target===cashOverlay)close
 document.getElementById('cashSubmit').addEventListener('click',function(){
   var msg=document.getElementById('cashMsg');
   var address=document.getElementById('cashAddress').value.trim();
+  var binanceUid=((document.getElementById('cashBinanceUid')||{}).value||'').trim();
   var s1=pc?pc.dataset.s1:'';
   var promoP=pc?pc.dataset.p:'';
   
-  if(!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';return;}
+  if(cashMethod==='ltc'&&!address){msg.textContent='Enter your LTC address.';msg.className='cashMsg err';return;}
+  if(cashMethod==='binance'&&!/^[0-9]{5,20}$/.test(binanceUid)){msg.textContent='Enter your Binance Pay UID (numbers only).';msg.className='cashMsg err';return;}
   var btn=this;btn.disabled=true;msg.textContent='Sending request…';msg.className='cashMsg';
-  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:s1,p:promoP,ltc_address:address,visitor_id:gcVisitorId,amount:(pc&&pc.dataset.own&&document.getElementById('cashAmount'))?Number(document.getElementById('cashAmount').value||0):undefined})})
+  fetch('/api/withdraw',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({s1:s1,p:promoP,method:cashMethod,ltc_address:cashMethod==='ltc'?address:'',binance_uid:cashMethod==='binance'?binanceUid:'',visitor_id:gcVisitorId,amount:(pc&&pc.dataset.own&&document.getElementById('cashAmount'))?Number(document.getElementById('cashAmount').value||0):undefined})})
   .then(function(r){return r.json().then(function(d){return{ok:r.ok,d:d};});})
   .then(function(x){
     btn.disabled=false;
@@ -2351,8 +2400,8 @@ document.getElementById('cashSubmit').addEventListener('click',function(){
       if(x.d.error&&x.d.error.indexOf('Login to your promoter account')===0){setTimeout(function(){closeCash();openAuth('login');},1400);}
       return;}
     setBalance(x.d.balance,x.d.pending,x.d.coins,false);
-    msg.textContent='✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
-    document.getElementById('cashAddress').value='';
+    msg.textContent=cashMethod==='binance'?'✅ Withdraw request sent! Admin will check and pay to your Binance Pay UID.':'✅ Withdraw request sent! Admin will check and pay to your LTC address.';msg.className='cashMsg ok';
+    document.getElementById('cashAddress').value='';var cb=document.getElementById('cashBinanceUid');if(cb)cb.value='';
     setTimeout(closeCash,2600);
   }).catch(function(){btn.disabled=false;msg.textContent='Connection failed — try again.';msg.className='cashMsg err';});
 });
@@ -2429,14 +2478,16 @@ ${ownPage ? `<div id="overviewBox">
 <div class="exploreBox" id="myLinkBox"><div class="secHead"><h2>⭐ My Link</h2><p>Full payment comes to your balance. Share with your own people, pay them yourself.</p></div><div class="promoLinkOut">${escHtml(myLink)}</div><div class="quickRow"><button type="button" class="accountBtn" id="copyOwnLinkBtn" data-copy="${escAttr(myLink)}">🔗 Copy My Link</button><button type="button" class="cashOutBtn" data-goto="withdraw">Cash Out →</button></div><div class="ovStats"><div class="ovStat"><small>Total leads</small><b id="ovTotalLeads">${Number(progress.totalLeads)||0}</b></div><div class="ovStat"><small>Total income</small><b id="ovTotalIncome">$${money(progress.earned).toFixed(2)}</b></div></div></div>
 </div>
 <div id="withdrawBox" style="display:none">
-<div class="secHead"><h2>💸 Withdraw — Litecoin (LTC)</h2><p>No minimum — withdraw any amount up to your balance.</p></div>
+<div class="secHead"><h2>💸 Withdraw</h2><p>No minimum — withdraw any amount up to your balance. Choose LTC or Binance Pay.</p></div>
+<div class="payTabs" role="tablist" aria-label="Withdraw method"><button type="button" class="payTab payTabLtc on" id="wdTabLtc">🔵 Litecoin<small>LTC address</small></button><button type="button" class="payTab payTabBinance" id="wdTabBinance">🟡 Binance Pay<small>UID only</small></button></div>
 <div class="wdForm">
 <div class="cashField"><label>Amount (USD)</label><div class="amountRow"><input id="wdAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00" value="${bal}"><button type="button" class="maxBtn" id="wdMaxBtn">MAX</button></div></div>
-<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="wdAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
-<div class="infoRows"><div class="infoRow"><span>Available balance</span><b id="wdBalance">$${bal}</b></div><div class="infoRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Balance after</span><b id="wdAfter">$0.00</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
+<div class="cashField" id="wdLtcField"><label>Your LTC (Litecoin) address</label><input id="wdAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
+<div class="cashField" id="wdBinanceField" style="display:none"><label>Your Binance Pay UID</label><input id="wdBinanceUid" type="text" inputmode="numeric" placeholder="e.g. 123456789" autocomplete="off" spellcheck="false" value="${escAttr(account.binance_uid || "")}"></div>
+<div class="infoRows"><div class="infoRow"><span>Available balance</span><b id="wdBalance">$${bal}</b></div><div class="infoRow" id="wdRateRow"><span>Rate</span><b id="promoRate">…</b></div><div class="infoRow"><span>You receive</span><b id="promoReceive">≈ — LTC</b></div><div class="infoRow"><span>Balance after</span><b id="wdAfter">$0.00</b></div><div class="infoRow"><span>Status</span><b>${Number(progress.pending) > 0 ? "⏳ A withdraw is pending admin check" : "Ready"}</b></div></div>
 <button type="button" class="cashOutBtn" id="wdSubmit" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>
 <div class="cashMsg" id="wdMsg"></div>
-<div class="progressSub">Admin checks and sends payment to your LTC address. The Rate above is locked when you request.</div>
+<div class="progressSub" id="wdNote">Admin checks and sends payment to your LTC address. The Rate above is locked when you request.</div>
 </div>
 </div>
 <div class="historyCard" id="historyCard" style="display:none">
@@ -2456,6 +2507,10 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="cashField"><label>Your LTC (Litecoin) address</label><input id="setLtcAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false" value="${escAttr(account.ltc_address || "")}"></div>
 <button type="button" class="genLinkFull" id="saveLtcBtn">Save LTC address</button>
 <div class="cashMsg" id="ltcMsg"></div>
+<div class="secHead"><h2>🟡 Saved Binance Pay UID</h2><p>Withdraw page will use this UID automatically.</p></div>
+<div class="cashField"><label>Your Binance Pay UID</label><input id="setBinanceUid" type="text" inputmode="numeric" placeholder="e.g. 123456789" autocomplete="off" spellcheck="false" value="${escAttr(account.binance_uid || "")}"></div>
+<button type="button" class="genLinkFull" id="saveBinanceBtn" style="background:linear-gradient(135deg,#f0b90b,#f8d33a);color:#1a1200">Save Binance UID</button>
+<div class="cashMsg" id="binanceMsg"></div>
 <div class="secHead"><h2>🔑 Change password</h2><p>Use at least 8 characters.</p></div>
 <div class="cashField"><label>Current password</label><input id="curPassword" type="password" autocomplete="current-password"></div>
 <div class="cashField" style="margin-top:9px"><label>New password</label><input id="newPassword" type="password" autocomplete="new-password"></div>
@@ -2515,8 +2570,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v28.css">
-<link rel="preload" as="script" href="/assets/gc-v28.js">
+<link rel="stylesheet" href="/assets/gc-v29.css">
+<link rel="preload" as="script" href="/assets/gc-v29.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2578,17 +2633,19 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="overlay" id="cashOverlay" role="dialog" aria-modal="true" aria-labelledby="cashTitle">
 <div class="sheet">
 <div class="sheetTop"><h3 id="cashTitle">💸 Cash Out</h3><button type="button" class="x" id="cashClose" aria-label="Close">×</button></div>
+<div class="payTabs" role="tablist" aria-label="Withdraw method"><button type="button" class="payTab payTabLtc on" id="cashTabLtc">🔵 Litecoin<small>LTC address</small></button><button type="button" class="payTab payTabBinance" id="cashTabBinance">🟡 Binance Pay<small>UID only</small></button></div>
 <div class="sheetReward"><span>Your balance</span><b id="cashBalance">$0.00</b></div>
-<div class="sheetReward"><span>Rate</span><b id="cashRate">—</b></div>
+<div class="sheetReward" id="cashRateRow"><span>Rate</span><b id="cashRate">—</b></div>
 <div class="sheetReward"><span>You receive</span><b id="cashReceive">≈ — LTC</b></div>
 <div class="cashField" id="cashAmountField" style="display:none"><label>Amount (USD)</label><div class="amountRow"><input id="cashAmount" type="number" min="0" step="0.01" inputmode="decimal" placeholder="0.00"><button type="button" class="maxBtn" id="cashMaxBtn">MAX</button></div></div>
-<div class="cashField"><label>Your LTC (Litecoin) address</label><input id="cashAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
+<div class="cashField" id="cashLtcField"><label>Your LTC (Litecoin) address</label><input id="cashAddress" type="text" placeholder="ltc1... or L..." autocomplete="off" spellcheck="false"></div>
+<div class="cashField" id="cashBinanceField" style="display:none"><label>Your Binance Pay UID</label><input id="cashBinanceUid" type="text" inputmode="numeric" placeholder="e.g. 123456789" autocomplete="off" spellcheck="false"></div>
 <button type="button" class="start" id="cashSubmit">Request Withdraw →</button>
 <div class="cashMsg" id="cashMsg"></div>
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v28.js" defer></script>
+<script src="/assets/gc-v29.js" defer></script>
 </body></html>`;
 }
 
@@ -2847,7 +2904,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 
   <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(74,222,128,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="6" width="20" height="12" rx="2"/><circle cx="12" cy="12" r="2.5"/><path d="M6 12h.01M18 12h.01"/></svg></div><h2 id="sec-withdrawals">Withdraw requests — Cash Out (LTC)</h2></div>
-    <div class="sub">Promoters can withdraw any amount up to their balance (MAX = full balance, no minimum). Visitors withdraw their full balance once they reach the minimum coins. Check the request, send LTC to their address, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
+    <div class="sub">Promoters can withdraw any amount up to their balance (MAX = full balance, no minimum). Visitors withdraw their full balance once they reach the minimum coins. Check the request, send LTC to their address or pay their Binance Pay UID, then tap <b>Mark paid</b>. <b>Reject</b> returns the amount to their balance.</div>
     <div class="msg" id="wdMsg"></div>
     <div id="withdrawals" class="tableWrap"><span class="sub">No withdraw requests yet.</span></div>
   </div>
@@ -2943,8 +3000,8 @@ async function load(){
       s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.cut_percent?(u.total_payout*u.cut_percent/100):u.total_payout);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td>'+esc(u.cut_percent)+'%</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
-    $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>LTC address</th><th>Status</th><th>Action</th></tr>'+
-      s.withdrawals.map(w=>'<tr><td>'+esc(w.username)+'<br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':'')+'</td><td><code style="word-break:break-all">'+esc(w.ltc_address)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(w.ltc_address)+'">Copy address</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>').join('')+'</table>';
+    $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>Destination</th><th>Status</th><th>Action</th></tr>'+
+      s.withdrawals.map(w=>{const bin=w.method==='binance';const dest=bin?(w.binance_uid||''):w.ltc_address;return '<tr><td>'+esc(w.username)+'<br><span class="badge" style="background:'+(bin?'#f0b90b;color:#1a1200':'#2563eb')+'">'+(bin?'🟡 Binance Pay':'🔵 LTC')+'</span><br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(bin?'<br><b>Send $'+Number(w.amount||0).toFixed(2)+' via Binance Pay</b>':(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':''))+'</td><td>'+(bin?'<span class="sub">Binance Pay UID</span><br>':'')+'<code style="word-break:break-all">'+esc(dest)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(dest)+'">'+(bin?'Copy UID':'Copy address')+'</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>';}).join('')+'</table>';
   } else $('withdrawals').innerHTML='<span class="sub">No withdraw requests yet.</span>';
   window.__leads=s.leads||[];
   const uniq=(arr)=>[...new Set(arr.filter(Boolean))].sort();
@@ -3196,7 +3253,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v28.css" || url.pathname === "/assets/gc-v28.js") {
+    if (url.pathname === "/assets/gc-v29.css" || url.pathname === "/assets/gc-v29.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3220,7 +3277,7 @@ async function handleFetch(request, env, ctx) {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "6") return;
+        if (row && row.v === "7") return;
         await initDb(db);
         await ensureAccountColumns(db);
         // One-time backfill: freeze current split onto old leads so future
@@ -3234,7 +3291,7 @@ async function handleFetch(request, env, ctx) {
           }
         } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "6").run().catch(() => {});
+          .bind("__schema_version", "7").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3536,6 +3593,16 @@ async function handleFetch(request, env, ctx) {
       await db.prepare(`UPDATE users SET ltc_address=? WHERE username_lower=?`).bind(addr || null, account.username_lower).run();
       return json({ ok: true, ltc_address: addr });
     }
+    if (url.pathname === "/api/account/binance-uid" && request.method === "POST") {
+      if (!(await rateLimit(db, `binuid:${ip}`, 30))) return json({ error: "Too many requests — try again later" }, 429);
+      const account = await promoterFromCookie(request, db);
+      if (!account) return json({ error: "Login to your promoter account first" }, 401);
+      const body = await request.json().catch(() => ({}));
+      const uid = cap(body.binance_uid || "", 32).trim();
+      if (uid && !validBinanceUid(uid)) return json({ error: "Enter a valid Binance Pay UID (numbers only)" }, 400);
+      await db.prepare(`UPDATE users SET binance_uid=? WHERE username_lower=?`).bind(uid || null, account.username_lower).run();
+      return json({ ok: true, binance_uid: uid });
+    }
     if (url.pathname === "/api/account/change-password" && request.method === "POST") {
       if (!(await rateLimit(db, `chpw:${ip}`, 20))) return json({ error: "Too many attempts — try again later" }, 429);
       const account = await promoterFromCookie(request, db);
@@ -3560,9 +3627,14 @@ async function handleFetch(request, env, ctx) {
       if (!(await rateLimit(db, `withdraw:${ip}`, 20))) return json({ error: "Too many requests — try again later" }, 429);
       const body = await request.json().catch(() => ({}));
       // No amount, no threshold: withdraw always sends the FULL balance.
-      const ltc = cap(body.ltc_address || "", 100).trim();
-      if (!validLtcAddress(ltc))
+      const method = body.method === "binance" ? "binance" : "ltc";
+      const ltc = method === "ltc" ? cap(body.ltc_address || "", 100).trim() : "";
+      const binanceUid = method === "binance" ? cap(body.binance_uid || "", 32).trim() : "";
+      if (method === "ltc" && !validLtcAddress(ltc))
         return json({ error: "Enter a valid LTC (Litecoin) address" }, 400);
+      if (method === "binance" && !validBinanceUid(binanceUid))
+        return json({ error: "Enter a valid Binance Pay UID (numbers only)" }, 400);
+      const destText = method === "binance" ? `🟡 <b>Binance Pay UID:</b> <code>${escHtml(binanceUid)}</code>` : `🏦 <b>LTC:</b> <code>${escHtml(ltc)}</code>`;
       const pTok = cap(body.p || "", 32).trim();
       if (pTok) {
         // Visitor cashout on an encrypted promoted link — no account needed,
@@ -3580,24 +3652,24 @@ async function handleFetch(request, env, ctx) {
         if (vb.pending > 0) return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409);
         if (coinsOf(amount) < rules.minCoins)
           return json({ error: `Minimum withdraw is ${rules.minCoins} coins — you have ${coinsOf(amount)} coins.` }, 400);
-        const snap = await ltcRateInfo(db, amount);
+        const snap = method === "binance" ? { rate: null, ltc_amount: null } : await ltcRateInfo(db, amount);
         const vid = "w" + randToken(12);
         const s2key = `gc1_${pTok}_${vid12}`;
         try {
           await db.prepare(
-            `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins) VALUES(?,?,?,?,?,'pending',?,?,?,?)`
-          ).bind(vid, "v:" + s2key, `Visitor (via ${promo.username})`, amount, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(amount)).run();
+            `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins,method,binance_uid) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,?)`
+          ).bind(vid, "v:" + s2key, `Visitor (via ${promo.username})`, amount, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(amount), method, binanceUid || null).run();
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await visitorBalance(db, pTok, vid12);
         const vnotify = async () => {
           const botToken = await getSetting(db, "bot_token");
           const chatId = await getSetting(db, "chat_id");
           if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
-          const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via promoter:</b> ${escHtml(promo.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)} (${coinsOf(amount)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n🏦 <b>LTC:</b> <code>${escHtml(ltc)}</code>\n\nCheck it in the GiftCash admin panel.`;
+          const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via promoter:</b> ${escHtml(promo.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)} (${coinsOf(amount)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
           await sendTelegram(botToken, chatId, text).catch(() => {});
         };
         if (ctx && ctx.waitUntil) ctx.waitUntil(vnotify()); else await vnotify();
-        return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount });
+        return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
       }
       const s1 = cap(body.s1 || "", 64).trim();
       const account = await promoterFromCookie(request, db);
@@ -3613,15 +3685,15 @@ async function handleFetch(request, env, ctx) {
         if (vb.pending > 0) return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409);
         if (coinsOf(vb.balance) < rules.minCoins)
           return json({ error: `Minimum withdraw is ${rules.minCoins} coins — you have ${coinsOf(vb.balance)} coins.` }, 400);
-        const snap = await ltcRateInfo(db, vb.balance);
+        const snap = method === "binance" ? { rate: null, ltc_amount: null } : await ltcRateInfo(db, vb.balance);
         const vid = "w" + randToken(12);
         try {
           await db.prepare(
-            `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins) VALUES(?,?,?,?,?,'pending',?,?,?,?)`
-          ).bind(vid, "v:" + identityKey, s1 ? `Visitor (via ${s1})` : "Visitor", vb.balance, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(vb.balance)).run();
+            `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins,method,binance_uid) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,?)`
+          ).bind(vid, "v:" + identityKey, s1 ? `Visitor (via ${s1})` : "Visitor", vb.balance, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(vb.balance), method, binanceUid || null).run();
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await identityBalance(db, identityKey);
-        return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount });
+        return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
       }
       const ownS1 = account.username;
       const bal = await promoterBalance(db, ownS1);
@@ -3636,23 +3708,23 @@ async function handleFetch(request, env, ctx) {
       if (bal.pending > 0) return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409);
       if (amount <= 0)
         return json({ error: "No balance to withdraw yet — complete an offer first" }, 400);
-      const snap = await ltcRateInfo(db, amount);
+      const snap = method === "binance" ? { rate: null, ltc_amount: null } : await ltcRateInfo(db, amount);
       const id = "w" + randToken(12);
       try {
         await db.prepare(
-          `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins) VALUES(?,?,?,?,?,'pending',?,?,?,?)`
-        ).bind(id, ownS1.toLowerCase(), bal.username, amount, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(amount)).run();
+          `INSERT INTO withdrawals(id,username_lower,username,amount,ltc_address,status,created_at,ltc_rate,ltc_amount,coins,method,binance_uid) VALUES(?,?,?,?,?,'pending',?,?,?,?,?,?)`
+        ).bind(id, ownS1.toLowerCase(), bal.username, amount, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(amount), method, binanceUid || null).run();
       } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
       const after = await promoterBalance(db, ownS1);
       const notify = async () => {
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
         if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
-        const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}\n🏦 <b>LTC:</b> <code>${escHtml(ltc)}</code>\n\nCheck it in the GiftCash admin panel.`;
+        const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}\n${destText}\n\nCheck it in the GiftCash admin panel.`;
         await sendTelegram(botToken, chatId, text).catch(() => {});
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
-      return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount });
+      return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
     }
 
     if (url.pathname === "/api/admin-session" && request.method === "GET") {
@@ -3720,7 +3792,7 @@ async function handleFetch(request, env, ctx) {
       const stats = {};
       for (const r of statsRes.results || []) stats[r.u] = { leads: Number(r.c) || 0, total_payout: Number(r.total) || 0 };
       const wdRes = await db.prepare(
-        `SELECT id,username,amount,ltc_address,status,created_at,decided_at,ltc_rate,ltc_amount,coins FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
+        `SELECT id,username,amount,ltc_address,status,created_at,decided_at,ltc_rate,ltc_amount,coins,method,binance_uid FROM withdrawals ORDER BY CASE status WHEN 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 50`
       ).all().catch(() => ({ results: [] }));
       const withdrawals = wdRes.results || [];
       const users = await Promise.all((usersRes.results || []).map(async (u) => {
