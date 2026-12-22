@@ -297,7 +297,7 @@ check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length 
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 check("postback OK", r.status === 200);
 await new Promise((res) => setTimeout(res, 50));
-check("telegram lead sent chat+channel, default promoter 70% of $1.25 = $0.88", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("$0.88") && telegramCalls[3].body.chat_id==="@mychannel");
+check("telegram lead sent chat+channel, default promoter 30% of $1.25 = $0.38", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("$0.38") && telegramCalls[3].body.chat_id==="@mychannel");
 check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
 
 // duplicate retry same lead_id
@@ -381,8 +381,8 @@ check("landing shows GiftCash + user chip, offers-setup (no keys yet), no Admin 
 r = await worker.fetch(req("/admin"), env, ctx);
 html = (await r.text()) + assetText;
 check("admin page at /admin promoter design + link copy", r.status === 200 && html.includes("Gift") && html.includes("Promoters &amp; their links") && html.includes("statPromoters") && html.includes("https://giftcash.fun/?s1="));
-check("admin big Promoter gets % input default 70 + slider + per-user override editor",
-  html.includes("✂️ Promoter gets %") && html.includes('id="cutPercent"') && html.includes('value="70"') &&
+check("admin big Promoter gets % input default 30 + slider + per-user override editor",
+  html.includes("✂️ Promoter gets %") && html.includes('id="cutPercent"') && html.includes('value="30"') &&
   html.includes('id="cutRange"') && html.includes("Admin keeps") && html.includes("data-save-cut") && html.includes("data-reset-cut"));
 check("GiftCash one word, no space, in landing + admin titles", html.includes('<span class="wordmark">Gift<span>Cash</span></span> Admin') && !html.includes("Gift Cash"));
 check("admin script quote-safe (no broken inline onclick)", !html.includes('onclick="copyUserLink(') && html.includes("data-copy-user") && html.includes("data-del-user"));
@@ -1269,7 +1269,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const vh = await rr.text();
   check("visitor: no $0.00 / 0 coins offer shown", !vh.includes('data-reward="$0.00') && !vh.includes("· 0 coins") && !vh.includes("Zero Reward Offer"));
   check("visitor: tiny $0.04 payout parsed not zero", vh.includes("Tiny BD Offer"));
-  // default: no global setting + no override = promoter 70 / Admin 30
+  // default: no global setting + no override = promoter 30 / Admin 70 ($10 -> $3)
   settings.delete("cut_percent");
   users.get("settings1").cut_percent = 0;
   users.get("settings1").cut_override = null;
@@ -1277,8 +1277,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   promoLinks.set(ownTok, { token: ownTok, username_lower: "settings1", margin_percent: 100, created_at: Date.now(), name: "My Link", short_code: "ownLnk", kind: "own" });
   rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
   const oh = await rr.text();
-  check("My Link default 70%: offers show 70% reward, no zero filter wipeout",
-    oh.includes("Tiny BD Offer") && oh.includes('data-reward="$0.70 · 700 coins"') &&
+  check("My Link default 30%: offers show 30% reward, no zero filter wipeout",
+    oh.includes("Tiny BD Offer") && oh.includes('data-reward="$0.30 · 300 coins"') &&
     !oh.includes("No offers available") && !oh.includes('data-reward="$0.00 ·'));
   check("My Link visitor: offers/progress only, no withdraw button/text",
     oh.includes('data-main-link="1"') && oh.includes("The promoter pays you manually") &&
@@ -1289,7 +1289,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   users.get("settings1").cut_override = 50;
   rr = await worker.fetch(req("/?p=" + ownTok), env, ctx);
   const oh50 = await rr.text();
-  check("My Link override 50: offer price $0.50 on $1 offer, beats global 70",
+  check("My Link override 50: offer price $0.50 on $1 offer, beats global 30",
     oh50.includes('data-reward="$0.50 · 500 coins"') && !oh50.includes('data-reward="$1.00'));
   rr = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OwnBase&payout=2.00&s1=gc_${ownTok}&s2=abcdef012345&lead_id=900000777&country_code=BD&ip=8.8.8.9`), env, ctx);
   const ownLead = leads.get("900000777");

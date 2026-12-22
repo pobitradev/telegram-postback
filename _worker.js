@@ -151,7 +151,7 @@ async function loadSettings(db) {
   return settingsCache.promise;
 }
 async function getSetting(db, k) {
-  if (k === "session") {
+  if (k === "session" || k === "cut_percent" || k === "cut_default_30_migrated") {
     const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind(k).first().catch(() => null);
     return row ? row.v : null;
   }
@@ -219,13 +219,27 @@ function parseCutPercent(v) {
   return Math.min(n, 100);
 }
 // Cut model (Pobitra, 2026-12-22): ONE big Admin margin for everyone.
-// Default: Admin keeps 30%, promoter gets 70% of gross (the pool).
-// Stored cut_percent = promoter pool %; unset/0 = default 70, never 100.
+// Default: promoter gets 30% of gross (the pool), Admin keeps 70%.
+// Stored cut_percent = promoter pool %; unset/0 = default 30, never 100.
+// $10 offer -> $3.00 shown/credited pool. Admin sets X% = promoter gets X%.
 // A per-user cut_override (set in Admin user list) beats the global.
-const DEFAULT_PROMOTER_PERCENT = 70;
+const DEFAULT_PROMOTER_PERCENT = 30;
 function effectivePoolPercent(v) { return parseCutPercent(v) || DEFAULT_PROMOTER_PERCENT; }
 async function globalPoolPercent(db) {
-  return effectivePoolPercent(await getSetting(db, "cut_percent"));
+  let v = await getSetting(db, "cut_percent");
+  // One-time live fix (2026-12-22): wrong default 70 was saved live;
+  // promoter default is 30 ($10 -> $3). Flag stops re-migrating if
+  // Admin later deliberately sets 70. Cut reads bypass cache (above)
+  // so Admin's % is always the live % everywhere.
+  if (!(await getSetting(db, "cut_default_30_migrated"))) {
+    if (Number(v) === 70) {
+      await setSetting(db, "cut_percent", "30");
+      try { await db.prepare(`UPDATE users SET cut_percent=30 WHERE cut_override IS NULL`).run(); } catch {}
+      v = "30";
+    }
+    await setSetting(db, "cut_default_30_migrated", "1");
+  }
+  return effectivePoolPercent(v);
 }
 async function poolPercentFor(db, user) {
   if (user && user.cut_override !== null && user.cut_override !== undefined && user.cut_override !== "")
@@ -3128,11 +3142,11 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
   <div class="sectionHead" id="sec-promoters"><div class="sectionNum">2</div><div><h2>Cut Ratio &amp; Promoter Links</h2><div class="sub">Create promoter links, set each cut %, leads arrive in Telegram.</div></div></div>
   <div class="card">
     <div class="cardHead"><div class="ic" style="background:rgba(34,197,94,.16)"><svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg></div><h2>Promoters &amp; their links</h2></div>
-    <div class="sub">Everyone uses the <b>global Promoter %</b> from Cut / Ratio (default <b>70%</b> — Admin keeps 30%). Only fill the override if this one promoter should get a different %. Example: global 70 → a $1.00 offer shows $0.70 on My Link.</div>
+    <div class="sub">Everyone uses the <b>global Promoter %</b> from Cut / Ratio (default <b>30%</b> — Admin keeps 70%). Only fill the override if this one promoter should get a different %. Example: global 30 → a $10.00 offer shows $3.00 on My Link.</div>
     <label>Promoter username / code</label>
     <input id="newUsername" placeholder="rahim" autocomplete="off">
     <label>Promoter gets % — override only (blank = global)</label>
-    <input id="newUserCut" type="number" min="1" max="100" step="any" placeholder="blank = global 70%" autocomplete="off">
+    <input id="newUserCut" type="number" min="1" max="100" step="any" placeholder="blank = global 30%" autocomplete="off">
     <div class="row"><button id="addUserBtn">Add / update promoter</button></div>
     <div class="msg" id="userMsg"></div>
     <div id="users" class="tableWrap"><span class="sub">No promoters yet.</span></div>
@@ -3150,14 +3164,14 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
     <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
-    <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">70%</span></label>
+    <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">30%</span></label>
     <div style="display:flex;align-items:center;gap:12px;margin:6px 0">
-      <input id="cutPercent" type="number" min="1" max="100" step="any" value="70" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
+      <input id="cutPercent" type="number" min="1" max="100" step="any" value="30" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
       <div style="font-size:34px;font-weight:900">%</div>
-      <div class="sub" id="cutExample" style="font-size:15px;line-height:1.5">Promoter gets <b>70%</b> · Admin keeps <b>30%</b><br>$1.00 offer → My Link shows <b>$0.70</b></div>
+      <div class="sub" id="cutExample" style="font-size:15px;line-height:1.5">Promoter gets <b>30%</b> · Admin keeps <b>70%</b><br>$10.00 offer → My Link shows <b>$3.00</b></div>
     </div>
-    <input id="cutRange" type="range" min="1" max="100" step="1" value="70" style="width:100%;height:34px">
-    <div class="sub">One setting for <b>everyone</b> — no need to set each promoter separately. Default 70% (Admin keeps 30%). A different % for one person: set it in the Promoters list (override).</div>
+    <input id="cutRange" type="range" min="1" max="100" step="1" value="30" style="width:100%;height:34px">
+    <div class="sub">One setting for <b>everyone</b> — no need to set each promoter separately. Default 30% (Admin keeps 70%). A different % for one person: set it in the Promoters list (override).</div>
   </div>
 
   <div class="card">
@@ -3193,7 +3207,7 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 const $=id=>document.getElementById(id);
 async function api(path,opts={}){const ctl=new AbortController();const timer=setTimeout(()=>ctl.abort(),8000);try{const r=await fetch(path,{headers:{'content-type':'application/json'},signal:ctl.signal,...opts});const d=await r.json().catch(()=>({}));if(!r.ok)throw new Error(d.error||('HTTP '+r.status));return d}catch(e){throw new Error(e&&e.name==='AbortError'?'Connection timed out — check your internet and tap Try again.':(e.message||'Connection failed — tap Try again.'))}finally{clearTimeout(timer)}}
 function show(id){['loadingCard','setupCard','loginCard','dash'].forEach(x=>$(x).classList.toggle('hidden',x!==id))}
-function updateCutExample(){const v=Math.min(100,Math.max(1,Number($('cutPercent').value)||70));
+function updateCutExample(){const v=Math.min(100,Math.max(1,Number($('cutPercent').value)||30));
   const ex=$('cutExample');if(ex)ex.innerHTML='Promoter gets <b>'+v+'%</b> · Admin keeps <b>'+(100-v)+'%</b><br>$1.00 offer → My Link shows <b>$'+(v/100).toFixed(2)+'</b>';
   const b=$('cutBadge');if(b)b.textContent='Promoter '+v+'% · Admin '+(100-v)+'%';}
 document.addEventListener('input',e=>{
@@ -3234,9 +3248,9 @@ async function load(){
   $('channelId').value=s.channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
-  $('cutPercent').value=s.cut_percent||70;
-  if($('cutRange'))$('cutRange').value=s.cut_percent||70;
-  $('cutBadge').textContent='Promoter '+(s.cut_percent||70)+'% · Admin '+(100-(s.cut_percent||70))+'%';
+  $('cutPercent').value=s.cut_percent||30;
+  if($('cutRange'))$('cutRange').value=s.cut_percent||30;
+  $('cutBadge').textContent='Promoter '+(s.cut_percent||30)+'% · Admin '+(100-(s.cut_percent||30))+'%';
   $('cutBadge').style.background='#14532d';
   updateCutExample();
   $('postbackLink').textContent=s.postback_url;
@@ -3310,7 +3324,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||70),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||30),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
   $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -3384,7 +3398,7 @@ function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="s
   var html=d.offers.map(function(o){return '<div style="display:flex;gap:10px;align-items:flex-start;border:1px solid rgba(148,184,255,.25);border-radius:12px;padding:10px">'
    +(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:10px;object-fit:cover">':'')
    +'<div style="flex:1"><b>'+esc(o.name)+'</b><div class="sub">'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'')+'</div></div>'
-   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||70)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
+   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||30)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
    +(o.boosted?'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(o.key)+'">🚀 Boosted ✓ Unboost</button>'
               :'<button type="button" data-boost="'+esc(o.key)+'" data-name="'+esc(o.name)+'">🚀 Boost</button>')
    +'</div></div>';}).join('');
@@ -3443,7 +3457,7 @@ function renderPresence(list){
   const cutInput=$('cutPercent');
   if(cutInput){const wrap=cutInput.parentElement;const lbl=wrap.previousElementSibling;const range=$('cutRange');const note=range?range.nextElementSibling:null;
     if(lbl)cutCard.appendChild(lbl);cutCard.appendChild(wrap);if(range)cutCard.appendChild(range);if(note&&note.classList.contains('sub'))cutCard.appendChild(note);}
-  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">Example: Promoter gets 70% → $1.00 offer shows $0.70 on My Link and promoter receives $0.70, Admin keeps $0.30. Promote links: visitor gets that pool minus promoter margin. One person different? Override in Promoters list.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
+  cutCard.insertAdjacentHTML('beforeend','<div class="sub" style="margin-top:10px">Example: Promoter gets 30% → $10.00 offer shows $3.00 on My Link and promoter receives $3.00, Admin keeps $7.00. Promote links: visitor gets that pool minus promoter margin. One person different? Override in Promoters list.</div><div class="row"><button type="button" class="saveAllBtn">Save settings</button></div>');
   pages.cut.appendChild(cutCard);
   // Shield settings move out of offers card
   const shCard=document.createElement('div');shCard.className='card';
@@ -4358,7 +4372,7 @@ async function handleFetch(request, env, ctx) {
           .bind(s1.toLowerCase()).first().catch(() => null);
       }
       // Pool % = per-user override, else global Admin margin (default
-      // promoter 70 / Admin 30). My Link shows 100% of that pool.
+      // promoter 30 / Admin 70). My Link shows 100% of that pool.
       let cutPercent = await poolPercentFor(db, cutUser);
       const poolPercent = cutPercent;
       if (visitorMode && promo.kind !== "own") {
