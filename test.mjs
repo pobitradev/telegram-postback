@@ -1403,5 +1403,27 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   check("admin side menu pages: dashboard/promoters/visitors/leads/payments/cut/telegram/shield/offers",
     ['data-nav="dashboard"','data-nav="promoters"','data-nav="visitors"','data-nav="leads"','data-nav="payments"','data-nav="cut"','data-nav="telegram"','data-nav="shield"','data-nav="offers"','Online now','buildAdminPages'].every(x=>ah.includes(x)));
 }
+// Pobitra 2026-12-22 17:38 screenshot case: $1.92 Fontmaker iOS via
+// other locker, AdBlue sent literal source={source}. Telegram must show
+// FULL $1.92 (not 30% $0.58), no placeholder, flag, completing IP.
+{
+  const sec = settings.get("postback_secret");
+  let rr = await worker.fetch(req(`/postback?secret=${sec}&source={source}&offer_name=Fontmaker%20iOS%20CPE&payout=1.92&payout_cents=192&lead_id=900000192&country_code=US&ip=174.216.243.229`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  const tg = telegramCalls.at(-1).body.text;
+  check("$1.92 other-locker: FULL $1.92 not $0.58, no {source}, flag+IP shown",
+    rr.status === 200 && tg.includes("Payout (full):</b> $1.92") && !tg.includes("$0.58") &&
+    !tg.includes("{source}") && tg.includes("🇺🇸 United States (US)") &&
+    tg.includes("174.216.243.229") && tg.includes("User:</b> Admin"));
+  check("$1.92 other-locker: snapshot kind admin, shares 0 (not null)",
+    leads.get("900000192").kind_snapshot === "admin" &&
+    leads.get("900000192").promoter_share === 0 && leads.get("900000192").pool_amount === 0);
+  // Network sends empty ip token: IP line still present, honestly.
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=NoIpOffer&payout=2.40&lead_id=900000193&country_code=US&ip=`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  const tg2 = telegramCalls.at(-1).body.text;
+  check("empty ip token: Telegram IP line present 'not sent by network', FULL $2.40",
+    tg2.includes("IP:</b> not sent by network") && tg2.includes("Payout (full):</b> $2.40"));
+}
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

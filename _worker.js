@@ -304,7 +304,12 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
     `🎯 <b>Offer:</b> ${escHtml(l.offer_name || l.offer_id || "-")}`,
     `🌍 <b>Country:</b> ${ci ? `${ci.flag} ${escHtml(ci.name)} (${ci.code})` : escHtml(clean(l.country_code) || "-")}${place ? ` · ${escHtml(place)}` : ""}`,
   );
-  if (clean(l.ip)) lines.push(`🌐 <b>IP:</b> <code>${escHtml(clean(l.ip))}</code>`);
+  // Completing IP always shown (Pobitra, 2026-12-22). AdBlue's {ip}
+  // token sometimes arrives empty — say so plainly instead of hiding
+  // the line, so a missing IP is visible, never silently absent.
+  lines.push(clean(l.ip)
+    ? `🌐 <b>IP:</b> <code>${escHtml(clean(l.ip))}</code>`
+    : `🌐 <b>IP:</b> not sent by network`);
   if (device || osBrowser) lines.push(`📱 <b>Device:</b> ${escHtml([device, osBrowser].filter(Boolean).join(" · "))}`);
   if (tied && split.promo) lines.push(`🔗 <b>Link:</b> ${split.kind === "own" ? "⭐ My Link (direct)" : "Promote link"}`);
   else if (tied) lines.push(`🔗 <b>Link:</b> Direct s1 link`);
@@ -4133,7 +4138,10 @@ async function handleFetch(request, env, ctx) {
       if (!pwHash) return json({ setup_done: false, authed: false });
       if (!(await isAuthed(request, db))) return json({ setup_done: true, authed: false });
       const secret = await getSetting(db, "postback_secret");
-      const tpl = "source={source}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
+      // No source={source}: AdBlue has no {source} token, it arrived
+      // literally as "{source}" in Telegram. ip={ip} stays — that is
+      // the completing IP shown in the lead message.
+      const tpl = "offer_id={offer_id}&offer_name={offer_name}&payout={payout}&payout_cents={payout_cents}&ip={ip}&status={status}&unix={unix}&s1={s1}&s2={s2}&lead_id={lead_id}&click_id={click_id}&country_code={country_code}";
       const { results } = await db.prepare(
         `SELECT lead_id,offer_id,offer_name,payout,country_code,s1,s2,click_id,status,ip,visitor_key,credited,telegram_status,created_at,promoter_share,visitor_share,pool_amount,kind_snapshot
          FROM leads ORDER BY created_at DESC LIMIT 100`
@@ -4220,7 +4228,7 @@ async function handleFetch(request, env, ctx) {
         ltc_margin_percent: (await visitorRules(db)).ltcMargin,
         total_leads: totalsRow ? Number(totalsRow.c) || 0 : 0,
         total_payout: totalsRow ? Number(totalsRow.total) || 0 : 0,
-        postback_url: `${url.origin}/postback?secret=${secret}&${tpl}`,
+        postback_url: `https://giftcash.fun/postback?secret=${secret}&${tpl}`,
         users,
         withdrawals,
         pending_withdrawals: withdrawals.filter((w) => w.status === "pending").length,
