@@ -254,20 +254,39 @@ function displayPayout(payout, cutPercent) {
   return (amount * cut / 100).toFixed(2);
 }
 function leadMessage(l, cutPercent = 0, user = null, split = null) {
+  // AdBlue may send the literal template token when source is empty —
+  // never show a placeholder like {source} in Telegram.
+  const src = String(l.source || "").trim();
+  const realSource = src && !/^[{[%<].*[}%>\]]$/.test(src) && !/^(undefined|null|none|n\/a)$/i.test(src) ? src : "";
   const lines = [
-    `🎉 <b>New Lead!</b>` + (l.source ? ` (${escHtml(l.source)})` : ""),
+    `🎉 <b>New Lead!</b>` + (realSource ? ` (${escHtml(realSource)})` : ""),
     ``,
     `💰 <b>Payout:</b> $${escHtml(displayPayout(l.payout, cutPercent))}`,
   ];
-  if (split && split.promo) {
+  if (split && split.promo && split.kind === "own") {
+    // My Link: promoter keeps the whole Admin pool (default 30% of
+    // gross) and pays their visitor manually — not "100% margin",
+    // and no $0.00 visitor line.
+    lines.push(`🤝 <b>Promoter keeps (${split.poolPercent}% pool):</b> $${split.promoterShare.toFixed(2)}`);
+    lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
+  } else if (split && split.promo) {
     lines.push(`🤝 <b>Promoter keeps (${split.margin}% margin):</b> $${split.promoterShare.toFixed(2)}`);
     lines.push(`🎁 <b>Visitor gets:</b> $${split.visitorShare.toFixed(2)}`);
   }
   lines.push(`👤 <b>User:</b> ${escHtml(user ? user.username : (l.s1 || "Admin"))}`);
+  const ci = countryInfo(l.country_code);
+  const clean = (v) => { const t = String(v || "").trim();
+    return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
+  const place = [clean(l.city), clean(l.region)].filter(Boolean).join(", ");
+  const device = clean(l.device) || (clean(l.user_agent) ? deviceOf(l.user_agent) : "");
+  const osBrowser = [clean(l.os), clean(l.browser)].filter(Boolean).join(" · ");
   lines.push(
     `🎯 <b>Offer:</b> ${escHtml(l.offer_name || l.offer_id || "-")}`,
-    `🌍 <b>Country:</b> ${escHtml(l.country_code || "-")}`,
+    `🌍 <b>Country:</b> ${ci ? `${ci.flag} ${escHtml(ci.name)} (${ci.code})` : escHtml(clean(l.country_code) || "-")}${place ? ` · ${escHtml(place)}` : ""}`,
   );
+  if (clean(l.ip)) lines.push(`🌐 <b>IP:</b> <code>${escHtml(clean(l.ip))}</code>`);
+  if (device || osBrowser) lines.push(`📱 <b>Device:</b> ${escHtml([device, osBrowser].filter(Boolean).join(" · "))}`);
+  if (split && split.promo) lines.push(`🔗 <b>Link:</b> ${split.kind === "own" ? "⭐ My Link (direct)" : "Promote link"}`);
   if (l.s2 && !/^gc1_/.test(l.s2)) lines.push(`🏷️ <b>s2:</b> ${escHtml(l.s2)}`);
   lines.push(`🧾 <b>Lead ID:</b> ${escHtml(l.lead_id)}`);
   lines.push(`🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`);
@@ -485,6 +504,10 @@ async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
          (await makePromoLink(db, account.username_lower, parseMargin(account.margin_percent)));
 }
+// What this browser's visitor page shows as earned: promote link =
+// visitor share; My Link (own) = the full pool price they saw on the
+// offer (promoter pays them manually, withdraw stays blocked there).
+function visitorVisibleShare(sp) { return sp.kind === "own" ? sp.pool : sp.visitorShare; }
 async function visitorBalance(db, token, visitorId) {
   const empty = { balance: 0, earned: 0, pending: 0, paid: 0, completed: 0, lastLead: null, lastLeadId: "" };
   if (!/^[a-f0-9]{16}$/.test(token || "") || !/^[a-f0-9]{12}$/.test(visitorId || "")) return empty;
@@ -494,10 +517,10 @@ async function visitorBalance(db, token, visitorId) {
   ).bind(s2key).all().catch(() => ({ results: [] }));
   const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
-  splits.forEach((sp) => { earned += sp.visitorShare; });
+  splits.forEach((sp) => { earned += visitorVisibleShare(sp); });
   const firstRow = (rows.results || [])[0];
   const lastLead = firstRow ? { lead_id: firstRow.lead_id, offer_name: cap(firstRow.offer_name || "", 120),
-    payout: splits[0].visitorShare.toFixed(2), created_at: firstRow.created_at } : null;
+    payout: visitorVisibleShare(splits[0]).toFixed(2), created_at: firstRow.created_at } : null;
   earned = Math.round(earned * 10000) / 10000;
   let pending = 0, paid = 0;
   const wres = await db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
@@ -519,10 +542,10 @@ async function identityBalance(db, visitorKey) {
   ).bind(visitorKey).all().catch(() => ({ results: [] }));
   const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
-  splits.forEach((sp) => { earned += sp.visitorShare; });
+  splits.forEach((sp) => { earned += visitorVisibleShare(sp); });
   const firstRow = (rows.results || [])[0];
   const lastLead = firstRow ? { lead_id: firstRow.lead_id, offer_name: cap(firstRow.offer_name || "", 120),
-    payout: splits[0].visitorShare.toFixed(2), created_at: firstRow.created_at } : null;
+    payout: visitorVisibleShare(splits[0]).toFixed(2), created_at: firstRow.created_at } : null;
   earned = Math.round(earned * 10000) / 10000;
   let pending = 0, paid = 0;
   const pm = visitorKey.match(/^p:([a-f0-9]{16}):([a-f0-9]{12})$/);
@@ -610,6 +633,11 @@ async function promoterStats(db, s1) {
     uniqueVisitors: visitors.size, visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
     lastLeadId: "", lastLead: null };
 }
+async function visitorOfferLocked(db, visitorKey, rules) {
+  if (!visitorKey) return false;
+  const vb = await identityBalance(db, visitorKey);
+  return vb.completed >= rules.maxOffers || (vb.completed >= 1 && coinsOf(vb.earned) >= rules.minCoins);
+}
 async function userProgress(db, s1, visitorCtx = null) {
   if (visitorCtx) {
     const vb = visitorCtx.identityKey
@@ -621,7 +649,7 @@ async function userProgress(db, s1, visitorCtx = null) {
              pending: vb.pending, registered: false, lastLeadId: vb.lastLeadId, lastLead: vb.lastLead,
              coins: balanceCoins, earnedCoins, minCoins: rules.minCoins, maxOffers: rules.maxOffers,
              canCashout: balanceCoins >= rules.minCoins && vb.completed >= 1 && vb.pending <= 0,
-             locked: vb.completed >= rules.maxOffers };
+             locked: vb.completed >= rules.maxOffers || (vb.completed >= 1 && earnedCoins >= rules.minCoins) };
   }
   const stats = await promoterStats(db, s1);
   return { ...stats, goal: 1, locked: false };
@@ -715,6 +743,12 @@ async function handlePostback(request, env, ctx, url) {
     source: q("source", 64),
     unix_ts: q("unix", 20),
     ip: q("ip", 64),
+    device: q("device", 80) || q("device_type", 80),
+    os: q("os", 80),
+    browser: q("browser", 80),
+    user_agent: q("user_agent", 300) || q("ua", 300),
+    city: q("city", 80),
+    region: q("region", 80) || q("state", 80),
   };
   if (!lead.lead_id) return new Response("missing lead_id", { status: 400 });
   // Encrypted promoter link: feed s1 = gc_<token>, s2 = visitor id.
@@ -1598,7 +1632,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v32.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v33.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2120,7 +2154,15 @@ setInterval(pollLive,5000);
 var pc=document.getElementById('progressCard');
 var gcVisitorId='';
 try{gcVisitorId=localStorage.getItem('gc_visitor_token')||'';}catch(e){}
-if(pc&&pc.dataset.visitorId){gcVisitorId=pc.dataset.visitorId;try{localStorage.setItem('gc_visitor_token',gcVisitorId);}catch(e){}}
+if(pc&&pc.dataset.visitorId&&/^[a-f0-9]{12}$/.test(gcVisitorId)&&gcVisitorId!==pc.dataset.visitorId){
+  // This browser already has an identity (completed offers/balance);
+  // cookie rotated — restore it and reload once so the page shows
+  // this browser's real progress instead of 0/2.
+  var gcRestored=false;try{gcRestored=sessionStorage.getItem('gc_vrestore')===gcVisitorId;}catch(e){}
+  if(!gcRestored){try{sessionStorage.setItem('gc_vrestore',gcVisitorId);}catch(e){}
+    fetch('/api/visitor/restore',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({visitor_id:gcVisitorId})})
+    .then(function(){location.reload();}).catch(function(){});}
+}else if(pc&&pc.dataset.visitorId){gcVisitorId=pc.dataset.visitorId;try{localStorage.setItem('gc_visitor_token',gcVisitorId);}catch(e){}}
 var authOverlay=document.getElementById('authOverlay'),authMode='signup';
 function openAuth(mode){authMode=mode;
   document.getElementById('tabSignup').classList.toggle('on',mode==='signup');
@@ -2683,7 +2725,7 @@ if(pc){
         var done=d.completed||0,maxO=d.max_offers||2,minC=d.min_coins||500,earnC=d.earned_coins||0;
         var pt=document.getElementById('progressText');if(pt)pt.textContent=Math.min(done,maxO)+'/'+maxO+' offers';
         var bf=document.getElementById('barFill');if(bf)bf.style.width=Math.min(100,Math.round(earnC/minC*100))+'%';
-        var ps=document.getElementById('progressSub');if(ps)ps.textContent=d.locked?'✅ Offer limit reached for this visitor.':('1 big offer or '+maxO+' offers max. Tip: try a bigger offer to withdraw faster.');
+        var ps=document.getElementById('progressSub');if(ps)ps.textContent=d.locked?('✅ '+done+' offer'+(done===1?'':'s')+' completed on this browser — offer limit reached.'+(pc.dataset.mainLink?' ⭐ The promoter pays you manually.':'')):done>0?('✅ '+done+' offer'+(done===1?'':'s')+' completed on this browser.'+(pc.dataset.mainLink?' ⭐ The promoter pays you manually.':'')):pc.dataset.mainLink?'⭐ The promoter pays you manually.':('1 big offer or '+maxO+' offers max. Tip: try a bigger offer to withdraw faster.');
         if(d.locked&&!pc.dataset.locked){pc.dataset.locked='1';setTimeout(function(){location.reload();},1200);}
       }
       if(typeof d.balance==='number')setBalance(d.balance,d.pending,d.coins,d.can_cashout);
@@ -2706,7 +2748,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
     const maxOffers = Math.max(1, Number(progress.maxOffers) || 2);
     const coins = Math.max(0, Number(progress.coins) || 0);
     const earnedCoins = Math.max(coins, Number(progress.earnedCoins) || 0);
-    const locked = !ownPage && done >= maxOffers;
+    const locked = !ownPage && (done >= maxOffers || !!progress.locked);
     const mainLinkVisitor = visitorMode && promoKind === "own";
     const canCashout = ownPage ? Number(progress.balance) > 0 : !!progress.canCashout;
     const coinPct = minCoins > 0 ? Math.min(100, Math.round(earnedCoins / minCoins * 100)) : 100;
@@ -2757,7 +2799,7 @@ ${ownPage ? `<div id="overviewBox">
 <div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
-<div class="progressSub" id="progressSub">${locked ? "✅ Offer limit reached for this visitor." : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
+<div class="progressSub" id="progressSub">${locked ? `✅ ${done} offer${done===1?"":"s"} completed on this browser — offer limit reached.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : done > 0 ? `✅ ${done} offer${done===1?"":"s"} completed on this browser.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">${mainLinkVisitor ? "No account needed. Complete offers here — the promoter pays you manually." : "No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready."}</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your account, payout address and password.</p></div>
@@ -2832,8 +2874,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v32.css">
-<link rel="preload" as="script" href="/assets/gc-v32.js">
+<link rel="stylesheet" href="/assets/gc-v33.css">
+<link rel="preload" as="script" href="/assets/gc-v33.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2916,7 +2958,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v32.js" defer></script>
+<script src="/assets/gc-v33.js" defer></script>
 </body></html>`;
 }
 
@@ -3543,7 +3585,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v32.css" || url.pathname === "/assets/gc-v32.js") {
+    if (url.pathname === "/assets/gc-v33.css" || url.pathname === "/assets/gc-v33.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3606,7 +3648,7 @@ async function handleFetch(request, env, ctx) {
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
       const passRules = await visitorRules(db);
-      if (row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= passRules.maxOffers)
+      if (await visitorOfferLocked(db, row.visitor_key, passRules))
         return json({ ok: false, detail: "✅ Offer limit reached for this visitor. Cash out your balance when ready." }, 403);
       if ((await creditedCountForIp(db, ip)) >= passRules.maxOffers)
         return json({ ok: false, detail: "✅ Offer limit reached for this network/IP. Cash out your balance when ready." }, 403);
@@ -3656,7 +3698,7 @@ async function handleFetch(request, env, ctx) {
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
       const openRules = await visitorRules(db);
-      if ((row.visitor_key && (await creditedCountForVisitor(db, row.visitor_key)) >= openRules.maxOffers) ||
+      if ((await visitorOfferLocked(db, row.visitor_key, openRules)) ||
           (await creditedCountForIp(db, ip)) >= openRules.maxOffers)
         return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor/network. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
       const pass = cap(url.searchParams.get("pass") || "", 128);
@@ -3731,12 +3773,23 @@ async function handleFetch(request, env, ctx) {
       return json({ leads: await liveLeads(db) });
     }
 
+    if (url.pathname === "/api/visitor/restore" && request.method === "POST") {
+      // Browser kept its visitor id in localStorage but the cookie was
+      // lost/rotated: rebind the cookie so progress/balance/offers all
+      // reflect this browser's completed offers again.
+      if (!(await rateLimit(db, `vrestore:${ip}`, 30))) return json({ error: "rate limited" }, 429);
+      const body = await request.json().catch(() => ({}));
+      const vid = cap(body.visitor_id || "", 12);
+      if (!/^[a-f0-9]{12}$/.test(vid)) return json({ error: "bad visitor id" }, 400);
+      return new Response(JSON.stringify({ ok: true }), { headers: { "content-type": "application/json",
+        "set-cookie": `gc_visitor=${vid}; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=${365 * 24 * 3600}` } });
+    }
     if (url.pathname === "/api/progress" && request.method === "GET") {
       if (!(await rateLimit(db, `progress:${ip}`, 120))) return json({ error: "rate limited" }, 429);
       const pTok = cap(url.searchParams.get("p") || "", 32);
       const vcm = (request.headers.get("cookie") || "").match(/(?:^|;\s*)gc_visitor=([a-f0-9]{12})/);
       const qVid = cap(url.searchParams.get("visitor_id") || "", 12);
-      const visitorId = vcm ? vcm[1] : (/^[a-f0-9]{12}$/.test(qVid) ? qVid : "");
+      const visitorId = /^[a-f0-9]{12}$/.test(qVid) ? qVid : (vcm ? vcm[1] : "");
       if (pTok) {
         const prog = await userProgress(db, "", { token: pTok, visitorId, identityKey: visitorId ? `p:${pTok}:${visitorId}` : "" });
         return json({ completed: prog.completed, goal: prog.goal, locked: prog.locked, last_lead: prog.lastLead, balance: prog.balance, earned: prog.earned, pending: prog.pending, coins: prog.coins, earned_coins: prog.earnedCoins, min_coins: prog.minCoins, max_offers: prog.maxOffers, can_cashout: prog.canCashout });

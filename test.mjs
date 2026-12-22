@@ -254,8 +254,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v32.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v32.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v33.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v33.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -728,8 +728,8 @@ check("split lead stored normalized s1=rahim s2=gc1_token_visitor",
   leads.get("200000001").s1 === "rahim" && leads.get("200000001").s2 === `gc1_${promoTok}_${visitorId}`);
 r = await worker.fetch(req("/?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 html = (await r.text()) + assetText;
-check("visitor balance 2500 coins on promoted link, 1/2 offers, not locked yet",
-  html.includes('id="balanceAmt">$2.50') && html.includes("2,500 coins · 1000 coins = $1") && html.includes("1/2 offers") && !html.includes("offer lockedOffer"));
+check("visitor balance 2500 coins on promoted link, 1/2 offers, locked at min reached",
+  html.includes('id="balanceAmt">$2.50') && html.includes("2,500 coins · 1000 coins = $1") && html.includes("1/2 offers") && html.includes("offer lockedOffer") && html.includes("completed on this browser"));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: vcookie } }), env, ctx);
 prog = await r.json();
 check("visitor progress api balance 2.50 completed 1", prog.balance === 2.5 && prog.completed === 1);
@@ -1106,8 +1106,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v32.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v32.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v33.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v33.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1115,7 +1115,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v32.css") && gateHtml.includes("/assets/gc-v32.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v33.css") && gateHtml.includes("/assets/gc-v33.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "8");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1188,9 +1188,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v32.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v33.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v32.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v33.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1297,6 +1297,25 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   check("My Link lead credit = pool only (cut50 of $2 = $1 promoter, $0 visitor)",
     rr.status === 200 && !!ownLead && ownLead.pool_amount === 1 &&
     ownLead.promoter_share === 1 && ownLead.visitor_share === 0);
+  // Same browser revisits My Link: progress 1/2 + pool balance shown
+  rr = await worker.fetch(req("/?p=" + ownTok, { headers: { cookie: "gc_visitor=abcdef012345" } }), env, ctx);
+  const ohAfter = await rr.text();
+  check("My Link after lead: 1/2 progress + $1.00/1000 coins balance, locked",
+    ohAfter.includes("1/2 offers") && ohAfter.includes('id="balanceAmt">$1.00') &&
+    ohAfter.includes("1,000 coins") && ohAfter.includes("completed on this browser") &&
+    ohAfter.includes("offer lockedOffer"));
+  rr = await worker.fetch(req("/api/progress?p=" + ownTok + "&visitor_id=abcdef012345"), env, ctx);
+  const ownProg = await rr.json();
+  check("My Link progress api: completed 1 balance 1 locked",
+    ownProg.completed === 1 && ownProg.balance === 1 && ownProg.coins === 1000 && ownProg.locked === true);
+  const ownTg = telegramCalls.at(-1).body.text;
+  check("Telegram My Link: 50% pool wording, no 100% margin, flag+IP, no placeholder source",
+    ownTg.includes("Promoter keeps (50% pool):</b> $1.00") && !ownTg.includes("100% margin") &&
+    !ownTg.includes("Visitor gets:</b> $0.00") && ownTg.includes("🇧🇩 Bangladesh (BD)") &&
+    ownTg.includes("8.8.8.9") && ownTg.includes("My Link (direct)") && !ownTg.includes("{source}"));
+  rr = await worker.fetch(post("/api/visitor/restore", { visitor_id: "abcdef012345" }), env, ctx);
+  check("visitor restore rebinds cookie", rr.status === 200 &&
+    (rr.headers.get("set-cookie") || "").includes("gc_visitor=abcdef012345"));
 }
 
 // ---- audit regressions: snapshot, double-pay, chargeback, claim ----
