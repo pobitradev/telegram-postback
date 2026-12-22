@@ -1738,7 +1738,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v34.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v35.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -1868,7 +1868,7 @@ h1 .grad{background:linear-gradient(90deg,#4ade80,#38bdf8,#c084fc);-webkit-backg
 .tickWho .tickVerb{color:#86efac;font-weight:800;font-size:11.5px}
 .tickOffer{color:#9db0d6;font-size:11.5px;font-weight:700;max-width:190px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tickReward{display:flex;flex-direction:column;align-items:flex-end;line-height:1.25;padding-left:10px;border-left:1px solid rgba(148,184,255,.25)}
-.tickCoins{font-size:13.5px;font-weight:950;color:#fbbf24;white-space:nowrap}
+.tickCoins{font-size:13.5px;font-weight:950;color:#fbbf24;white-space:nowrap}.coinIco{display:inline-block;width:13px;height:13px;border-radius:50%;background:radial-gradient(circle at 35% 30%,#fde68a,#f59e0b 65%,#b45309);border:1px solid #fbbf24;vertical-align:-2px;margin-right:3px;box-shadow:inset 0 0 0 2px rgba(120,53,15,.35)}
 .tickAmt{font-size:11.5px;font-weight:900;color:#4ade80;white-space:nowrap}
 .tickDot{display:none}
 .coverArt{position:absolute;inset:0;width:100%;height:100%}
@@ -2236,7 +2236,7 @@ function tickItemEl(t){
   main.appendChild(who);main.appendChild(offer);
   var rew=document.createElement('span');rew.className='tickReward';
   var coins=document.createElement('span');coins.className='tickCoins';
-  coins.textContent='🪙 '+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'));
+  coins.innerHTML='<span class="coinIco"></span>'+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'));
   var amt=document.createElement('span');amt.className='tickAmt';amt.textContent=(wd?'$':'+$')+t.amount;
   rew.appendChild(coins);rew.appendChild(amt);
   item.appendChild(logo);item.appendChild(main);item.appendChild(rew);
@@ -2947,7 +2947,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   }
   const tickFlag = (cc) => /^[A-Z]{2}$/.test(String(cc||"").toUpperCase()) ? String.fromCodePoint(...[...String(cc).toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : "";
   const tickCard = (t) => { const wd = t.kind === "withdrawal"; const coins = Number(t.coins) || Math.round((Number(t.amount)||0)*COINS_PER_USD);
-    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${escHtml(t.user || "A member")}${t.country ? " " + tickFlag(t.country) : ""} <span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins">🪙 ${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
+    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${escHtml(t.user || "A member")}${t.country ? " " + tickFlag(t.country) : ""} <span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins"><span class="coinIco"></span>${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
   const tickItems = ticker.length
     ? ticker.map(tickCard).join("")
     : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
@@ -2995,8 +2995,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v34.css">
-<link rel="preload" as="script" href="/assets/gc-v34.js">
+<link rel="stylesheet" href="/assets/gc-v35.css">
+<link rel="preload" as="script" href="/assets/gc-v35.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3079,7 +3079,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v34.js" defer></script>
+<script src="/assets/gc-v35.js" defer></script>
 </body></html>`;
 }
 
@@ -3677,7 +3677,7 @@ load();
       else list.forEach(function(t){
         var s=document.createElement('span');
         s.className='adminTickCard';
-        s.textContent=(t.kind==='withdrawal'?'💸 ':'🎁 ')+(t.user||'A member')+(t.country?' '+flag(t.country):'')+(t.kind==='withdrawal'?' withdrew ':' completed ✓ '+(t.offer||'an offer')+' · ')+'🪙 '+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'))+' · '+(t.kind==='withdrawal'?'$':'+$')+t.amount;
+        s.textContent=(t.kind==='withdrawal'?'💸 ':'🎁 ')+(t.user||'A member')+(t.country?' '+flag(t.country):'')+(t.kind==='withdrawal'?' withdrew ':' completed ✓ '+(t.offer||'an offer')+' · ')+'● '+((Number(t.coins)||Math.round((Number(t.amount)||0)*1000)).toLocaleString('en-US'))+' · '+(t.kind==='withdrawal'?'$':'+$')+t.amount;
         track.appendChild(s);
       });
     }
@@ -3719,7 +3719,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v34.css" || url.pathname === "/assets/gc-v34.js") {
+    if (url.pathname === "/assets/gc-v35.css" || url.pathname === "/assets/gc-v35.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
