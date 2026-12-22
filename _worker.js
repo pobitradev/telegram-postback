@@ -629,8 +629,10 @@ async function userProgress(db, s1, visitorCtx = null) {
 
 async function liveLeads(db) {
   // Public live ticker for EVERY page (gate, visitor, promoter dashboard,
-  // admin): real credited leads + real PAID withdrawals only, always
-  // anonymized — no username, no lead/withdrawal id ever leaves the server.
+  // admin): real credited leads + real PAID withdrawals only. Pobitra's
+  // order 2026-12-22: show the PROMOTER username (so a promoter sees the
+  // lead came through their direct link), never "A member". No lead/
+  // withdrawal id ever leaves the server.
   try {
     const [rows, wd] = await Promise.all([
       db.prepare(
@@ -642,7 +644,7 @@ async function liveLeads(db) {
          ORDER BY l.created_at DESC LIMIT 12`
       ).all(),
       db.prepare(
-        `SELECT amount, status, created_at, decided_at FROM withdrawals
+        `SELECT amount, status, created_at, decided_at, username FROM withdrawals
          WHERE status='paid' ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 12`
       ).all().catch(() => ({ results: [] })),
     ]);
@@ -654,7 +656,7 @@ async function liveLeads(db) {
       out.push({
         id: "",
         kind: "lead",
-        user: "A member",
+        user: cap((r.username || r.s1 || "").trim(), 40) || "A member",
         offer: cap(r.offer_name || "an offer", 60),
         amount: (sp.kind === "own" ? sp.pool : sp.visitorShare).toFixed(2),
         country: cap(r.country_code || "", 8),
@@ -665,10 +667,12 @@ async function liveLeads(db) {
       if (w.status && w.status !== "paid") continue;
       const amt = Number(w.amount) || 0;
       if (!(amt > 0)) continue;
+      const wdName = String(w.username || "").trim();
+      const via = wdName.match(/^Visitor \(via (.+)\)$/);
       out.push({
         id: "",
         kind: "withdrawal",
-        user: "A member",
+        user: cap(via ? via[1] : wdName, 40) || "A member",
         offer: "withdrawal",
         amount: amt.toFixed(2),
         country: "",
@@ -1594,7 +1598,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v31.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v32.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2077,7 +2081,7 @@ try{JSON.parse(liveTicker.dataset.ids||'[]').forEach(function(id){if(id)seenLead
 function tickItemEl(t){
   var item=document.createElement('span');item.className='tickItem';
   var av=document.createElement('span');av.className='tickAvatar';av.textContent=t.kind==='withdrawal'?'💸':'★';
-  var who=document.createElement('b');who.textContent='A member';
+  var who=document.createElement('b');who.textContent=t.user||'A member';
   var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=t.offer||'an offer';
   var amt=document.createElement('b');amt.className='tickAmt';amt.textContent=(t.kind==='withdrawal'?'$':'+$')+t.amount;
   item.appendChild(av);item.appendChild(who);
@@ -2108,7 +2112,7 @@ function pollLive(){
     d.leads.forEach(function(t){seenLeadIds[keyOf(t)]=1;});
     renderTicker(d.leads);
     fresh.reverse().forEach(function(t){
-      queueToast(t.kind==='withdrawal'?'💸 A member — Withdrawal paid! $'+t.amount:'🎉 A member — Offer completed! +$'+t.amount,(t.kind==='withdrawal'?'Litecoin (LTC)':(t.offer||'Reward'))+(t.country?' • '+t.country:''),true);
+      queueToast(t.kind==='withdrawal'?'💸 '+(t.user||'A member')+' — Withdrawal paid! $'+t.amount:'🎉 '+(t.user||'A member')+' — Offer completed! +$'+t.amount,(t.kind==='withdrawal'?'Litecoin (LTC)':(t.offer||'Reward'))+(t.country?' • '+t.country:''),true);
     });
   }).catch(function(){});
 }
@@ -2782,7 +2786,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 </section>`;
   }
   const tickItems = ticker.length
-    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${t.kind === "withdrawal" ? "💸" : "★"}</span><b>A member</b> ${t.kind === "withdrawal" ? "withdrew" : "completed"} <span class="tickOffer">${escHtml(t.kind === "withdrawal" ? "withdrawal" : (t.offer || "an offer"))}</span> <b class="tickAmt">${t.kind === "withdrawal" ? "$" : "+$"}${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
+    ? ticker.map(t => `<span class="tickItem"><span class="tickAvatar">${t.kind === "withdrawal" ? "💸" : "★"}</span><b>${escHtml(t.user || "A member")}</b> ${t.kind === "withdrawal" ? "withdrew" : "completed"} <span class="tickOffer">${escHtml(t.kind === "withdrawal" ? "withdrawal" : (t.offer || "an offer"))}</span> <b class="tickAmt">${t.kind === "withdrawal" ? "$" : "+$"}${escHtml(t.amount)}</b></span>`).join('<span class="tickDot">•</span>')
     : `<span class="tickItem tickEmpty">Live completions will appear here — complete an offer to be the first!</span>`;
   const tickDur = Math.max(18, ticker.length * 7);
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}<span class="tickDot">•</span>${tickItems}<span class="tickDot">•</span></div></div></section>`;
@@ -2828,8 +2832,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v31.css">
-<link rel="preload" as="script" href="/assets/gc-v31.js">
+<link rel="stylesheet" href="/assets/gc-v32.css">
+<link rel="preload" as="script" href="/assets/gc-v32.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -2912,7 +2916,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v31.js" defer></script>
+<script src="/assets/gc-v32.js" defer></script>
 </body></html>`;
 }
 
@@ -3496,7 +3500,7 @@ load();
       if(!list){var e=document.createElement('span');e.textContent='Live completions will appear here';track.appendChild(e);}
       else list.forEach(function(t){
         var s=document.createElement('span');
-        s.textContent=(t.kind==='withdrawal'?'💸 A member withdrew withdrawal $':'★ A member completed '+(t.offer||'an offer')+' +$')+t.amount;
+        s.textContent=(t.kind==='withdrawal'?'💸 '+(t.user||'A member')+' withdrew withdrawal $':'★ '+(t.user||'A member')+' completed '+(t.offer||'an offer')+' +$')+t.amount;
         track.appendChild(s);
         var d=document.createElement('span');d.textContent='•';track.appendChild(d);
       });
@@ -3539,7 +3543,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v31.css" || url.pathname === "/assets/gc-v31.js") {
+    if (url.pathname === "/assets/gc-v32.css" || url.pathname === "/assets/gc-v32.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",

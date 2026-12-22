@@ -254,8 +254,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v31.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v31.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v32.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v32.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -509,8 +509,8 @@ check("s1 visitor landing progress 0/1 + bar + toast + poll",
   html.includes('id="toast"') && html.includes("/api/progress") && html.includes("Offer completed"));
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
-check("live ticker anonymized A member + cut amount, no username",
-  html.includes('class="ticker"') && html.includes("liveDot") && html.includes("<b>A member</b> completed") && !html.includes("<b>rahim</b> completed"));
+check("live ticker shows promoter username + cut amount (Pobitra 2026-12-22)",
+  html.includes('class="ticker"') && html.includes("liveDot") && html.includes("<b>rahim</b> completed") && !html.includes("<b>A member</b> completed"));
 check("live ticker: no-username lead hidden (no Admin)", !html.includes("<b>Admin</b> completed"));
 check("normal sticky top bar, no floating pill",
   html.includes(".wrap>nav{position:sticky;top:0") && html.includes("border-bottom:1px solid") &&
@@ -527,9 +527,10 @@ check("live leads: glowing dot only (no LIVE text) + 5s poll + sequential toast 
   html.includes("toastQueue") && html.includes("queueToast"));
 r = await worker.fetch(req("/api/live"), env, ctx);
 const live = await r.json();
-check("api/live public masked, no username/lead-id disclosure",
+check("api/live shows promoter username, no lead-id disclosure",
   Array.isArray(live.leads) && live.leads.length > 0 &&
-  live.leads.every(l => l.user === "A member" && l.id === "" && l.offer));
+  live.leads.every(l => l.user && l.user !== "A member" && l.id === "" && l.offer) &&
+  live.leads.some(l => l.user === "rahim"));
 r = await worker.fetch(req("/"), env, ctx);
 html = (await r.text()) + assetText;
 check("direct guest gate: create account to see offers, no offers/progress", html.includes("Create account to see offers") && !html.includes('id="progressCard"') && !html.includes("Available offers"));
@@ -657,12 +658,12 @@ r = await worker.fetch(post("/api/withdrawals/decide", { id: wd.id, action: "pai
 check("double decide 409", r.status === 409);
 {
   const liveWd = await (await worker.fetch(req("/api/live"), env, ctx)).json();
-  check("paid withdrawal shows in live ticker, anonymized, pending/rejected excluded",
-    liveWd.leads.some(l => l.kind === "withdrawal" && l.user === "A member" && l.id === "" && Number(l.amount) > 0) &&
+  check("paid withdrawal shows in live ticker with username, pending/rejected excluded",
+    liveWd.leads.some(l => l.kind === "withdrawal" && l.user === "rahim" && l.id === "" && Number(l.amount) > 0) &&
     liveWd.leads.filter(l => l.kind === "withdrawal").length === 1);
   const promoHtml = await (await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx)).text();
   check("live ticker on promoter dashboard + paid withdrawal visible",
-    promoHtml.includes('id="liveTicker"') && promoHtml.includes("withdrew") && promoHtml.includes("A member"));
+    promoHtml.includes('id="liveTicker"') && promoHtml.includes("withdrew") && promoHtml.includes("<b>rahim</b>"));
   const adminHtml2 = await (await worker.fetch(req("/admin"), env, ctx)).text();
   check("live ticker on admin page", adminHtml2.includes('id="liveTicker"') && adminHtml2.includes("adminTickTrack"));
 }
@@ -706,9 +707,9 @@ r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
 html = (await r.text()) + assetText;
 const vcookie = (r.headers.get("set-cookie") || "").split(";")[0];
 const visitorId = vcookie.split("=")[1] || "";
-check("promoted link: no account create, no promoter name, visitor cookie set",
+check("promoted link: no account create, no Promoter label (ticker username ok), visitor cookie set",
   r.status === 200 && !html.includes('id="signupBtn"') && !html.includes('id="authOverlay"') &&
-  !html.includes("Promoter:") && !html.includes("rahim") &&
+  !html.includes("Promoter:") &&
   vcookie.startsWith("gc_visitor=") && /^[a-f0-9]{12}$/.test(visitorId));
 check("promoted link reward = visitor share 250 coins on $1 offer (cut50 x margin50)",
   html.includes("250 coins") && html.includes('data-p="' + promoTok + '"'));
@@ -922,10 +923,10 @@ check("copyText defined at top level before offer click (Copy my link works with
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=OtherPromo&payout=1.00&s1=other99&s2=fb-us&lead_id=200000200&country_code=US`), env, ctx);
 let liveAll = await (await worker.fetch(req("/api/live"), env, ctx)).json();
 let liveOwn = await (await worker.fetch(req("/api/live", { headers: { cookie: pcookie } }), env, ctx)).json();
-check("live leads global anonymized for visitor AND promoter, no usernames/ids",
-  liveAll.leads.every(l => l.user === "A member" && l.id === "") && liveOwn.leads.length > 0 &&
-  liveOwn.leads.every(l => l.user === "A member" && l.id === "") &&
-  JSON.stringify(liveOwn).includes("other99") === false);
+check("live leads global with promoter usernames for visitor AND promoter, no ids",
+  liveAll.leads.every(l => l.user && l.id === "") && liveOwn.leads.length > 0 &&
+  liveOwn.leads.every(l => l.user && l.id === "") &&
+  liveAll.leads.some(l => l.user === "other99"));
 check("lead toast sound only with visible lead toast", html.includes("function leadSound()") && html.includes("if(item.sound)leadSound()"));
 
 // ---- visitor flow v2: gate, coins, min 500, max 2, Rate snapshot, admin ----
@@ -934,7 +935,7 @@ html = (await r.text()) + assetText;
 check("direct gate same page: create account to see offers, no offer cards",
   html.includes("Create account to see offers") && !html.includes("Available offers") &&
   html.includes('id="signupBtn"') && html.includes('id="authOverlay"'));
-check("live ticker on home gate too", html.includes('id="liveTicker"') && html.includes("A member"));
+check("live ticker on home gate too", html.includes('id="liveTicker"') && html.includes("rahim"));
 r = await worker.fetch(req("/api/ltc-rate?amount=2.50"), env, ctx);
 let rateInfo = await r.json();
 check("ltc rate: label data only, margin 3% on $100 market = $103, receive floor",
@@ -1105,8 +1106,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v31.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v31.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v32.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v32.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1114,7 +1115,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v31.css") && gateHtml.includes("/assets/gc-v31.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v32.css") && gateHtml.includes("/assets/gc-v32.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "8");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1187,9 +1188,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v31.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v32.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v31.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v32.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
