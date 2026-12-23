@@ -278,8 +278,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v36.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v36.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v37.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v37.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -838,7 +838,7 @@ check("VPN/relay ASN hard block with clear reason", vpn.status === "fail" && vpn
 // datacenter ASN (DigitalOcean) hard block
 r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.11", asn: 14061, org: "DigitalOcean, LLC" }), env, ctx);
 vpn = await r.json();
-check("datacenter ASN warn +40 (BulletCash model, not hard alone)", vpn.status === "warn" && vpn.kind === "datacenter" && vpn.detail.includes("fix:"));
+check("datacenter ASN kind=datacenter (IP risk, hard at pass/open)", vpn.status === "warn" && vpn.kind === "datacenter" && vpn.detail.includes("fix:"));
 // VPN operator name hard block even on unknown ASN
 r = await worker.fetch(reqCf("/api/shield/vpn", { ip: "45.33.10.12", asn: 64500, org: "NordVPN" }), env, ctx);
 vpn = await r.json();
@@ -866,6 +866,18 @@ check("open with pass redirects to real offer", r.status === 302 &&
   (r.headers.get("location") || "").includes("offers.example.com/click"));
 r = await worker.fetch(reqCf(gate.open_url), env, ctx);
 check("pass reuse blocked (one-time)", r.status === 403);
+// mobile IP rotates between pass and open: clean new IP still opens
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals }), env, ctx);
+gate = await r.json();
+r = await worker.fetch(reqCf(gate.open_url, { ip: "45.33.10.55", asn: 24560, org: "Grameenphone Ltd" }), env, ctx);
+check("open after mobile IP change (clean IP) redirects", r.status === 302);
+// VPN at open blocks WITHOUT burning the pass; retry on clean IP works
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals }), env, ctx);
+gate = await r.json();
+r = await worker.fetch(reqCf(gate.open_url, { ip: "45.33.10.10", asn: 13335, org: "Cloudflare, Inc." }), env, ctx);
+check("open on VPN blocked, pass not burned", r.status === 403);
+r = await worker.fetch(reqCf(gate.open_url), env, ctx);
+check("same pass retries OK on clean IP within window", r.status === 302);
 // timezone mismatch alone = warning pass, NOT VPN block
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, timezone: "America/New_York", language: "bn-BD" } }), env, ctx);
@@ -873,16 +885,37 @@ gate = await r.json();
 check("timezone mismatch: BLOCKED early (Pobitra order), score+breakdown shown",
   r.status === 403 && gate.ok === false && gate.detail.includes("Timezone mismatch") && gate.risk_score >= 10 &&
   Array.isArray(gate.breakdown) && gate.breakdown.some(b => b.label.includes("timezone")));
-// webdriver signal hard block server-side
+// webdriver signal = WARNING ONLY server-side (Pobitra 2026-12-23 simplify)
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, webdriver: true } }), env, ctx);
 gate = await r.json();
-check("webdriver signal hard block", r.status === 403 && gate.ok === false && gate.detail.includes("Automated"));
+check("webdriver signal warning only, pass issued", r.status === 200 && gate.ok === true && gate.warning === true);
+// datacenter IP = HARD block at pass endpoint (IP risk strong)
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals, ip: "45.33.10.11", asn: 14061, org: "DigitalOcean, LLC" }), env, ctx);
+gate = await r.json();
+check("datacenter IP hard block at pass", r.status === 403 && gate.ok === false && gate.detail.includes("Datacenter"));
+// language mismatch alone = strong warning, not block
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, language: "de-DE" } }), env, ctx);
+gate = await r.json();
+check("language mismatch strong warning only", r.status === 200 && gate.ok === true && gate.warning === true &&
+  gate.warning_detail.includes("language"));
+// stacked NON-IP mismatches (emulator renderer + platform + fingerprint gone) never block
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
+  body: { ...goodSignals, platform: "Win32", renderer: "SwiftShader", fingerprint: "", screen_w: 0, screen_h: 0, webdriver: true } }), env, ctx);
+gate = await r.json();
+check("stacked device mismatches warning only, never Blocked", r.status === 200 && gate.ok === true && gate.warning === true);
+// pass expiry is hours, not 90 seconds
+{
+  const lastPass = [...shieldPasses.values()].pop();
+  const ttlH = (Number(lastPass.exp) - Number(lastPass.created_at)) / 3600000;
+  check("shield pass expiry ~6 hours (not 90s)", ttlH > 5.9 && ttlH < 6.1);
+}
 // stacked mismatches (tz + language + platform + software renderer) hard block
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, timezone: "America/New_York", language: "de-DE", platform: "Win32", renderer: "SwiftShader" } }), env, ctx);
 gate = await r.json();
-check("stacked mismatches risk-score hard block", r.status === 403 && gate.risk_score >= 5);
+check("stacked mismatches with timezone mismatch hard block (tz strong)", r.status === 403 && gate.risk_score >= 5);
 // expired/unknown token pass request 410
 r = await worker.fetch(reqCf("/api/shield/pass/notarealtoken123", { method: "POST", body: goodSignals }), env, ctx);
 check("unknown token pass 410", r.status === 410);
@@ -1129,7 +1162,7 @@ check("admin leads filters + tap detail + shield log + shield settings UI",
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, renderer: "BlueStacks OpenGL" } }), env, ctx);
 gate = await r.json();
-check("emulator renderer hard block", r.status === 403 && gate.detail.includes("Emulator"));
+check("emulator renderer warning only (2026-12-23)", r.status === 200 && gate.ok === true && gate.warning === true);
 r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Fake&payout=99999&s1=rahim&s2=abcdefabcdef&lead_id=300000099&country_code=US&ip=8.8.8.8`), env, ctx);
 check("suspicious absurd payout stored uncredited", leads.get("300000099") && leads.get("300000099").credited === 0);
 
@@ -1144,8 +1177,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v36.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v36.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v37.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v37.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1153,7 +1186,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v36.css") && gateHtml.includes("/assets/gc-v36.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v37.css") && gateHtml.includes("/assets/gc-v37.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "9");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1178,7 +1211,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r = await worker.fetch(req("/api/offers/preview?country=BD", { headers: { cookie: cookie2 } }), env, ctx);
   const pvBd = await r.json();
   { const sh = await worker.fetch(req("/api/offers/preview?country=US", { headers: { cookie: pcookie, "user-agent": "HeadlessChrome/126" } }), env, ctx);
-    check("preview shield blocks headless promoter", sh.status === 403); }
+    check("preview headless warning-only, not blocked (2026-12-23)", sh.status === 200); }
   check("preview admin BD: only BD offer", r.status === 200 && pvBd.offers.length === 3 && pvBd.offers[0].name === "BD Only Offer" && pvBd.offers.some(o=>o.name==="Tiny BD Offer" && o.payout===0.04));
   r = await worker.fetch(req("/", { headers: { cookie: pcookie } }), env, ctx);
   html = (await r.text()) + assetText;
@@ -1226,9 +1259,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v36.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v37.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v36.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v37.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);

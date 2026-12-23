@@ -1252,8 +1252,12 @@ async function shieldSettings(db) {
     blockScore: Number.isFinite(block) && block >= 1 && block <= 200 ? block : 50,
   };
 }
-// BulletCash-style risk scoring, 0-100. Tier: <warn pass, warn..block-1 warn
-// with exact fix, >=block offer access blocked. Hard signals block at once.
+// Pobitra order 2026-12-23: Shield simplified so real people are not blocked
+// by device trivia. HARD BLOCK only: IP risk (VPN/proxy, datacenter/hosting,
+// high threat score) + timezone mismatch vs IP country. Language mismatch is
+// a strong warning. Everything else (headless/emulator/fingerprint/screen/
+// platform/cookies/network/multi-identity) is WARNING ONLY, never Blocked,
+// and the risk score alone never blocks.
 function shieldRisk(request, signals, vpn, opts = {}) {
   const ua = cap(request.headers.get("user-agent") || "", 400);
   const cc = String((request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "").toUpperCase();
@@ -1264,23 +1268,25 @@ function shieldRisk(request, signals, vpn, opts = {}) {
   if (vpn && vpn.status === "fail") {
     add(50, "VPN/proxy network");
     hard = vpn.detail;
-  } else if (vpn && vpn.kind === "datacenter") add(40, "datacenter/hosting network");
+  } else if (vpn && vpn.kind === "datacenter") {
+    add(50, "datacenter/hosting network");
+    hard = vpn.detail;
+  }
   else if (vpn && vpn.status === "pass" && vpn.kind === "isp") add(-20, "residential/mobile ISP");
   else if (vpn && vpn.status === "warn") add(10, "network type not verified");
   const threat = Number(request.cf && request.cf.threatScore) || 0;
-  if (threat >= 50) add(40, "high network threat score");
+  if (threat >= 50) {
+    add(50, "high network threat score");
+    hard = hard || "This IP/network has a high threat score. Use a clean mobile/home connection (no VPN/proxy), then try again.";
+  }
   else if (threat >= 25) add(15, "network threat score");
   else if (threat >= 10) add(5, "network threat score");
-  if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua)) {
-    add(100, "headless/automated browser");
-    hard = hard || "Automated/headless browser detected. Open the offer in a normal browser on a real device.";
-  }
+  if (s.webdriver === true || /HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))
+    add(30, "headless/automated browser"); // warning only (2026-12-23)
   const renderer = cap(s.renderer || "", 160);
   if (/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua) ||
-      /BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(renderer)) {
-    add(100, "emulator");
-    hard = hard || "Emulator detected. Use a real phone or computer.";
-  }
+      /BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(renderer))
+    add(30, "emulator"); // warning only (2026-12-23)
   const tz = cap(s.timezone || "", 80);
   const zones = TZ_EXPECTED[cc];
   if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) {
@@ -1290,7 +1296,7 @@ function shieldRisk(request, signals, vpn, opts = {}) {
   } else if (zones && !tz) add(10, "timezone unavailable");
   const lang = cap(s.language || "", 20).toLowerCase().split("-")[0];
   const langs = LANG_EXPECTED[cc];
-  if (langs && lang && !langs.includes(lang)) add(5, "browser language does not match IP country");
+  if (langs && lang && !langs.includes(lang)) add(30, "browser language does not match IP country"); // strong warning, not block alone
   const platform = cap(s.platform || "", 60);
   if (platform && /Android/i.test(ua) && !/android|linux/i.test(platform)) add(20, "device platform does not match browser");
   if (platform && /iPhone|iPad/i.test(ua) && !/iphone|ipad|ios|mac/i.test(platform)) add(20, "device platform does not match browser");
@@ -1304,12 +1310,11 @@ function shieldRisk(request, signals, vpn, opts = {}) {
   const cores = Number(s.cores) || 0;
   if (cores && cores < 2) add(5, "very low CPU thread count");
   const multi = Number(opts.multiAccounts) || 0;
-  if (multi >= 2) add(50, "same device used by multiple visitor identities");
-  else if (multi === 1) add(20, "same device used by another visitor identity");
+  if (multi >= 2) add(30, "same device used by multiple visitor identities");
+  else if (multi === 1) add(15, "same device used by another visitor identity");
   score = Math.max(0, Math.min(100, score));
   const reasons = breakdown.filter(b => b.points > 0).map(b => b.label);
-  if (!hard && score >= blockScore)
-    hard = "Shield risk score " + score + "/100 — too many device/network mismatches (" + reasons.join(", ") + "). Turn off VPN/proxy, fix timezone, use a real device and normal browser, then try again.";
+  // Score alone never blocks (2026-12-23): only IP risk + timezone hard-block.
   const FIXES = {
     "VPN/proxy network": "turn off VPN/proxy",
     "datacenter/hosting network": "use normal mobile/home internet (no VPN/proxy)",
@@ -1332,7 +1337,9 @@ function shieldRisk(request, signals, vpn, opts = {}) {
     "same device used by another visitor identity": "use one account/device only",
   };
   const fixes = [...new Set(reasons.map(r => FIXES[r]).filter(Boolean))];
-  const tier = hard ? "block" : score >= warnScore ? "warn" : "pass";
+  // A single strong warning signal (>=30) warns even if the ISP bonus
+  // pulled the total score below the warn threshold.
+  const tier = hard ? "block" : (score >= warnScore || breakdown.some(b => b.points >= 30)) ? "warn" : "pass";
   const warning_detail = tier === "warn"
     ? "Risk score " + score + "/100 (" + reasons.join(", ") + "). Fix: " + fixes.join("; ") + "."
     : "";
@@ -1346,7 +1353,7 @@ async function issueShieldPass(db, clickToken, request, fpHash) {
   await db.prepare(`INSERT INTO shield_passes(token_hash,click_token,ip_hash,ua_hash,fp_hash,exp,used_at,created_at) VALUES(?,?,?,?,?,?,NULL,?)`)
     .bind(await sha256hex(token), clickToken, await sha256hex("gc-ip:" + ip),
       await sha256hex(cap(request.headers.get("user-agent") || "", 400)), fpHash || "",
-      Date.now() + 90 * 1000, Date.now()).run();
+      Date.now() + 6 * 3600 * 1000, Date.now()).run(); // 6h pass (was 90s): one-time, click+UA bound, IP re-checked at open
   return token;
 }
 function shieldBlockedPage(detail) {
@@ -1396,15 +1403,15 @@ function shieldChecks(){
    return{st:'pass',detail:plat+' • '+mob+' • touch points: '+(navigator.maxTouchPoints||0)};
  }},
  {title:'Automated browser',desc:'Checking the browser signature for automated traffic…',run:function(){
-   if(navigator.webdriver===true||window.__webdriver_evaluate||window.__selenium_evaluate||window.callSelenium||document.__webdriver_script_fn||window.domAutomation||window.domAutomationController)return{st:'fail',detail:'Automated browser (webdriver) detected. Bots and automation are not allowed.'};
-   if(/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))return{st:'fail',detail:'Headless / automated browser signature detected. Open the offer in a normal browser.'};
+   if(navigator.webdriver===true||window.__webdriver_evaluate||window.__selenium_evaluate||window.callSelenium||document.__webdriver_script_fn||window.domAutomation||window.domAutomationController)return{st:'warn',detail:'Automated browser (webdriver) sign — warning only. Use a normal browser or the reward may be rejected.'};
+   if(/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright/i.test(ua))return{st:'warn',detail:'Headless / automated browser sign — warning only. Open the offer in a normal browser or the reward may be rejected.'};
    if(/Chrome\\//.test(ua)&&!/Mobile|Android/i.test(ua)&&navigator.plugins&&navigator.plugins.length===0&&!(navigator.mimeTypes&&navigator.mimeTypes.length))return{st:'warn',detail:'Desktop Chrome with no plugins/mime types — unusual, but not blocked.'};
    if(!navigator.languages||!navigator.languages.length)return{st:'warn',detail:'Browser language list is empty — unusual, but not blocked.'};
    return{st:'pass',detail:'Normal browser signature, language: '+navigator.languages[0]};
  }},
  {title:'VPN / proxy detection',desc:'Server is checking whether this connection is a VPN, proxy, or datacenter…',run:function(){
    return fetch('/api/shield/vpn',{cache:'no-store'}).then(function(r){return r.json();}).then(function(j){
-     if(j.status==='fail')return{st:'fail',detail:j.detail||'VPN/proxy detected — turn it off and try again.'};
+     if(j.status==='fail'||j.kind==='datacenter')return{st:'fail',detail:j.detail||'VPN/proxy detected — turn it off and try again.'};
      if(j.status==='warn')return{st:'warn',detail:j.detail||'Network type could not be fully verified.'};
      return{st:'pass',detail:j.detail||'No VPN/proxy signal found.'};
    }).catch(function(){return{st:'warn',detail:'VPN check could not finish. If you use a VPN/proxy, turn it off or the reward may be rejected.'};});
@@ -1418,15 +1425,15 @@ function shieldChecks(){
    return{st:'pass',detail:(country||cc)+' detected • timezone '+(tz||'unknown')+'.'};
  }},
  {title:'Emulator detection',desc:'Checking for BlueStacks, Nox, MuMu, and similar emulators…',run:function(){
-   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))return{st:'fail',detail:'Emulator signature detected. Use a real phone or computer.'};
+   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Emulator|Android SDK built for/i.test(ua))return{st:'warn',detail:'Emulator sign — warning only. Use a real phone or computer or the reward may be rejected.'};
    var r=gl?gl.renderer:'';
-   if(/SwiftShader|llvmpipe|Software Rasterizer/i.test(r))return{st:'fail',detail:'Software graphics renderer ('+r+') — virtual machine / emulator sign. Use a real device.'};
-   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(r))return{st:'fail',detail:'Emulator graphics detected ('+r+'). Use a real phone or computer.'};
+   if(/SwiftShader|llvmpipe|Software Rasterizer/i.test(r))return{st:'warn',detail:'Software graphics renderer ('+r+') — virtual machine sign, warning only. Use a real device or the reward may be rejected.'};
+   if(/BlueStacks|Nox|MuMu|Genymotion|sdk_gphone|Android Emulator/i.test(r))return{st:'warn',detail:'Emulator graphics sign ('+r+') — warning only. Use a real phone or computer or the reward may be rejected.'};
    return{st:'pass',detail:'No emulator signature found.'+(r?' Graphics: '+r.slice(0,70):'')};
  }},
  {title:'Device & screen',desc:'Checking screen resolution, touch, architecture, and display…',run:function(){
    var w=screen.width||0,h=screen.height||0;
-   if(!w||!h)return{st:'fail',detail:'Screen size could not be read.'};
+   if(!w||!h)return{st:'warn',detail:'Screen size could not be read — warning only, you can continue.'};
    return{st:'pass',detail:w+'×'+h+' • pixel ratio '+(window.devicePixelRatio||1)+' • '+(screen.colorDepth||24)+'-bit colour • CPU threads '+(navigator.hardwareConcurrency||'unknown')};
  }},
  {title:'Browser fingerprint',desc:'Checking Canvas, WebGL, memory, plugins, and browser features…',run:function(){
@@ -1755,7 +1762,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v36.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v37.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3012,8 +3019,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v36.css">
-<link rel="preload" as="script" href="/assets/gc-v36.js">
+<link rel="stylesheet" href="/assets/gc-v37.css">
+<link rel="preload" as="script" href="/assets/gc-v37.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3096,7 +3103,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v36.js" defer></script>
+<script src="/assets/gc-v37.js" defer></script>
 </body></html>`;
 }
 
@@ -3736,7 +3743,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v36.css" || url.pathname === "/assets/gc-v36.js") {
+    if (url.pathname === "/assets/gc-v37.css" || url.pathname === "/assets/gc-v37.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3860,7 +3867,7 @@ async function handleFetch(request, env, ctx) {
         return new Response(shieldBlockedPage("Too many attempts — wait a minute and try again from the GiftCash page."), { status: 429, headers: htmlHeadersOpen });
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
-        row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
+        row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
       if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
         return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
       const openRules = await visitorRules(db);
@@ -3876,16 +3883,19 @@ async function handleFetch(request, env, ctx) {
       const ipHash = await sha256hex("gc-ip:" + ip);
       const uaHash = await sha256hex(cap(request.headers.get("user-agent") || "", 400));
       if (!prow || prow.click_token !== token || prow.used_at || Number(prow.exp) < Date.now() ||
-          prow.ip_hash !== ipHash || prow.ua_hash !== uaHash)
-        return new Response(shieldBlockedPage("This Shield pass is expired, already used, or from another device/network. Open the offer again from GiftCash."), { status: 403, headers: htmlHeadersOpen });
-      // Consume first (one-time), then re-check VPN at the moment of opening.
+          prow.ua_hash !== uaHash)
+        return new Response(shieldBlockedPage("This Shield pass is expired, already used, or from another device. Open the offer again from GiftCash."), { status: 403, headers: htmlHeadersOpen });
+      // IP risk re-checked at opening BEFORE consuming the pass, so a blocked
+      // attempt does not burn it — fix the connection and retry the same pass
+      // within its 6h window. Mobile IPs rotate, so an IP change alone is not
+      // a block when the new IP is clean (pass is one-time + UA/click bound).
+      const vpn = await vpnVerdict(request, db);
+      if (vpn.status === "fail" || vpn.kind === "datacenter")
+        return new Response(shieldBlockedPage(vpn.detail), { status: 403, headers: htmlHeadersOpen });
       const consumed = await db.prepare(`UPDATE shield_passes SET used_at=? WHERE token_hash=? AND used_at IS NULL`)
         .bind(Date.now(), passHash).run().catch(() => null);
       if (!consumed || !consumed.meta || consumed.meta.changes !== 1)
         return new Response(shieldBlockedPage("This Shield pass was already used. Open the offer again from GiftCash."), { status: 403, headers: htmlHeadersOpen });
-      const vpn = await vpnVerdict(request, db);
-      if (vpn.status === "fail")
-        return new Response(shieldBlockedPage(vpn.detail), { status: 403, headers: htmlHeadersOpen });
       await recordOfferClick(db, row.s1, row.offer_name, request);
       return new Response(null, { status: 302, headers: { location: row.link, "cache-control": "no-store", "referrer-policy": "origin" } });
     }
@@ -3895,14 +3905,12 @@ async function handleFetch(request, env, ctx) {
       const account = await promoterFromCookie(request, db);
       const admin = account ? false : await isAuthed(request, db);
       if (!account && !admin) return json({ error: "Login to your promoter account to preview offers by country." }, 401);
-      // Shield gate: preview is offer access too. VPN/proxy/datacenter or
-      // headless promoter connections are blocked; admin (owner) exempt.
+      // Shield gate: preview is offer access too. IP risk (VPN/proxy/
+      // datacenter) blocks; headless/emulator is warning-only (2026-12-23).
+      // Admin (owner) exempt.
       if (!admin) {
-        const ua = cap(request.headers.get("user-agent") || "", 400);
-        if (/HeadlessChrome|PhantomJS|Selenium|Puppeteer|Playwright|BlueStacks|Nox|MuMu|Genymotion/i.test(ua))
-          return json({ error: "🛡️ Shield: automated/emulator browser detected. Use a real device and normal browser." }, 403);
         const vpn = await vpnVerdict(request, db);
-        if (vpn.status === "fail")
+        if (vpn.status === "fail" || vpn.kind === "datacenter")
           return json({ error: "🛡️ Shield: " + vpn.detail }, 403);
       }
       const cc = cap(url.searchParams.get("country") || "", 2).toUpperCase();
