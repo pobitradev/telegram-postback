@@ -94,7 +94,7 @@ async function ensureAccountColumns(db) {
   for (const [table,col] of [["leads","visitor_key TEXT"],["leads","credited INTEGER DEFAULT 1"],["clicks","visitor_key TEXT"],
       ["withdrawals","ltc_rate REAL"],["withdrawals","ltc_amount REAL"],["withdrawals","coins INTEGER"],["withdrawals","method TEXT DEFAULT 'ltc'"],["withdrawals","binance_uid TEXT"],["promo_links","name TEXT"],
       ["promo_links","short_code TEXT"],["promo_links","kind TEXT DEFAULT 'promote'"],
-      ["leads","promoter_share REAL"],["leads","visitor_share REAL"],["leads","pool_amount REAL"],["leads","kind_snapshot TEXT"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
+      ["leads","promoter_share REAL"],["leads","visitor_share REAL"],["leads","pool_amount REAL"],["leads","kind_snapshot TEXT"],["leads","bonus_amount REAL"],["leads","bonus_percent REAL"],["leads","global_percent REAL"],["leads","global_pool_amount REAL"],["shield_attempts","visitor_key TEXT"],["shield_attempts","score INTEGER"],["shield_attempts","verdict TEXT"],["shield_attempts","reasons TEXT"]]) {
     try { await db.prepare(`ALTER TABLE ${table} ADD COLUMN ${col}`).run(); } catch {}
   }
   // Visitor cap is now max N credited offers (Admin setting, default 2):
@@ -298,6 +298,14 @@ async function poolPercentFor(db, user) {
     return effectivePoolPercent(user.cut_override);
   return globalPoolPercent(db);
 }
+// Bonus split (Pobitra, 2026-12-23): an individual override ABOVE the
+// global % is never shown publicly. Public price/ticker use the global
+// pool; the excess is credited to that promoter only, as bonus. An
+// override below global stays as-is (public = actual, never overstated).
+async function publicPoolPercentFor(db, user) {
+  const [global, effective] = await Promise.all([globalPoolPercent(db), poolPercentFor(db, user)]);
+  return Math.min(global, effective);
+}
 function displayPayout(payout, cutPercent) {
   const cut = parseCutPercent(cutPercent);
   if (!cut) return String(payout || "0");
@@ -324,18 +332,20 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
   if (tied) {
     const adminPercent = Math.max(0, 100 - split.poolPercent);
     lines.push(`👑 <b>Admin keeps (${adminPercent}%):</b> $${(split.adminShare ?? (gross - split.pool)).toFixed(2)}`);
-    lines.push(`✂️ <b>Promoter pool (${split.poolPercent}%):</b> $${split.pool.toFixed(2)}`);
+    lines.push(`✂️ <b>Promoter pool (${split.publicPercent ?? split.poolPercent}%):</b> $${(split.globalPool ?? split.pool).toFixed(2)}`);
+    if ((split.bonusAmount || 0) > 0)
+      lines.push(`🎁 <b>Promoter bonus (+${split.bonusPercent}%):</b> $${split.bonusAmount.toFixed(2)}`);
     if (split.kind === "own") {
       // My Link: promoter keeps the whole pool and pays their visitor
       // manually — not "100% margin", and no $0.00 visitor line.
-      lines.push(`🤝 <b>Promoter keeps (whole pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🤝 <b>Promoter keeps (${(split.bonusAmount || 0) > 0 ? "pool + bonus" : "whole pool"}):</b> $${split.promoterShare.toFixed(2)}`);
       lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
     } else if (split.promo) {
-      lines.push(`🤝 <b>Promoter keeps (${split.margin}% of pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🤝 <b>Promoter keeps (${split.margin}% of pool${(split.bonusAmount || 0) > 0 ? " + bonus" : ""}):</b> $${split.promoterShare.toFixed(2)}`);
       lines.push(`🎁 <b>Visitor gets:</b> $${split.visitorShare.toFixed(2)}`);
     } else {
       // Plain s1 lead of a registered promoter: whole pool is theirs.
-      lines.push(`🤝 <b>Promoter keeps (whole pool):</b> $${split.promoterShare.toFixed(2)}`);
+      lines.push(`🤝 <b>Promoter keeps (${(split.bonusAmount || 0) > 0 ? "pool + bonus" : "whole pool"}):</b> $${split.promoterShare.toFixed(2)}`);
       lines.push(`🎁 <b>Visitor:</b> paid manually by promoter`);
     }
   } else {
@@ -481,7 +491,7 @@ async function splitForLead(db, payout, s1, s2) {
   if (!user && s1 && !token)
     user = await db.prepare(`SELECT username, cut_percent, cut_override FROM users WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).first().catch(() => null);
-  const poolPercent = await poolPercentFor(db, user);
+  const [globalPercent, poolPercent] = await Promise.all([globalPoolPercent(db), poolPercentFor(db, user)]);
   // Tied = arrived through a GiftCash promo/My Link, or s1 is a
   // registered promoter. Anything else (empty s1, or another
   // locker/source id Admin used outside GiftCash) is an Admin/direct
@@ -495,13 +505,24 @@ async function splitForLead(db, payout, s1, s2) {
   // Promote links: pool split by promoter margin. Plain s1 lead (no promo
   // link): promoter owns the whole pool, visitor share 0 in GiftCash,
   // never pay the same pool to both.
-  const pool = tied ? gross * poolPercent / 100 : 0;
   const margin = kind === "own" ? 100 : promo ? promo.margin_percent : 100;
   const r4 = (n) => Math.round(n * 10000) / 10000;
-  return { gross, poolPercent, pool: r4(pool), margin, kind, tied,
+  // Public pool = global % (or the lower override); excess override %
+  // is bonus to the promoter only. Visitor share always comes from the
+  // public pool, so a bonus never changes what the visitor earns/sees.
+  const publicPercent = tied ? Math.min(globalPercent, poolPercent) : 0;
+  const bonusPercent = tied ? Math.max(0, poolPercent - globalPercent) : 0;
+  const globalPool = tied ? gross * publicPercent / 100 : 0;
+  const bonusAmount = tied ? gross * bonusPercent / 100 : 0;
+  const pool = globalPool + bonusAmount;
+  const visitorShare = tied ? r4(globalPool * (100 - margin) / 100) : 0;
+  return { gross, poolPercent, globalPercent, publicPercent, bonusPercent,
+           globalPool: r4(globalPool), bonusAmount: r4(bonusAmount),
+           pool: r4(pool), margin, kind, tied,
            adminShare: r4(gross - pool),
-           promoterShare: tied ? r4(pool * margin / 100) : 0,
-           visitorShare: tied ? r4(pool * (100 - margin) / 100) : 0,
+           promoterShare: tied ? r4(globalPool * margin / 100 + bonusAmount) : 0,
+           visitorShare,
+           publicAmount: kind === "own" || !promo ? r4(globalPool) : visitorShare,
            promo, user };
 }
 // Snapshot split: shares frozen on the lead at postback time. Later cut/
@@ -513,9 +534,18 @@ async function splitForRow(db, row) {
     const tok = promoTokenFromLead(row.s1, row.s2);
     const promo = tok ? await promoFromToken(db, tok) : null;
     const gross = Number(row.payout) || 0, pool = Number(row.pool_amount) || 0;
-    return { gross, pool,
+    const bonusAmount = Number(row.bonus_amount) || 0;
+    const globalPool = row.global_pool_amount !== null && row.global_pool_amount !== undefined
+      ? Number(row.global_pool_amount) || 0 : Math.max(0, pool - bonusAmount);
+    const visitorShare = Number(row.visitor_share) || 0;
+    return { gross, pool, globalPool, bonusAmount,
+      bonusPercent: Number(row.bonus_percent) || 0,
+      globalPercent: row.global_percent !== null && row.global_percent !== undefined ? Number(row.global_percent) : null,
+      publicPercent: gross > 0 ? Math.round(globalPool / gross * 10000) / 100 : 0,
+      poolPercent: gross > 0 ? Math.round(pool / gross * 10000) / 100 : 0,
+      publicAmount: kind === "own" || !promo ? globalPool : visitorShare,
       promoterShare: Number(row.promoter_share) || 0,
-      visitorShare: Number(row.visitor_share) || 0,
+      visitorShare,
       adminShare: Math.round((gross - pool) * 10000) / 10000,
       tied: kind !== "admin",
       kind, margin: promo ? promo.margin_percent : kind === "own" ? 100 : null,
@@ -596,13 +626,13 @@ async function ensurePromoLink(db, account) {
 // What this browser's visitor page shows as earned: promote link =
 // visitor share; My Link (own) = the full pool price they saw on the
 // offer (promoter pays them manually, withdraw stays blocked there).
-function visitorVisibleShare(sp) { return sp.kind === "own" ? sp.pool : sp.visitorShare; }
+function visitorVisibleShare(sp) { return sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare; }
 async function visitorBalance(db, token, visitorId) {
   const empty = { balance: 0, earned: 0, pending: 0, paid: 0, completed: 0, lastLead: null, lastLeadId: "" };
   if (!/^[a-f0-9]{16}$/.test(token || "") || !/^[a-f0-9]{12}$/.test(visitorId || "")) return empty;
   const s2key = `gc1_${token}_${visitorId}`;
   const rows = await db.prepare(
-    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE s2=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
+    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot, bonus_amount, bonus_percent, global_percent, global_pool_amount FROM leads WHERE s2=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
   ).bind(s2key).all().catch(() => ({ results: [] }));
   const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
@@ -627,7 +657,7 @@ async function identityBalance(db, visitorKey) {
   const empty = { balance: 0, earned: 0, pending: 0, paid: 0, completed: 0, lastLead: null, lastLeadId: "" };
   if (!visitorKey) return empty;
   const rows = await db.prepare(
-    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE visitor_key=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
+    `SELECT lead_id, offer_name, payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot, bonus_amount, bonus_percent, global_percent, global_pool_amount FROM leads WHERE visitor_key=? AND COALESCE(credited,1)=1 ORDER BY created_at DESC`
   ).bind(visitorKey).all().catch(() => ({ results: [] }));
   const splits = await Promise.all((rows.results || []).map((l) => splitForRow(db, l)));
   let earned = 0;
@@ -658,7 +688,7 @@ async function promoterBalance(db, s1) {
   const [user, leadRows, wres] = await Promise.all([
     db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
       .bind(s1.toLowerCase()).first().catch(() => null),
-    db.prepare(`SELECT payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1`)
+    db.prepare(`SELECT payout, s1, s2, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot, bonus_amount, bonus_percent, global_percent, global_pool_amount FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1`)
       .bind(s1).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
       .bind(s1.toLowerCase()).all().catch(() => ({ results: [] })),
@@ -691,7 +721,7 @@ async function promoterStats(db, s1) {
   const [user, rows, wres] = await Promise.all([
     db.prepare(`SELECT username, cut_percent FROM users WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).first().catch(() => null),
-    db.prepare(`SELECT payout, s1, s2, visitor_key, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1 ORDER BY created_at DESC`)
+    db.prepare(`SELECT payout, s1, s2, visitor_key, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot, bonus_amount, bonus_percent, global_percent, global_pool_amount FROM leads WHERE lower(s1)=lower(?) AND COALESCE(credited,1)=1 ORDER BY created_at DESC`)
       .bind(s1).all().catch(() => ({ results: [] })),
     db.prepare(`SELECT amount, status FROM withdrawals WHERE username_lower=?`)
       .bind(String(s1).toLowerCase()).all().catch(() => ({ results: [] })),
@@ -754,7 +784,7 @@ async function liveLeads(db) {
     const [rows, wd] = await Promise.all([
       db.prepare(
         `SELECT l.lead_id AS lead_id, l.s1 AS s1, l.offer_name AS offer_name, l.payout AS payout,
-                l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot,
+                l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot, l.bonus_amount AS bonus_amount, l.bonus_percent AS bonus_percent, l.global_percent AS global_percent, l.global_pool_amount AS global_pool_amount,
                 u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
          FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
          WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
@@ -778,8 +808,8 @@ async function liveLeads(db) {
         kind: "lead",
         user: cap((r.username || r.s1 || "").trim(), 40) || "A member",
         offer: cap(r.offer_name || "an offer", 60),
-        amount: (sp.kind === "own" ? sp.pool : sp.visitorShare).toFixed(2),
-        coins: Math.round((sp.kind === "own" ? sp.pool : sp.visitorShare) * COINS_PER_USD),
+        amount: (sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)).toFixed(2),
+        coins: Math.round((sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)) * COINS_PER_USD),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
@@ -891,21 +921,21 @@ async function handlePostback(request, env, ctx, url) {
     (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers));
 
   const ins = await db.prepare(
-    `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot)
-     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
+    `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot,bonus_amount,bonus_percent,global_percent,global_pool_amount)
+     VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`
   ).bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
     lead.country_code, lead.s1, lead.s2, lead.click_id, lead.status, lead.unix_ts, lead.ip,
     suspicious ? "suspicious_uncredited" : capped ? "capped_max_offers" : "pending", Date.now(), visitorKey, capped ? 0 : 1,
-    snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind).run()
+    snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind, snapSplit.bonusAmount, snapSplit.bonusPercent, snapSplit.globalPercent, snapSplit.globalPool).run()
     .catch(async () => {
       // Insert raced/failed: store as capped, never credit twice.
       return db.prepare(
-        `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot)
-         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?)`
+        `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot,bonus_amount,bonus_percent,global_percent,global_pool_amount)
+         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?)`
       ).bind(lead.lead_id, lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
         lead.country_code, lead.s1, lead.s2, lead.click_id, lead.status, lead.unix_ts, lead.ip,
         "capped_max_offers", Date.now(), visitorKey,
-        snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind).run().catch(() => ({ meta: { changes: 0 } }));
+        snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind, snapSplit.bonusAmount, snapSplit.bonusPercent, snapSplit.globalPercent, snapSplit.globalPool).run().catch(() => ({ meta: { changes: 0 } }));
     });
 
   if (!ins.meta || ins.meta.changes === 0) return new Response("OK duplicate", { status: 200 });
@@ -1741,7 +1771,7 @@ async function promoterHistory(db, s1) {
   const gcS1 = (links.results || []).map(r => "gc_" + r.token);
   const placeholders = gcS1.map(() => "?").join(",");
   const res = await db.prepare(
-    `SELECT lead_id, offer_name, payout, country_code, s1, s2, visitor_key, credited, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot FROM leads WHERE lower(s1)=lower(?)${gcS1.length ? ` OR s1 IN (${placeholders})` : ""} ORDER BY created_at DESC LIMIT 100`
+    `SELECT lead_id, offer_name, payout, country_code, s1, s2, visitor_key, credited, created_at, promoter_share, visitor_share, pool_amount, kind_snapshot, bonus_amount, bonus_percent, global_percent, global_pool_amount FROM leads WHERE lower(s1)=lower(?)${gcS1.length ? ` OR s1 IN (${placeholders})` : ""} ORDER BY created_at DESC LIMIT 100`
   ).bind(s1, ...gcS1).all().catch(() => ({ results: [] }));
   const histSplits = await Promise.all((res.results || []).map((l) => splitForRow(db, l)));
   const out = [];
@@ -1757,12 +1787,14 @@ async function promoterHistory(db, s1) {
       offer: cap(l.offer_name || "Offer", 120), source,
       country: cap(l.country_code || "", 8), date: Number(l.created_at) || 0,
       amount: money(sp.promoterShare), coins: coinsOf(sp.promoterShare),
+      bonus: money(sp.bonusAmount || 0), bonus_percent: sp.bonusPercent || 0,
+      base_amount: money(sp.promoterShare - (sp.bonusAmount || 0)),
       status: l.credited === 0 ? "Not credited" : "Credited",
     });
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v37.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v38.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2821,7 +2853,7 @@ else{rowsEl.innerHTML=items.slice(page*per,page*per+per).map(function(h){
 return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+'$'+Number(h.amount).toFixed(2)+'</span>'
 +'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+'</span>'
 +'<span class="hStatus" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+escH(h.status)+'</span>'
-+'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
++'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+(Number(h.bonus)>0?'<br>🎁 Bonus: +$'+Number(h.bonus).toFixed(2)+' (included above)':'')+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
 var btns=rowsEl.querySelectorAll('.historyRow');for(var i=0;i<btns.length;i++)btns[i].addEventListener('click',function(){this.classList.toggle('open');});}
 pageEl.textContent='Page '+(page+1)+' / '+pages;prev.disabled=page<=0;next.disabled=page>=pages-1;}
 prev.addEventListener('click',function(){if(page>0){page--;render();}});
@@ -3019,8 +3051,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v37.css">
-<link rel="preload" as="script" href="/assets/gc-v37.js">
+<link rel="stylesheet" href="/assets/gc-v38.css">
+<link rel="preload" as="script" href="/assets/gc-v38.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3103,7 +3135,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v37.js" defer></script>
+<script src="/assets/gc-v38.js" defer></script>
 </body></html>`;
 }
 
@@ -3497,7 +3529,7 @@ function renderLeads(){
     const when=new Date(l.created_at).toLocaleString();
     const clickLine=l.click_at?('🖱️ Click '+esc(new Date(l.click_at).toLocaleString())+' → 🎉 Lead '+esc(when)+(l.minutes_click_to_lead!==null?' ('+esc(l.minutes_click_to_lead)+' min)':'')):'🖱️ Click time not recorded → 🎉 Lead '+esc(when);
     return '<div class="leadRow" data-lead-row><div class="leadTop"><b>'+esc(l.offer_name||l.offer_id||'Offer')+'</b><span class="pill '+(l.credited?'ok':'bad')+'">'+(l.credited?'credited':'capped')+'</span></div>'+
-    '<div class="leadMeta">👤 '+esc(l.promoter)+' · 🔗 '+esc(l.source)+' · 🌍 '+esc(l.country_code||'-')+'<br>💰 $'+esc(l.payout||'0')+' · visitor '+esc(l.visitor_coins||0)+' coins · promoter $'+Number(l.promoter_share||0).toFixed(2)+'<br>🌐 IP: '+esc(l.ip||'not sent by network')+'<br>🕒 '+esc(when)+'</div>'+
+    '<div class="leadMeta">👤 '+esc(l.promoter)+' · 🔗 '+esc(l.source)+' · 🌍 '+esc(l.country_code||'-')+'<br>💰 $'+esc(l.payout||'0')+' · pool $'+Number(l.global_pool||0).toFixed(2)+(Number(l.bonus_amount)>0?' · 🎁 bonus +$'+Number(l.bonus_amount).toFixed(2)+' (+'+esc(l.bonus_percent)+'%)':'')+' · visitor '+esc(l.visitor_coins||0)+' coins · promoter total $'+Number(l.promoter_share||0).toFixed(2)+' · Admin $'+Number(l.admin_share||0).toFixed(2)+'<br>🌐 IP: '+esc(l.ip||'not sent by network')+'<br>🕒 '+esc(when)+'</div>'+
     '<div class="leadDetail">'+clickLine+'<br>🧾 Lead ID: '+esc(l.lead_id)+(l.offer_id?'<br>🎯 Offer ID: '+esc(l.offer_id):'')+(l.click_id?'<br>🖱️ Click ID: '+esc(l.click_id):'')+
     '<br>👤 Promoter: '+esc(l.promoter)+'<br>🔗 Source: '+esc(l.source)+(l.margin_percent!==null&&l.margin_percent!==undefined?' · margin '+esc(l.margin_percent)+'%':'')+
     '<br>💰 Gross $'+esc(l.payout||'0')+' → promoter $'+Number(l.promoter_share||0).toFixed(2)+' · visitor $'+Number(l.visitor_share||0).toFixed(2)+' ('+esc(l.visitor_coins||0)+' coins)'+
@@ -3743,7 +3775,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v37.css" || url.pathname === "/assets/gc-v37.js") {
+    if (url.pathname === "/assets/gc-v38.css" || url.pathname === "/assets/gc-v38.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3767,7 +3799,7 @@ async function handleFetch(request, env, ctx) {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "9") return;
+        if (row && row.v === "10") return;
         await initDb(db);
         await ensureAccountColumns(db);
         // One-time backfill: freeze current split onto old leads so future
@@ -3776,8 +3808,8 @@ async function handleFetch(request, env, ctx) {
           const old = await db.prepare(`SELECT lead_id, payout, s1, s2 FROM leads WHERE promoter_share IS NULL LIMIT 5000`).all();
           for (const l of old.results || []) {
             const sp = await splitForLead(db, l.payout, l.s1, l.s2);
-            await db.prepare(`UPDATE leads SET promoter_share=?, visitor_share=?, pool_amount=?, kind_snapshot=? WHERE lead_id=?`)
-              .bind(sp.promoterShare, sp.visitorShare, sp.pool, sp.kind, l.lead_id).run().catch(() => {});
+            await db.prepare(`UPDATE leads SET promoter_share=?, visitor_share=?, pool_amount=?, kind_snapshot=?, bonus_amount=?, bonus_percent=?, global_percent=?, global_pool_amount=? WHERE lead_id=?`)
+              .bind(sp.promoterShare, sp.visitorShare, sp.pool, sp.kind, sp.bonusAmount, sp.bonusPercent, sp.globalPercent, sp.globalPool, l.lead_id).run().catch(() => {});
           }
         } catch {}
         // One-time backfill of offer clicks from used Shield passes.
@@ -3796,7 +3828,7 @@ async function handleFetch(request, env, ctx) {
           }
         } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "9").run().catch(() => {});
+          .bind("__schema_version", "10").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
@@ -3917,7 +3949,7 @@ async function handleFetch(request, env, ctx) {
       if (!countryInfo(cc)) return json({ error: "Pick a valid country." }, 400);
       const dev = cap(url.searchParams.get("device") || "android", 10).toLowerCase();
       const feed = await fetchPreviewOffers(db, cc, dev);
-      const cut = await poolPercentFor(db, account);
+      const cut = await publicPoolPercentFor(db, account);
       const info = countryInfo(cc);
       const q = cap(url.searchParams.get("q") || "", 80).toLowerCase();
       const type = cap(url.searchParams.get("type") || "", 40);
@@ -4282,6 +4314,10 @@ async function handleFetch(request, env, ctx) {
           link_name: linkName, source: sp.kind === "admin" ? "Admin / other source (full, no cut)" : sp.promo ? (linkName ? "Link: " + linkName : "Promoted link") : (l.s1 ? "Direct s1 link" : "Admin/direct"),
           margin_percent: sp.promo ? sp.margin : null,
           promoter_share: sp.promoterShare, visitor_share: sp.visitorShare,
+          global_percent: sp.globalPercent ?? null, global_pool: sp.globalPool ?? sp.pool,
+          bonus_percent: sp.bonusPercent || 0, bonus_amount: sp.bonusAmount || 0,
+          promoter_total: sp.promoterShare, admin_share: sp.adminShare,
+          public_amount: sp.publicAmount ?? sp.visitorShare,
           visitor_coins: coinsOf(sp.visitorShare),
           ip: cleanIp(l.ip), ip_masked: maskIp(l.ip), click_id: l.click_id || "", status: l.status || "",
           credited: Number(l.credited ?? 1) !== 0,
@@ -4609,7 +4645,8 @@ async function handleFetch(request, env, ctx) {
       }
       // Pool % = per-user override, else global Admin margin (default
       // promoter 30 / Admin 70). My Link shows 100% of that pool.
-      let cutPercent = await poolPercentFor(db, cutUser);
+      // Offer prices are PUBLIC: global pool only, bonus never shown.
+      let cutPercent = await publicPoolPercentFor(db, cutUser);
       const poolPercent = cutPercent;
       if (visitorMode && promo.kind !== "own") {
         cutPercent = poolPercent * (100 - promo.margin_percent) / 100;
