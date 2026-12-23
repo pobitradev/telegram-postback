@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v39.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v39.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v40.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v40.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -1187,8 +1187,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v39.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v39.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v40.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v40.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1196,7 +1196,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v39.css") && gateHtml.includes("/assets/gc-v39.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v40.css") && gateHtml.includes("/assets/gc-v40.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1269,9 +1269,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v39.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v40.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v39.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v40.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1630,6 +1630,24 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   check("admin state postback_attempts present, no secret",
     Array.isArray(st.postback_attempts) && st.postback_attempts.length > 0 &&
     !JSON.stringify(st.postback_attempts).includes(sec));
+}
+
+// ---- Gateway audit gc-v40: attempt label + MAX sub-cent withdraw ----
+{
+  const sec = settings.get("postback_secret");
+  let rr = await worker.fetch(post("/api/account/signup", { username: "auditmax", password: "auditpass123", terms: true }), env, ctx);
+  const acookie = (rr.headers.get("set-cookie") || "").split(";")[0];
+  check("audit promoter signup", rr.status === 200 && acookie.startsWith("gc_promoter="));
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=AuditTiny&payout=0.0033&s1=auditmax&lead_id=930000001&country_code=US&ip=8.8.7.7`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("direct s1 lead attempt logged credited, not unknown",
+    rr.status === 200 && postbackAttempts.some(a => a.result === "credited" && a.lead_id === "930000001"));
+  // balance is sub-cent (~$0.004); MAX sends amount rounded to $0.00,
+  // server must treat that as exact full balance, not $0 error
+  rr = await worker.fetch(post("/api/withdraw", { s1: "auditmax", method: "binance", binance_uid: "123456789", amount: 0 }, acookie), env, ctx);
+  const wd = await rr.json();
+  check("MAX sub-cent balance withdraw exact full amount",
+    rr.status === 200 && wd.balance === 0 && wd.pending > 0 && wd.pending < 0.01);
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

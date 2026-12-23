@@ -653,7 +653,7 @@ async function visitorBalance(db, token, visitorId) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
-  pending = money(pending); paid = money(paid);
+  pending = Math.round(pending * 10000) / 10000; paid = Math.round(paid * 10000) / 10000; // 4dp: sub-cent bonus earnings must deduct exactly, cents rounding left them withdrawable twice
   return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
            completed: (rows.results || []).length, lastLead,
            lastLeadId: lastLead ? lastLead.lead_id : "" };
@@ -682,7 +682,7 @@ async function identityBalance(db, visitorKey) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
-  pending = money(pending); paid = money(paid);
+  pending = Math.round(pending * 10000) / 10000; paid = Math.round(paid * 10000) / 10000; // 4dp: sub-cent bonus earnings must deduct exactly, cents rounding left them withdrawable twice
   return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
            completed: (rows.results || []).length, lastLead,
            lastLeadId: lastLead ? lastLead.lead_id : "" };
@@ -707,7 +707,7 @@ async function promoterBalance(db, s1) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
-  pending = money(pending); paid = money(paid);
+  pending = Math.round(pending * 10000) / 10000; paid = Math.round(paid * 10000) / 10000; // 4dp: sub-cent bonus earnings must deduct exactly, cents rounding left them withdrawable twice
   return {
     balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000),
     earned, pending, paid,
@@ -749,7 +749,7 @@ async function promoterStats(db, s1) {
     if (w.status === "pending") pending += Number(w.amount) || 0;
     else if (w.status === "paid") paid += Number(w.amount) || 0;
   }
-  pending = money(pending); paid = money(paid);
+  pending = Math.round(pending * 10000) / 10000; paid = Math.round(paid * 10000) / 10000; // 4dp: sub-cent bonus earnings must deduct exactly, cents rounding left them withdrawable twice
   return { balance: Math.max(0, Math.round((earned - pending - paid) * 10000) / 10000), earned, pending, paid,
     registered: !!user, username: user ? user.username : s1,
     completed: leads.length, totalLeads: leads.length,
@@ -1010,7 +1010,7 @@ async function handlePostback(request, env, ctx, url) {
     const channelId = await getSetting(db, "channel_id");
     const sendChat = (await getSetting(db, "send_to_chat")) !== "0";
     const sendChannel = (await getSetting(db, "send_to_channel")) !== "0";
-    const split = await splitForLead(db, lead.payout, lead.s1, lead.s2);
+    const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
     const targets = [];
@@ -1027,8 +1027,8 @@ async function handlePostback(request, env, ctx, url) {
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
   };
-  await logPostbackAttempt(db, visitorKey ? "credited" : "unknown", 200, lead, ip,
-    visitorKey ? "credited" : "Admin/other-locker, no balance credit");
+  await logPostbackAttempt(db, snapSplit.tied ? "credited" : "unknown", 200, lead, ip,
+    snapSplit.tied ? "credited" : "Admin/other-locker, no balance credit");
   if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
   return new Response("OK", { status: 200 });
 }
@@ -1844,7 +1844,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v39.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v40.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3101,8 +3101,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v39.css">
-<link rel="preload" as="script" href="/assets/gc-v39.js">
+<link rel="stylesheet" href="/assets/gc-v40.css">
+<link rel="preload" as="script" href="/assets/gc-v40.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3185,7 +3185,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v39.js" defer></script>
+<script src="/assets/gc-v40.js" defer></script>
 </body></html>`;
 }
 
@@ -3831,7 +3831,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v39.css" || url.pathname === "/assets/gc-v39.js") {
+    if (url.pathname === "/assets/gc-v40.css" || url.pathname === "/assets/gc-v40.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4299,6 +4299,14 @@ async function handleFetch(request, env, ctx) {
           ).bind(vid, "v:" + identityKey, s1 ? `Visitor (via ${s1})` : "Visitor", vb.balance, ltc, Date.now(), snap.rate || null, snap.ltc_amount || null, coinsOf(vb.balance), method, binanceUid || null).run();
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await identityBalance(db, identityKey);
+        const inotify = async () => {
+          const botToken = await getSetting(db, "bot_token");
+          const chatId = await getSetting(db, "chat_id");
+          if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
+          const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via:</b> ${escHtml(s1 || "direct")}\n💰 <b>Amount:</b> $${vb.balance.toFixed(2)} (${coinsOf(vb.balance)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
+          await sendTelegram(botToken, chatId, text).catch(() => {});
+        };
+        if (ctx && ctx.waitUntil) ctx.waitUntil(inotify()); else await inotify();
         return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
       }
       const ownS1 = account.username;
@@ -4308,6 +4316,10 @@ async function handleFetch(request, env, ctx) {
       let amount = bal.balance;
       if (body.amount !== undefined && body.amount !== null && body.amount !== "") {
         amount = money(body.amount);
+        // MAX button sends balance rounded to cents; that must mean the
+        // exact full balance (sub-cent bonus earnings included), never
+        // a cent more or less than the real balance.
+        if (bal.balance > 0 && amount === money(bal.balance)) amount = bal.balance;
         if (!(amount > 0)) return json({ error: "Enter an amount above $0" }, 400);
         if (amount > bal.balance) return json({ error: `Amount is above your balance ($${bal.balance.toFixed(2)})` }, 400);
       }
@@ -4326,7 +4338,7 @@ async function handleFetch(request, env, ctx) {
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
         if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
-        const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}\n${destText}\n\nCheck it in the GiftCash admin panel.`;
+        const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
         await sendTelegram(botToken, chatId, text).catch(() => {});
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
@@ -4638,6 +4650,8 @@ async function handleFetch(request, env, ctx) {
         if (row.status !== "pending") return json({ error: "Already " + row.status }, 409);
         const dec = await db.prepare(`UPDATE withdrawals SET status=?, decided_at=? WHERE id=? AND status='pending'`)
           .bind(action, Date.now(), id).run();
+        if (dec && dec.meta && dec.meta.changes === 0)
+          return json({ error: "Already decided" }, 409);
         return json({ ok: true, status: action });
       }
       if (url.pathname === "/api/regen" && request.method === "POST") {
