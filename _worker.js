@@ -85,6 +85,10 @@ async function initDb(db) {
     db.prepare(`CREATE TABLE IF NOT EXISTS offer_clicks (
       id INTEGER PRIMARY KEY AUTOINCREMENT, promoter TEXT, link_label TEXT,
       offer_name TEXT, country TEXT, device TEXT, created_at INTEGER NOT NULL)`),
+    db.prepare(`CREATE TABLE IF NOT EXISTS postback_attempts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, result TEXT, http_status INTEGER,
+      lead_id TEXT, offer_name TEXT, payout TEXT, s1 TEXT, ip TEXT,
+      detail TEXT, created_at INTEGER NOT NULL)`),
   ]);
 }
 async function ensureAccountColumns(db) {
@@ -105,7 +109,8 @@ async function ensureAccountColumns(db) {
   // One pending cashout per identity — atomic double-cashout guard.
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS withdrawals_one_pending ON withdrawals(username_lower) WHERE status='pending'`).run(); } catch {}
   try { await db.prepare(`CREATE UNIQUE INDEX IF NOT EXISTS promo_links_short_code ON promo_links(short_code) WHERE short_code IS NOT NULL`).run(); } catch {}
-  try { await db.prepare(`CREATE INDEX IF NOT EXISTS offer_clicks_created ON offer_clicks(created_at)`).run(); } catch {}
+  try { await db.prepare(`CREATE INDEX IF NOT EXISTS offer_clicks_created ON offer_clicks(created_at)`).run();
+  try { await db.prepare(`CREATE INDEX IF NOT EXISTS postback_attempts_created ON postback_attempts(created_at)`).run(); } catch {} } catch {}
 }
 function deviceOf(ua, platform, mobile){
   ua=String(ua||""); platform=String(platform||"").replace(/"/g,"").trim();
@@ -847,15 +852,22 @@ function maskIp(ip) {
   if (v.includes(":")) return v.split(":").slice(0, 2).join(":") + ":*";
   return "*";
 }
+async function logPostbackAttempt(db, result, httpStatus, lead, reqIp, detail = "") {
+  // Every /postback hit is recorded (never the secret) so a missing lead
+  // is diagnosable in Admin instead of invisible. Keep last 200 only.
+  try {
+    await db.prepare(`INSERT INTO postback_attempts(result,http_status,lead_id,offer_name,payout,s1,ip,detail,created_at)
+      VALUES (?,?,?,?,?,?,?,?,?)`)
+      .bind(result, httpStatus, cap(lead?.lead_id || "", 64), cap(lead?.offer_name || "", 200),
+        cap(lead?.payout || lead?.payout_cents || "", 32), cap(lead?.s1 || "", 128),
+        cap(cleanIp(lead?.ip) || reqIp || "", 64), cap(detail, 200), Date.now()).run();
+    await db.prepare(`DELETE FROM postback_attempts WHERE id NOT IN
+      (SELECT id FROM postback_attempts ORDER BY id DESC LIMIT 200)`).run();
+  } catch {}
+}
 async function handlePostback(request, env, ctx, url) {
   const db = env.DB;
   const ip = request.headers.get("cf-connecting-ip") || "unknown";
-  if (!(await rateLimit(db, `pb:${ip}`, 120))) return new Response("rate limited", { status: 429 });
-
-  const secret = await getSetting(db, "postback_secret");
-  const given = url.searchParams.get("secret") || "";
-  if (!secret || !timingSafeEqual(given, secret)) return new Response("forbidden", { status: 403 });
-
   const q = (name, n = 200) => cap(url.searchParams.get(name) || "", n);
   const lead = {
     lead_id: q("lead_id", 64),
@@ -878,15 +890,40 @@ async function handlePostback(request, env, ctx, url) {
     city: q("city", 80),
     region: q("region", 80) || q("state", 80),
   };
+  if (!(await rateLimit(db, `pb:${ip}`, 120))) {
+    await logPostbackAttempt(db, "rate_limited", 429, lead, ip);
+    return new Response("rate limited", { status: 429 });
+  }
+  const secret = await getSetting(db, "postback_secret");
+  const given = url.searchParams.get("secret") || "";
+  if (!secret || !timingSafeEqual(given, secret)) {
+    await logPostbackAttempt(db, "forbidden_secret", 403, lead, ip, secret ? "secret mismatch" : "no secret set");
+    return new Response("forbidden", { status: 403 });
+  }
   // AdBlue "test postback" sends literal unreplaced tokens
-  // ({lead_id}, {offer_name}, {ip}...). That is a test, not a lead:
-  // never insert, credit, Telegram or show it in Admin (Pobitra
-  // 2026-12-22: "{offer_name} $0" lead in Admin list).
+  // ({lead_id}, {offer_name}, {ip}...). Only a TRUE test is ignored:
+  // no real payout AND no real lead_id. A real lead must NEVER be
+  // ignored just because some optional token (s2/click_id/country_code,
+  // or even lead_id on another locker) stayed literal — that silently
+  // ate real leads (2026-12-23). Real payout + token/missing lead_id
+  // gets a deterministic synthetic id so retries dedupe.
   const isToken = (v) => /^\{[a-z0-9_]*\}?$/i.test(String(v || "").trim());
-  if (isToken(lead.lead_id) || (isToken(lead.offer_name) && isToken(lead.payout)))
+  const realPayout = (Number(lead.payout) > 0) || (Number(lead.payout_cents) > 0);
+  const realLeadId = !!lead.lead_id && !isToken(lead.lead_id);
+  const tokenFields = Object.keys(lead).filter((k) => isToken(lead[k]));
+  if (!realPayout && !realLeadId && tokenFields.length) {
+    await logPostbackAttempt(db, "test_ignored", 200, lead, ip, "literal tokens: " + tokenFields.join(","));
     return new Response("OK test ignored", { status: 200 });
+  }
   for (const k of Object.keys(lead)) if (isToken(lead[k])) lead[k] = "";
-  if (!lead.lead_id) return new Response("missing lead_id", { status: 400 });
+  if (!lead.lead_id) {
+    if (!realPayout) {
+      await logPostbackAttempt(db, "missing_lead_id", 400, lead, ip, "no lead_id and no payout");
+      return new Response("missing lead_id", { status: 400 });
+    }
+    lead.lead_id = "auto_" + (await sha256hex([lead.offer_id, lead.offer_name, lead.payout, lead.payout_cents,
+      lead.ip, lead.unix_ts, lead.click_id, lead.s1, lead.s2].join("|"))).slice(0, 32);
+  }
   // Encrypted promoter link: feed s1 = gc_<token>, s2 = visitor id.
   // Normalize to promoter username + gc1_<token>_<visitor> for balance split.
   const gcTok = promoTokenFromLead(lead.s1, lead.s2);
@@ -911,6 +948,7 @@ async function handlePostback(request, env, ctx, url) {
       if (Number(ex.credited) === 1)
         await db.prepare(`UPDATE leads SET credited=0, status=?, telegram_status='chargeback_uncredited' WHERE lead_id=?`)
           .bind(lead.status, lead.lead_id).run().catch(() => {});
+      await logPostbackAttempt(db, "suspicious", 200, lead, ip, "chargeback/reversal on existing lead");
       return new Response("OK chargeback", { status: 200 });
     }
   }
@@ -938,7 +976,10 @@ async function handlePostback(request, env, ctx, url) {
         snapSplit.promoterShare, snapSplit.visitorShare, snapSplit.pool, snapSplit.kind, snapSplit.bonusAmount, snapSplit.bonusPercent, snapSplit.globalPercent, snapSplit.globalPool).run().catch(() => ({ meta: { changes: 0 } }));
     });
 
-  if (!ins.meta || ins.meta.changes === 0) return new Response("OK duplicate", { status: 200 });
+  if (!ins.meta || ins.meta.changes === 0) {
+    await logPostbackAttempt(db, "duplicate", 200, lead, ip, "lead_id already recorded");
+    return new Response("OK duplicate", { status: 200 });
+  }
   if (!capped && visitorKey) {
     // Race-proof cap: concurrent postbacks may both pass the count check;
     // keep only the earliest maxOffers credited per visitor and per IP.
@@ -952,9 +993,16 @@ async function handlePostback(request, env, ctx, url) {
           .bind(lead.ip, rules.maxOffers).run();
     } catch {}
   }
-  if (capped) return new Response("OK capped", { status: 200 });
+  if (capped) {
+    await logPostbackAttempt(db, suspicious ? "suspicious" : "capped", 200, lead, ip,
+      suspicious ? "suspicious payout/status, stored uncredited" : "visitor/IP offer cap, stored uncredited");
+    return new Response("OK capped", { status: 200 });
+  }
   const stored = await db.prepare(`SELECT credited FROM leads WHERE lead_id=?`).bind(lead.lead_id).first().catch(() => null);
-  if (stored && Number(stored.credited) === 0) return new Response("OK capped", { status: 200 });
+  if (stored && Number(stored.credited) === 0) {
+    await logPostbackAttempt(db, "capped", 200, lead, ip, "race cap demote, stored uncredited");
+    return new Response("OK capped", { status: 200 });
+  }
 
   const notify = async () => {
     const botToken = await getSetting(db, "bot_token");
@@ -979,6 +1027,8 @@ async function handlePostback(request, env, ctx, url) {
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
   };
+  await logPostbackAttempt(db, visitorKey ? "credited" : "unknown", 200, lead, ip,
+    visitorKey ? "credited" : "Admin/other-locker, no balance credit");
   if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
   return new Response("OK", { status: 200 });
 }
@@ -1794,7 +1844,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v38.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v39.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3051,8 +3101,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v38.css">
-<link rel="preload" as="script" href="/assets/gc-v38.js">
+<link rel="stylesheet" href="/assets/gc-v39.css">
+<link rel="preload" as="script" href="/assets/gc-v39.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3135,7 +3185,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v38.js" defer></script>
+<script src="/assets/gc-v39.js" defer></script>
 </body></html>`;
 }
 
@@ -3301,6 +3351,8 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
       <button id="regenBtn" class="secondary">Generate new secret</button>
     </div>
     <div class="msg" id="copyMsg"></div>
+    <h3 style="margin:16px 0 8px">Recent postback attempts</h3>
+    <div id="postbackAttempts"><span class="sub">No postback attempts yet. Every hit — credited, duplicate, capped, test, wrong secret — will show here.</span></div>
     <ol class="steps">
       <li>Go to your network dashboard → Postback settings</li>
       <li>Paste the full link above and Save</li>
@@ -3478,6 +3530,10 @@ async function load(){
   $('cutBadge').style.background='#14532d';
   updateCutExample();
   $('postbackLink').textContent=s.postback_url;
+  if(s.postback_attempts&&s.postback_attempts.length){
+    const pbIcon={credited:'✅ Credited',unknown:'🎉 Lead (Admin/other)',duplicate:'♻️ Duplicate',capped:'🚫 Capped',suspicious:'⚠️ Suspicious',test_ignored:'🧪 Test ignored',forbidden_secret:'🔒 Wrong secret (403)',missing_lead_id:'❌ Missing lead_id (400)',rate_limited:'⏳ Rate limited (429)'};
+    $('postbackAttempts').innerHTML=s.postback_attempts.map(r=>'<div class="leadRow"><div class="leadTop"><b>'+esc(pbIcon[r.result]||r.result)+'</b><span class="pill '+(r.result==='credited'||r.result==='unknown'?'ok':r.http_status>=400?'bad':'warn')+'">'+esc(r.http_status)+'</span></div><div class="leadMeta">'+esc(new Date(r.created_at).toLocaleString())+(r.offer_name?' · '+esc(r.offer_name):'')+(r.payout?' · $'+esc(r.payout):'')+(r.s1?' · s1 '+esc(r.s1):' · no s1')+(r.lead_id?' · lead '+esc(r.lead_id):'')+(r.ip?' · IP '+esc(r.ip):'')+(r.detail?'<br>'+esc(r.detail):'')+'</div></div>').join('');
+  }
   $('offerLink').value=s.offer_link||'';
   $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
   $('offerBadge').style.background=s.offer_link?'#14532d':'#243356';
@@ -3775,7 +3831,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v38.css" || url.pathname === "/assets/gc-v38.js") {
+    if (url.pathname === "/assets/gc-v39.css" || url.pathname === "/assets/gc-v39.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -3799,7 +3855,7 @@ async function handleFetch(request, env, ctx) {
     if (!globalThis.__gcInit) {
       globalThis.__gcInit = (async () => {
         const row = await db.prepare(`SELECT v FROM settings WHERE k=?`).bind("__schema_version").first().catch(() => null);
-        if (row && row.v === "10") return;
+        if (row && row.v === "11") return;
         await initDb(db);
         await ensureAccountColumns(db);
         // One-time backfill: freeze current split onto old leads so future
@@ -3828,13 +3884,13 @@ async function handleFetch(request, env, ctx) {
           }
         } catch {}
         await db.prepare(`INSERT INTO settings(k,v) VALUES(?,?) ON CONFLICT(k) DO UPDATE SET v=excluded.v`)
-          .bind("__schema_version", "10").run().catch(() => {});
+          .bind("__schema_version", "11").run().catch(() => {});
       })().catch((e) => { globalThis.__gcInit = null; throw e; });
     }
     await globalThis.__gcInit;
     const ip = request.headers.get("cf-connecting-ip") || "unknown";
 
-    if (url.pathname === "/postback") return handlePostback(request, env, ctx, url);
+    if (url.pathname === "/postback" || url.pathname === "/postback/") return handlePostback(request, env, ctx, url);
 
 
     // ---- GiftCash Shield server gate: VPN verdict, one-time pass, open ----
@@ -4334,6 +4390,14 @@ async function handleFetch(request, env, ctx) {
         score: r.score === null || r.score === undefined ? null : Number(r.score),
         verdict: r.verdict || "-", reasons: r.reasons || "", created_at: Number(r.created_at) || 0,
       }));
+      const pbAttemptsRes = await db.prepare(
+        `SELECT result,http_status,lead_id,offer_name,payout,s1,ip,detail,created_at FROM postback_attempts ORDER BY created_at DESC, id DESC LIMIT 30`
+      ).all().catch(() => ({ results: [] }));
+      const postbackAttempts = (pbAttemptsRes.results || []).map(r => ({
+        result: r.result || "", http_status: Number(r.http_status) || 0, lead_id: r.lead_id || "",
+        offer_name: r.offer_name || "", payout: r.payout || "", s1: r.s1 || "", ip: r.ip || "",
+        detail: r.detail || "", created_at: Number(r.created_at) || 0,
+      }));
       const shieldCfgState = await shieldSettings(db);
       const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
       const presence = presRes.results||[];
@@ -4388,6 +4452,7 @@ async function handleFetch(request, env, ctx) {
         pending_withdrawals: withdrawals.filter((w) => w.status === "pending").length,
         leads: leadDetails,
         shield_log: shieldLog,
+        postback_attempts: postbackAttempts,
         shield_tz_block: shieldCfgState.tzBlock,
         shield_warn_score: shieldCfgState.warnScore,
         shield_block_score: shieldCfgState.blockScore,

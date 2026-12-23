@@ -13,6 +13,7 @@ const ipChecks = new Map();
 const shieldPasses = new Map();
 const shieldAttempts = [];
 const offerClicks = [];
+const postbackAttempts = [];
 let proxycheckCalls = [];
 let telegramCalls = [];
 let feedCalls = [];
@@ -153,6 +154,8 @@ function stmt(sql) {
         return { results: [...leads.values()].filter(l => l.s2 === this._args[0] && l.credited !== 0).reverse() };
       if (sql.includes("FROM shield_attempts"))
         return { results: [...shieldAttempts].reverse().slice(0, 30) };
+      if (sql.includes("FROM postback_attempts"))
+        return { results: [...postbackAttempts].reverse().slice(0, 30) };
       if (sql.includes("FROM promo_links"))
         return { results: [...promoLinks.values()].filter(x => x.username_lower === this._args[0] && (!sql.includes("'promote'") || (x.kind||"promote")==="promote") && (!sql.includes("kind='own'") || x.kind==="own")) };
       if (sql.includes("FROM leads") && sql.includes("s1 IN"))
@@ -247,6 +250,13 @@ function stmt(sql) {
         if (row && !row.short_code && ![...promoLinks.values()].some(x => x.short_code === this._args[0])) { row.short_code = this._args[0]; return { meta: { changes: 1 } }; }
         return { meta: { changes: 0 } };
       }
+      else if (sql.includes("INSERT INTO postback_attempts")) {
+        const [result, http_status, lead_id, offer_name, payout, s1, ip, detail, created_at] = this._args;
+        postbackAttempts.push({ id: postbackAttempts.length + 1, result, http_status, lead_id, offer_name, payout, s1, ip, detail, created_at });
+      }
+      else if (sql.startsWith("DELETE FROM postback_attempts")) {
+        while (postbackAttempts.length > 200) postbackAttempts.shift();
+      }
       else if (sql.includes("INSERT INTO shield_attempts"))
         shieldAttempts.push({ ip_hash: this._args[0], fp_hash: this._args[1], created_at: this._args[2], visitor_key: this._args[3] || null, score: this._args[4], verdict: this._args[5], reasons: this._args[6] || '' });
       else if (sql.startsWith("DELETE FROM shield_attempts")) {
@@ -278,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v38.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v38.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v39.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v39.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -1177,8 +1187,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v38.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v38.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v39.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v39.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1186,8 +1196,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v38.css") && gateHtml.includes("/assets/gc-v38.js"));
-  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "10");
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v39.css") && gateHtml.includes("/assets/gc-v39.js"));
+  check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
 }
@@ -1259,9 +1269,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v38.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v39.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v38.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v39.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1566,6 +1576,60 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   // chargeback uncredits bonus lead (balance debit via credited=0)
   rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=BonusOwn&payout=10.00&s1=gc_0123456789abcdef&lead_id=910000070&status=chargeback&country_code=US`), env, ctx);
   check("bonus chargeback uncredits lead", leads.get("910000070").credited === 0);
+}
+
+// ---- Postback attempt log + narrow test-ignore (2026-12-23) ----
+{
+  const sec = settings.get("postback_secret");
+  const before = telegramCalls.length;
+  // real lead, optional tokens literal -> recorded + Telegram, NOT ignored
+  let rr = await worker.fetch(req(`/postback?secret=${sec}&offer_id=off1&offer_name=RealTokenLead&payout=1.50&payout_cents=150&ip=8.8.6.6&status={status}&s1=&s2={s2}&lead_id=920000001&click_id={click_id}&country_code={country_code}`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("real lead with literal optional tokens recorded, not test-ignored",
+    rr.status === 200 && leads.has("920000001") && leads.get("920000001").s2 === "" &&
+    postbackAttempts.some(a => a.result === "unknown" && a.lead_id === "920000001"));
+  check("real token lead sent Telegram", telegramCalls.length > before);
+  // real payout but lead_id literal (other locker) -> synthetic id, recorded
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=OtherLockerReal&payout=2.00&ip=8.8.6.7&lead_id={lead_id}&country_code=US&unix=1762909999`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  const autoLead = [...leads.values()].find(l => l.offer_name === "OtherLockerReal");
+  check("real payout + literal lead_id gets synthetic id, recorded",
+    rr.status === 200 && !!autoLead && autoLead.lead_id.startsWith("auto_"));
+  // retry same -> duplicate, logged
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=OtherLockerReal&payout=2.00&ip=8.8.6.7&lead_id={lead_id}&country_code=US&unix=1762909999`), env, ctx);
+  check("synthetic-id retry is duplicate + logged",
+    (await rr.text()) === "OK duplicate" &&
+    postbackAttempts.some(a => a.result === "duplicate" && a.lead_id === autoLead.lead_id));
+  // true test: all tokens, no payout -> ignored + logged, no lead
+  const leadCountBefore = leads.size;
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_id={offer_id}&offer_name={offer_name}&payout={payout}&ip={ip}&s1={s1}&lead_id={lead_id}&country_code={country_code}`), env, ctx);
+  check("true test ignored + logged, no lead inserted",
+    (await rr.text()) === "OK test ignored" && leads.size === leadCountBefore &&
+    postbackAttempts.some(a => a.result === "test_ignored"));
+  // wrong secret -> 403 + logged, secret never stored
+  rr = await worker.fetch(req(`/postback?secret=wrongsecret&offer_name=X&payout=1.00&lead_id=920000099`), env, ctx);
+  check("wrong secret 403 + logged without secret",
+    rr.status === 403 && postbackAttempts.some(a => a.result === "forbidden_secret" && a.http_status === 403) &&
+    !JSON.stringify(postbackAttempts).includes("wrongsecret") && !leads.has("920000099"));
+  // trailing slash works like /postback
+  rr = await worker.fetch(req(`/postback/?secret=${sec}&offer_name=SlashLead&payout=1.00&lead_id=920000002&country_code=US&ip=8.8.6.8`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("trailing slash /postback/ recorded", rr.status === 200 && leads.has("920000002"));
+  // duplicate real lead logged
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=SlashLead&payout=1.00&lead_id=920000002&country_code=US&ip=8.8.6.8`), env, ctx);
+  check("duplicate lead logged", (await rr.text()) === "OK duplicate" &&
+    postbackAttempts.some(a => a.result === "duplicate" && a.lead_id === "920000002"));
+  // missing lead_id + no payout -> 400 + logged
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=NoIdNoPay`), env, ctx);
+  check("missing lead_id 400 + logged", rr.status === 400 &&
+    postbackAttempts.some(a => a.result === "missing_lead_id" && a.http_status === 400));
+  // Admin state exposes attempts, no secret inside
+  const loginR = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+  const freshCookie = (loginR.headers.get("set-cookie") || "").split(";")[0];
+  const st = await (await worker.fetch(req("/api/state", { headers: { cookie: freshCookie } }), env, ctx)).json();
+  check("admin state postback_attempts present, no secret",
+    Array.isArray(st.postback_attempts) && st.postback_attempts.length > 0 &&
+    !JSON.stringify(st.postback_attempts).includes(sec));
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);
