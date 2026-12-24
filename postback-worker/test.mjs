@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v42.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v42.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v43.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v43.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -326,7 +326,7 @@ check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.le
 const pb = (sec, lead, payout = "1.25", s1 = "user42") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=${s1}&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("wrong secret real lead 403 + admin alert telegram (gc-v42)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[2].body.text.includes("secret mismatch"));
+check("wrong secret real lead 403 + admin alert telegram (gc-v43)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[2].body.text.includes("secret mismatch"));
 
 // postback correct
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
@@ -1188,8 +1188,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v42.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v42.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v43.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v43.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1197,7 +1197,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v42.css") && gateHtml.includes("/assets/gc-v42.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v43.css") && gateHtml.includes("/assets/gc-v43.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1270,9 +1270,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v42.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v43.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v42.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v43.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1651,7 +1651,7 @@ check("Bullet Shield highlighted name + Activated/checking wording",
     rr.status === 200 && wd.balance === 0 && wd.pending > 0 && wd.pending < 0.01);
 }
 
-// ---- gc-v42: secret mismatch alert + dual-accept + admin test ----
+// ---- gc-v43: secret mismatch alert + dual-accept + admin test ----
 {
   const sec = settings.get("postback_secret");
   const tgBefore = telegramCalls.length;

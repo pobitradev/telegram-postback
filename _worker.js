@@ -1869,7 +1869,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v42.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v43.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3126,8 +3126,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v42.css">
-<link rel="preload" as="script" href="/assets/gc-v42.js">
+<link rel="stylesheet" href="/assets/gc-v43.css">
+<link rel="preload" as="script" href="/assets/gc-v43.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3210,7 +3210,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v42.js" defer></script>
+<script src="/assets/gc-v43.js" defer></script>
 </body></html>`;
 }
 
@@ -3316,14 +3316,33 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
 @media(max-width:899px){.adminShell{display:block}.adminNav{position:fixed;left:0;right:0;bottom:0;top:auto;z-index:60;width:auto;flex-direction:row;overflow-x:auto;border-radius:0;border-left:0;border-right:0;border-bottom:0;padding:7px 8px calc(7px + env(safe-area-inset-bottom))}.adminNav button{flex:0 0 auto;width:auto;flex-direction:column;gap:2px;padding:7px 11px;font-size:17px}.adminNav button span{font-size:10px;font-weight:800}.wrap{padding-bottom:96px}}
 .adminTicker{display:flex;align-items:center;gap:10px;margin:0 0 16px;background:linear-gradient(90deg,rgba(34,197,94,.14),rgba(13,24,48,.9) 35%);border:1px solid rgba(74,222,128,.35);border-radius:14px;padding:9px 14px;overflow:hidden;font-size:13.5px}.adminTicker .liveDot{flex:0 0 auto;width:9px;height:9px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80}.adminTickView{overflow:hidden;flex:1}.adminTickCard{background:linear-gradient(135deg,rgba(255,255,255,.09),rgba(255,255,255,.03));border:1px solid rgba(148,184,255,.35);border-radius:12px;padding:7px 12px;font-weight:800;color:#e8f0ff}.adminTickTrack{display:inline-flex;gap:12px;align-items:center;white-space:nowrap;animation:adminTick 30s linear infinite}@keyframes adminTick{from{transform:translateX(0)}to{transform:translateX(-50%)}}@media(prefers-reduced-motion:reduce){.adminTickTrack{animation:none}}
 @media(max-width:680px){.wrap{padding:16px 12px 96px}.card{padding:17px 15px}.stat{padding:13px}.stat b{font-size:21px}h1{font-size:22px}}
+/* gc-v43 Admin reorientation: compact side menu everywhere, drawer on phone */
+.adminNav{width:188px;flex-basis:188px;padding:8px;gap:2px}
+.adminNav button{min-height:38px;padding:8px 11px;font-size:13.5px;border-radius:10px}
+#menuBtn{display:none;width:42px;height:42px;padding:0;font-size:19px;border-radius:12px;flex:0 0 auto}
+#navScrim{display:none}
+@media(max-width:899px){
+ .wrap{padding-bottom:28px}
+ #menuBtn{display:grid;place-items:center}
+ .adminNav{position:fixed;left:0;top:0;bottom:0;z-index:80;width:232px;flex-direction:column;overflow-y:auto;border-radius:0 18px 18px 0;border-left:0;padding:14px 10px;transform:translateX(-105%);transition:transform .22s ease;box-shadow:24px 0 60px rgba(0,0,0,.45)}
+ .adminNav.open{transform:none}
+ .adminNav button{flex:0 0 auto;width:100%;flex-direction:row;gap:10px;padding:10px 12px;font-size:14px;min-height:42px}
+ .adminNav button span{font-size:13.5px;font-weight:800}
+ #navScrim{display:block;position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.55);opacity:0;pointer-events:none;transition:opacity .22s}
+ #navScrim.on{opacity:1;pointer-events:auto}
+ header .sub{display:none}
+ h1{font-size:20px}
+}
 </style></head><body><div class="bg"></div><div class="wrap">
 <header>
+<button type="button" id="menuBtn" class="secondary" aria-label="Open menu">☰</button>
 <div class="logoMark"><svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div>
 <div><h1><span class="wordmark">Gift<span>Cash</span></span> Admin<span class="adminBadge">ADMIN</span></h1>
 <div class="sub">Promoter model — create promoter links, set their cut %, offers show on their page, every lead lands in Telegram.</div></div>
 <button type="button" class="themeBtn secondary" id="themeBtn" aria-label="Light / dark mode" title="Light / dark mode">☀️</button>
 </header>
 <section class="adminTicker" id="liveTicker" aria-label="Live leads"><span class="liveDot"></span><div class="adminTickView"><div class="adminTickTrack" id="adminTickTrack"><span>Live completions will appear here</span></div></div></section>
+<div id="navScrim"></div>
 <div class="adminShell"><nav class="adminNav" id="adminNav" aria-label="Admin sections">
 <button type="button" data-nav="dashboard" class="on">🏠<span>Dashboard</span></button>
 <button type="button" data-nav="promoters">👥<span>Promoters</span></button>
@@ -3527,24 +3546,16 @@ document.addEventListener('input',e=>{
   if(e.target.id==='cutRange'){$('cutPercent').value=e.target.value;updateCutExample();}
 });
 async function load(){
-  // Instant: lightweight session check first — login form shows immediately,
-  // heavy dashboard data loads after, never blocking on a loading card.
-  let sess;
-  try{sess=await api('/api/admin-session')}catch(e){
-    show('loadingCard');$('loadingTitle').textContent='Could not load admin';
-    $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span><br>If this keeps happening, open <b>www.giftcash.fun/admin</b> instead.';
-    $('retryBtn').classList.remove('hidden');return;
-  }
-  if(!sess.setup_done){show('setupCard');return}
-  if(!sess.authed){show('loginCard');return}
-  show('dash');
+  // One round trip: /api/state carries setup/authed, no session pre-check.
   let s;
   try{s=await api('/api/state')}catch(e){
-    $('loadingTitle').textContent='Could not load data';
+    $('loadingTitle').textContent='Could not load admin';
     $('loadingMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>';
     $('retryBtn').classList.remove('hidden');show('loadingCard');return;
   }
+  if(s.setup_done===false){show('setupCard');return}
   if(!s.authed){show('loginCard');return}
+  show('dash');
   $('statPromoters').textContent=(s.users||[]).length;
   $('statLeads').textContent=s.total_leads||0;
   $('statPayout').textContent='$'+Number(s.total_payout||0).toFixed(2);
@@ -3682,7 +3693,7 @@ $('copyBtn').onclick=async()=>{const ok=await copySafe($('postbackLink').textCon
 let secretGuardAction=null;
 function renderSecretStatus(s){
   const el=$('secretStatus');if(!el)return;
-  const changed=s.secret_changed_at?new Date(Number(s.secret_changed_at)).toLocaleString():'unknown (before gc-v42)';
+  const changed=s.secret_changed_at?new Date(Number(s.secret_changed_at)).toLocaleString():'unknown (before gc-v43)';
   let h='🔐 Current secret: <b>'+esc(s.secret_masked||'not set')+'</b> · last changed: '+esc(changed);
   if(s.secret_prev_active){
     h+='<br>🟡 <b>Old secret এখনো চলছে</b> ('+esc(s.secret_prev_masked||'')+') — AdBlue panel-এ নতুন URL বসানো হয়ে গেলে revoke করে দাও। '
@@ -3851,7 +3862,11 @@ function renderPresence(list){
   function showPage(k){Object.keys(pages).forEach(x=>pages[x].classList.toggle('on',x===k));
     document.querySelectorAll('#adminNav button').forEach(b=>b.classList.toggle('on',b.dataset.nav===k));
     try{localStorage.setItem('gc_admin_page',k);}catch(e){}window.scrollTo({top:0});}
-  document.querySelectorAll('#adminNav button').forEach(b=>b.addEventListener('click',()=>showPage(b.dataset.nav)));
+  const navEl=$('adminNav'),scrim=$('navScrim');
+  function closeNav(){navEl.classList.remove('open');scrim.classList.remove('on');}
+  $('menuBtn').onclick=()=>{navEl.classList.add('open');scrim.classList.add('on');};
+  scrim.onclick=closeNav;
+  document.querySelectorAll('#adminNav button').forEach(b=>b.addEventListener('click',()=>{showPage(b.dataset.nav);closeNav();}));
   let start='dashboard';try{start=localStorage.getItem('gc_admin_page')||'dashboard';}catch(e){}
   showPage(pages[start]?start:'dashboard');
 })();
@@ -3914,7 +3929,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v42.css" || url.pathname === "/assets/gc-v42.js") {
+    if (url.pathname === "/assets/gc-v43.css" || url.pathname === "/assets/gc-v43.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
