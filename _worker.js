@@ -735,10 +735,11 @@ async function promoterStats(db, s1) {
   const splits = await Promise.all(leads.map((l) => splitForRow(db, l)));
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
   const visitors = new Set();
-  let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0;
+  let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0, bonusEarned = 0;
   leads.forEach((l, i) => {
     if (l.visitor_key) visitors.add(l.visitor_key);
     earnedSum += splits[i].promoterShare;
+    bonusEarned += splits[i].bonusAmount || 0;
     if (splits[i].kind === "own") { ownEarned += splits[i].promoterShare; ownLeads++; }
     else { promoteEarned += splits[i].promoterShare; promoteLeads++; }
     if (splits[i].promo) visitorEarned += splits[i].visitorShare;
@@ -754,7 +755,7 @@ async function promoterStats(db, s1) {
     registered: !!user, username: user ? user.username : s1,
     completed: leads.length, totalLeads: leads.length,
     todayLeads: leads.filter(l => Number(l.created_at) >= todayStart.getTime()).length,
-    uniqueVisitors: visitors.size, visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
+    uniqueVisitors: visitors.size, bonusEarned: money(bonusEarned), visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
     lastLeadId: "", lastLead: null };
 }
 async function visitorOfferLocked(db, visitorKey, rules) {
@@ -1869,7 +1870,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v43.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v44.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2926,9 +2927,9 @@ function fmtDate(t){if(!t)return '—';var d=new Date(t);return d.toLocaleDateSt
 function render(){if(!items.length){rowsEl.innerHTML='<div class="historyEmpty">No completed offers yet. Share your promoter link — completions will show here.</div>';}
 else{rowsEl.innerHTML=items.slice(page*per,page*per+per).map(function(h){
 return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+'$'+Number(h.amount).toFixed(2)+'</span>'
-+'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+'</span>'
++'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+(Number(h.bonus)>0?' · 🎁 +'+Number(h.bonus_percent||0)+'% bonus +$'+Number(h.bonus).toFixed(2):'')+'</span>'
 +'<span class="hStatus" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+escH(h.status)+'</span>'
-+'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+(Number(h.bonus)>0?'<br>🎁 Bonus: +$'+Number(h.bonus).toFixed(2)+' (included above)':'')+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
++'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+(Number(h.bonus)>0?'<br>🎁 Bonus: +'+Number(h.bonus_percent||0)+'% (+$'+Number(h.bonus).toFixed(2)+' included above)':'')+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
 var btns=rowsEl.querySelectorAll('.historyRow');for(var i=0;i<btns.length;i++)btns[i].addEventListener('click',function(){this.classList.toggle('open');});}
 pageEl.textContent='Page '+(page+1)+' / '+pages;prev.disabled=page<=0;next.disabled=page>=pages-1;}
 prev.addEventListener('click',function(){if(page>0){page--;render();}});
@@ -3005,6 +3006,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 <button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-main-link="${mainLinkVisitor ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>${ownPage ? "" : `<div class="balanceCoins" id="balanceCoins">${coins.toLocaleString("en-US")} coins · 1000 coins = $1</div>`}
+${ownPage && Number(progress.bonusEarned) > 0 ? `<div class="balanceSub" id="balanceBonus">🎁 Bonus included in your balance: <b>+$${money(progress.bonusEarned).toFixed(2)}</b></div>` : ""}
 <div class="balanceSub" id="balanceSub">${mainLinkVisitor ? "⭐ The promoter pays you manually." : Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
 ${ownPage || mainLinkVisitor ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
 ${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
@@ -3126,8 +3128,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v43.css">
-<link rel="preload" as="script" href="/assets/gc-v43.js">
+<link rel="stylesheet" href="/assets/gc-v44.css">
+<link rel="preload" as="script" href="/assets/gc-v44.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3210,7 +3212,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v43.js" defer></script>
+<script src="/assets/gc-v44.js" defer></script>
 </body></html>`;
 }
 
@@ -3929,7 +3931,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v43.css" || url.pathname === "/assets/gc-v43.js") {
+    if (url.pathname === "/assets/gc-v44.css" || url.pathname === "/assets/gc-v44.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
