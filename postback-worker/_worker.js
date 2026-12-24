@@ -895,9 +895,34 @@ async function handlePostback(request, env, ctx, url) {
     return new Response("rate limited", { status: 429 });
   }
   const secret = await getSetting(db, "postback_secret");
-  const given = url.searchParams.get("secret") || "";
-  if (!secret || !timingSafeEqual(given, secret)) {
-    await logPostbackAttempt(db, "forbidden_secret", 403, lead, ip, secret ? "secret mismatch" : "no secret set");
+  const prevSecret = await getSetting(db, "postback_secret_prev");
+  const given = (url.searchParams.get("secret") || "").trim();
+  const secretOk = !!secret && (timingSafeEqual(given, secret) ||
+    (!!prevSecret && timingSafeEqual(given, prevSecret)));
+  if (!secretOk) {
+    await logPostbackAttempt(db, "forbidden_secret", 403, lead, ip,
+      (secret ? "secret mismatch" : "no secret set") + (lead.s2 ? " s2=" + cap(lead.s2, 64) : ""));
+    // A REAL lead rejected for secret mismatch must never fail silently
+    // (2026-12-24: $7.20 Prograd lead lost this way). Alert Admin on
+    // Telegram so the AdBlue panel URL can be re-pasted the same day.
+    const looksReal = Number(lead.payout) > 0 && !!lead.lead_id &&
+      !/^\{[a-z0-9_]*\}?$/i.test(lead.lead_id);
+    if (looksReal) {
+      const alert = async () => {
+        const botToken = await getSetting(db, "bot_token");
+        const chatId = await getSetting(db, "chat_id");
+        if (!botToken || !chatId) return;
+        await sendTelegram(botToken, chatId,
+          "⚠️ <b>Postback REJECTED — secret mismatch</b>\n\n" +
+          "🎯 <b>Offer:</b> " + escHtml(lead.offer_name || "-") + "\n" +
+          "💰 <b>Payout:</b> $" + escHtml(lead.payout) + "\n" +
+          "🧾 <b>Lead ID:</b> " + escHtml(lead.lead_id) + "\n\n" +
+          "AdBlue sent a real lead but its postback URL secret does not match GiftCash. " +
+          "Copy the postback URL from GiftCash Admin → Postback and paste it again in AdBlue. " +
+          "This lead was NOT credited.").catch(() => {});
+      };
+      if (ctx && ctx.waitUntil) ctx.waitUntil(alert()); else await alert();
+    }
     return new Response("forbidden", { status: 403 });
   }
   // AdBlue "test postback" sends literal unreplaced tokens
@@ -1844,7 +1869,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v40.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v42.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3101,8 +3126,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v40.css">
-<link rel="preload" as="script" href="/assets/gc-v40.js">
+<link rel="stylesheet" href="/assets/gc-v42.css">
+<link rel="preload" as="script" href="/assets/gc-v42.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3185,7 +3210,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v40.js" defer></script>
+<script src="/assets/gc-v42.js" defer></script>
 </body></html>`;
 }
 
@@ -3349,8 +3374,20 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <div class="row">
       <button id="copyBtn">Copy link</button>
       <button id="regenBtn" class="secondary">Generate new secret</button>
+      <button id="testPbBtn" class="secondary">⚡ Test postback</button>
     </div>
     <div class="msg" id="copyMsg"></div>
+    <div class="sub" id="secretStatus" style="margin-top:8px"></div>
+    <div id="secretGuard" class="hidden" style="margin-top:10px;border:1px solid rgba(248,113,113,.55);border-radius:12px;padding:12px">
+      <b id="secretGuardTitle">⚠️ Secret change</b>
+      <div class="sub" id="secretGuardText" style="margin:6px 0"></div>
+      <label id="secretGuardLabel">Type CHANGE to confirm</label>
+      <input id="secretGuardInput" autocomplete="off" placeholder="CHANGE">
+      <div class="row" style="margin-top:8px">
+        <button id="secretGuardConfirm" disabled>Confirm</button>
+        <button id="secretGuardCancel" class="secondary">Cancel</button>
+      </div>
+    </div>
     <h3 style="margin:16px 0 8px">Recent postback attempts</h3>
     <div id="postbackAttempts"><span class="sub">No postback attempts yet. Every hit — credited, duplicate, capped, test, wrong secret — will show here.</span></div>
     <ol class="steps">
@@ -3530,6 +3567,7 @@ async function load(){
   $('cutBadge').style.background='#14532d';
   updateCutExample();
   $('postbackLink').textContent=s.postback_url;
+  renderSecretStatus(s);
   if(s.postback_attempts&&s.postback_attempts.length){
     const pbIcon={credited:'✅ Credited',unknown:'🎉 Lead (Admin/other)',duplicate:'♻️ Duplicate',capped:'🚫 Capped',suspicious:'⚠️ Suspicious',test_ignored:'🧪 Test ignored',forbidden_secret:'🔒 Wrong secret (403)',missing_lead_id:'❌ Missing lead_id (400)',rate_limited:'⏳ Rate limited (429)'};
     $('postbackAttempts').innerHTML=s.postback_attempts.map(r=>'<div class="leadRow"><div class="leadTop"><b>'+esc(pbIcon[r.result]||r.result)+'</b><span class="pill '+(r.result==='credited'||r.result==='unknown'?'ok':r.http_status>=400?'bad':'warn')+'">'+esc(r.http_status)+'</span></div><div class="leadMeta">'+esc(new Date(r.created_at).toLocaleString())+(r.offer_name?' · '+esc(r.offer_name):'')+(r.payout?' · $'+esc(r.payout):'')+(r.s1?' · s1 '+esc(r.s1):' · no s1')+(r.lead_id?' · lead '+esc(r.lead_id):'')+(r.ip?' · IP '+esc(r.ip):'')+(r.detail?'<br>'+esc(r.detail):'')+'</div></div>').join('');
@@ -3636,10 +3674,55 @@ $('withdrawals').addEventListener('click',async e=>{
   const pd=e.target.closest('[data-wd-paid]');if(pd){decideWd(pd.dataset.wdPaid,'paid');return}
   const rj=e.target.closest('[data-wd-reject]');if(rj)decideWd(rj.dataset.wdReject,'rejected');
 });
+$('testPbBtn').onclick=async()=>{try{const d=await api('/api/test-postback',{method:'POST',body:'{}'});
+  $('copyMsg').innerHTML='<span class="ok">Test postback OK ✓ Telegram: '+esc(d.telegram||'')+' — attempt log-e test_ok dekhabe</span>';load()}
+  catch(e){$('copyMsg').innerHTML='<span class="err">Test failed: '+esc(e.message)+'</span>'}};
 $('copyBtn').onclick=async()=>{const ok=await copySafe($('postbackLink').textContent);
   $('copyMsg').innerHTML=ok?'<span class="ok">Copied ✓</span>':'<span class="err">Copy failed — select the link and copy manually</span>'};
-$('regenBtn').onclick=async()=>{if(!confirm('A new secret will break the old link. Are you sure?'))return;
-  await api('/api/regen',{method:'POST',body:'{}'});load()};
+let secretGuardAction=null;
+function renderSecretStatus(s){
+  const el=$('secretStatus');if(!el)return;
+  const changed=s.secret_changed_at?new Date(Number(s.secret_changed_at)).toLocaleString():'unknown (before gc-v42)';
+  let h='🔐 Current secret: <b>'+esc(s.secret_masked||'not set')+'</b> · last changed: '+esc(changed);
+  if(s.secret_prev_active){
+    h+='<br>🟡 <b>Old secret এখনো চলছে</b> ('+esc(s.secret_prev_masked||'')+') — AdBlue panel-এ নতুন URL বসানো হয়ে গেলে revoke করে দাও। '
+      +'<button type="button" class="secondary" id="revokePrevBtn" style="margin-left:6px">Revoke old secret</button>';
+  }
+  el.innerHTML=h;
+  const rb=$('revokePrevBtn');if(rb)rb.onclick=()=>openSecretGuard('revoke');
+}
+function openSecretGuard(action){
+  secretGuardAction=action;
+  const word=action==='regen'?'CHANGE':'REVOKE';
+  $('secretGuardTitle').textContent=action==='regen'?'⚠️ Generate new secret?':'⚠️ Revoke old secret?';
+  $('secretGuardText').innerHTML=action==='regen'
+    ?'ভুল করে click হলে secret বদলে যেত — তাই এই guard। নতুন secret বানালে <b>AdBlue panel-এ postback URL আবার বসাতে হবে</b>, নাহলে lead credit হবে না। পুরনো secret ততক্ষণ চলবে যতক্ষণ তুমি revoke না করো।'
+    :'Old secret বন্ধ হয়ে যাবে। AdBlue panel-এ নতুন URL বসানো না থাকলে lead credit হবে না। নিশ্চিত হলেই revoke করো।';
+  $('secretGuardLabel').textContent='Type '+word+' to confirm';
+  $('secretGuardInput').value='';$('secretGuardInput').placeholder=word;
+  $('secretGuardConfirm').disabled=true;
+  $('secretGuard').classList.remove('hidden');
+  $('secretGuardInput').focus();
+}
+$('secretGuardInput').addEventListener('input',()=>{
+  const word=secretGuardAction==='regen'?'CHANGE':'REVOKE';
+  $('secretGuardConfirm').disabled=$('secretGuardInput').value.trim()!==word;
+});
+$('secretGuardCancel').onclick=()=>{$('secretGuard').classList.add('hidden');secretGuardAction=null};
+$('secretGuardConfirm').onclick=async()=>{
+  const action=secretGuardAction;if(!action)return;
+  $('secretGuardConfirm').disabled=true;
+  try{
+    await api(action==='regen'?'/api/regen':'/api/regen/revoke-prev',
+      {method:'POST',body:JSON.stringify({confirm:action==='regen'?'CHANGE':'REVOKE'})});
+    $('secretGuard').classList.add('hidden');secretGuardAction=null;
+    $('copyMsg').innerHTML='<span class="ok">'+(action==='regen'
+      ?'New secret তৈরি ✓ এখন Copy link করে AdBlue panel-এ বসাও। Old secret এখনো চলছে।'
+      :'Old secret revoke হয়েছে ✓')+'</span>';
+    load();
+  }catch(e){$('copyMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}
+};
+$('regenBtn').onclick=()=>openSecretGuard('regen');
 
 (function(){var input=$('adminExploreSearch');if(!input)return;
 var COUNTRIES=[["US","United States"],["GB","United Kingdom"],["CA","Canada"],["AU","Australia"],["DE","Germany"],["FR","France"],["BD","Bangladesh"],["IN","India"],["PK","Pakistan"],["ID","Indonesia"],["PH","Philippines"],["BR","Brazil"],["MX","Mexico"],["NG","Nigeria"],["KE","Kenya"],["ZA","South Africa"],["EG","Egypt"],["TR","Türkiye"],["AE","UAE"],["SA","Saudi Arabia"],["ES","Spain"],["IT","Italy"],["NL","Netherlands"],["PL","Poland"],["SE","Sweden"],["NO","Norway"],["DK","Denmark"],["FI","Finland"],["IE","Ireland"],["NZ","New Zealand"],["SG","Singapore"],["MY","Malaysia"],["TH","Thailand"],["VN","Vietnam"],["JP","Japan"],["KR","South Korea"],["NP","Nepal"],["LK","Sri Lanka"],["MM","Myanmar"],["KH","Cambodia"],["GH","Ghana"],["TZ","Tanzania"],["UG","Uganda"],["MA","Morocco"],["DZ","Algeria"],["IQ","Iraq"],["UZ","Uzbekistan"],["KZ","Kazakhstan"],["RO","Romania"],["PT","Portugal"],["GR","Greece"],["CZ","Czechia"],["HU","Hungary"],["CH","Switzerland"],["AT","Austria"],["BE","Belgium"],["AR","Argentina"],["CL","Chile"],["CO","Colombia"],["PE","Peru"]];
@@ -3831,7 +3914,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v40.css" || url.pathname === "/assets/gc-v40.js") {
+    if (url.pathname === "/assets/gc-v42.css" || url.pathname === "/assets/gc-v42.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4459,6 +4542,10 @@ async function handleFetch(request, env, ctx) {
         total_leads: totalsRow ? Number(totalsRow.c) || 0 : 0,
         total_payout: totalsRow ? Number(totalsRow.total) || 0 : 0,
         postback_url: `https://giftcash.fun/postback?secret=${secret}&${tpl}`,
+        secret_masked: maskToken(secret),
+        secret_prev_masked: maskToken(await getSetting(db, "postback_secret_prev")),
+        secret_prev_active: !!(await getSetting(db, "postback_secret_prev")),
+        secret_changed_at: Number(await getSetting(db, "postback_secret_changed_at")) || 0,
         users,
         withdrawals,
         pending_withdrawals: withdrawals.filter((w) => w.status === "pending").length,
@@ -4482,6 +4569,7 @@ async function handleFetch(request, env, ctx) {
       await setSetting(db, "pw_salt", salt);
       await setSetting(db, "pw_hash", await pbkdf2(pw, salt));
       await setSetting(db, "postback_secret", randToken(24));
+      await setSetting(db, "postback_secret_changed_at", String(Date.now()));
       const cookie = await makeSession(db);
       return json({ ok: true }, 200, { "set-cookie": cookie });
     }
@@ -4655,8 +4743,38 @@ async function handleFetch(request, env, ctx) {
         return json({ ok: true, status: action });
       }
       if (url.pathname === "/api/regen" && request.method === "POST") {
+        // Accidental-click guard: server also requires typed confirm, so a
+        // stray click (or stray request) can never rotate the secret.
+        if (String(body.confirm || "") !== "CHANGE")
+          return json({ error: "Type CHANGE to confirm secret rotation" }, 400);
+        // Keep the old secret as previous: postback accepts BOTH, so
+        // rotating never breaks leads until the panel URL is updated.
+        const cur = await getSetting(db, "postback_secret");
+        if (cur) await setSetting(db, "postback_secret_prev", cur);
         await setSetting(db, "postback_secret", randToken(24));
+        await setSetting(db, "postback_secret_changed_at", String(Date.now()));
         return json({ ok: true });
+      }
+      if (url.pathname === "/api/regen/revoke-prev" && request.method === "POST") {
+        if (String(body.confirm || "") !== "REVOKE")
+          return json({ error: "Type REVOKE to confirm" }, 400);
+        await setSetting(db, "postback_secret_prev", "");
+        return json({ ok: true });
+      }
+      if (url.pathname === "/api/test-postback" && request.method === "POST") {
+        // Internal proof: endpoint + secret + Telegram path, marked test.
+        // No lead row, no balance, no ticker.
+        await logPostbackAttempt(db, "test_ok", 200,
+          { lead_id: "admin-test", offer_name: "Admin test postback", payout: "0", s1: "" },
+          ip, "Admin test — no credit");
+        const botToken = await getSetting(db, "bot_token");
+        const chatId = await getSetting(db, "chat_id");
+        let tg = "not_configured";
+        if (botToken && chatId) {
+          try { await sendTelegram(botToken, chatId, "✅ <b>GiftCash test postback</b>\nEndpoint + secret + Telegram OK. This is a test — no lead, no credit."); tg = "sent"; }
+          catch (e) { tg = "failed: " + cap(e.message, 80); }
+        }
+        return json({ ok: true, telegram: tg });
       }
       if (url.pathname === "/api/logout" && request.method === "POST") {
         await setSetting(db, "session", JSON.stringify({ hash: "", exp: 0 }));

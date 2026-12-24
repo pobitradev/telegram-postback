@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v40.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v40.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v42.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v42.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -325,20 +325,21 @@ check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.le
 // postback wrong secret
 const pb = (sec, lead, payout = "1.25", s1 = "user42") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=${s1}&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
-check("wrong secret 403, no telegram", r.status === 403 && telegramCalls.length === 2);
+await new Promise((res) => setTimeout(res, 50));
+check("wrong secret real lead 403 + admin alert telegram (gc-v42)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[2].body.text.includes("secret mismatch"));
 
 // postback correct
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 check("postback OK", r.status === 200);
 await new Promise((res) => setTimeout(res, 50));
-check("telegram unknown s1: FULL payout $1.25 headline, Admin/direct no cut, no $0.38 pool", telegramCalls.length === 4 && telegramCalls[2].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[2].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[2].body.text.includes("$0.38") && telegramCalls[3].body.chat_id==="@mychannel");
+check("telegram unknown s1: FULL payout $1.25 headline, Admin/direct no cut, no $0.38 pool", telegramCalls.length === 5 && telegramCalls[3].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[3].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[3].body.text.includes("$0.38") && telegramCalls[4].body.chat_id==="@mychannel");
 check("unknown s1 lead credited to nobody (shares 0, kind admin)", leads.get("100000123").promoter_share === 0 && leads.get("100000123").visitor_share === 0 && leads.get("100000123").pool_amount === 0 && leads.get("100000123").kind_snapshot === "admin");
 check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
 
 // duplicate retry same lead_id
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 4);
+check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 5);
 
 // cut % : invalid rejected, 50% shows half in Telegram, real payout still saved
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 150 }, cookie), env, ctx);
@@ -1187,8 +1188,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v40.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v40.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v42.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v42.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1196,7 +1197,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v40.css") && gateHtml.includes("/assets/gc-v40.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v42.css") && gateHtml.includes("/assets/gc-v42.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1269,9 +1270,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v40.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v42.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v40.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v42.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1648,6 +1649,40 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   const wd = await rr.json();
   check("MAX sub-cent balance withdraw exact full amount",
     rr.status === 200 && wd.balance === 0 && wd.pending > 0 && wd.pending < 0.01);
+}
+
+// ---- gc-v42: secret mismatch alert + dual-accept + admin test ----
+{
+  const sec = settings.get("postback_secret");
+  const tgBefore = telegramCalls.length;
+  let rr = await worker.fetch(req(`/postback?secret=WRONGSECRET&o%66fer_name=Prograd&payout=7.20&s1=gc_abc&s2=abcdef012345&lead_id=940000001`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("real lead wrong secret 403 + Telegram alert + s2 in detail",
+    rr.status === 403 && !leads.has("940000001") &&
+    telegramCalls.length > tgBefore &&
+    JSON.stringify(telegramCalls[telegramCalls.length-1]).includes("secret mismatch") &&
+    postbackAttempts.some(a => a.result === "forbidden_secret" && a.lead_id === "940000001" && a.detail.includes("s2=abcdef012345")));
+  // regen keeps previous secret working
+  const loginR = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+  const cookie = (loginR.headers.get("set-cookie") || "").split(";")[0];
+  rr = await worker.fetch(req("/api/regen", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" }), env, ctx);
+  check("regen without typed confirm blocked, secret unchanged", rr.status === 400 && settings.get("postback_secret") === sec);
+  rr = await worker.fetch(req("/api/regen", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ confirm: "CHANGE" }) }), env, ctx);
+  check("regen ok, prev stored, changed_at set", rr.status === 200 && settings.get("postback_secret_prev") === sec && settings.get("postback_secret") !== sec && Number(settings.get("postback_secret_changed_at")) > 0);
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=PrevSecretLead&payout=1.00&lead_id=940000002&country_code=US&ip=8.8.5.5`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("previous secret still accepted (dual-accept)", rr.status === 200 && leads.has("940000002"));
+  rr = await worker.fetch(req("/api/regen/revoke-prev", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" }), env, ctx);
+  check("revoke-prev without typed confirm blocked", rr.status === 400 && settings.get("postback_secret_prev") === sec);
+  rr = await worker.fetch(req("/api/regen/revoke-prev", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: JSON.stringify({ confirm: "REVOKE" }) }), env, ctx);
+  check("revoke-prev ok, prev cleared", rr.status === 200 && !settings.get("postback_secret_prev"));
+  // admin test postback: no lead, attempt logged
+  const leadsBefore = leads.size;
+  rr = await worker.fetch(req("/api/test-postback", { method: "POST", headers: { cookie, "content-type": "application/json" }, body: "{}" }), env, ctx);
+  const td = await rr.json();
+  check("admin test postback ok, no lead created",
+    rr.status === 200 && td.ok && leads.size === leadsBefore &&
+    postbackAttempts.some(a => a.result === "test_ok"));
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);
