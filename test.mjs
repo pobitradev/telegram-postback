@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v45.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v46.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v46.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -906,6 +906,22 @@ gate = await r.json();
 check("timezone mismatch: BLOCKED early (Pobitra order), score+breakdown shown",
   r.status === 403 && gate.ok === false && gate.detail.includes("Timezone mismatch") && gate.risk_score >= 10 &&
   Array.isArray(gate.breakdown) && gate.breakdown.some(b => b.label.includes("timezone")));
+// iPhone/Safari: zone name matches BD but clock offset is US Eastern -> BLOCK
+const iosUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "Asia/Dhaka", tz_offset: -240 } }), env, ctx);
+gate = await r.json();
+check("iPhone tz name ok but offset mismatch BLOCKED", r.status === 403 && gate.detail.includes("clock offset"));
+// iOS in-app browser sends no zone name, offset is US -> BLOCK via offset vs IP country
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "", tz_offset: -240 } }), env, ctx);
+gate = await r.json();
+check("iPhone empty timezone + wrong offset BLOCKED", r.status === 403 && gate.detail.includes("Timezone mismatch"));
+// real iPhone in BD: Asia/Dhaka (or old Asia/Dacca) + offset +360 -> pass
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "Asia/Dacca", tz_offset: 360 } }), env, ctx);
+gate = await r.json();
+check("real iPhone BD timezone+offset passes", r.status === 200 && gate.ok === true);
 // webdriver signal = WARNING ONLY server-side (Pobitra 2026-12-23 simplify)
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, webdriver: true } }), env, ctx);
@@ -1198,8 +1214,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v45.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v45.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v46.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v46.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1207,7 +1223,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v45.css") && gateHtml.includes("/assets/gc-v45.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v46.css") && gateHtml.includes("/assets/gc-v46.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1280,9 +1296,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v46.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v45.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v46.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1558,10 +1574,10 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   const dashB = await (await worker.fetch(req("/", { headers: { cookie: ckB } }), env, ctx)).text();
   check("promoter history: bonus $4 line present in history data",
     dashB.includes('"bonus":4') && dashB.includes("BonusOwn"));
-  check("gc-v45 balance area labels bonus total (earlier $0.40 + $4)",
+  check("gc-v46 balance area labels bonus total (earlier $0.40 + $4)",
     dashB.includes('id="balanceBonus"') && dashB.includes("Bonus included in your balance") && dashB.includes("+$4.40"));
-  const jsB = await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
-  check("gc-v45 lead list shows +percent bonus in row + detail",
+  const jsB = await (await worker.fetch(req("/assets/gc-v46.js"), env, ctx)).text();
+  check("gc-v46 lead list shows +percent bonus in row + detail",
     jsB.includes("'% bonus +$'") && jsB.includes("Bonus: +") && dashB.includes('"bonus_percent":40'));
   // $10, global 30, override 50, promote link margin 50:
   // visitor $1.50, promoter $1.50 + $2 bonus = $3.50, ticker $1.50

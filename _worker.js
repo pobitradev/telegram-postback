@@ -1352,7 +1352,7 @@ async function vpnVerdict(request, db) {
   } catch {}
   return { ...remote, asn, org, source: "proxycheck" };
 }
-const TZ_EXPECTED = { BD:["Asia/Dhaka"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
+const TZ_EXPECTED = { BD:["Asia/Dhaka","Asia/Dacca"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
 const LANG_EXPECTED = { BD:["bn","en"], IN:["hi","en","bn","ta","te","mr","gu","kn","ml","pa","ur"], PK:["ur","en"], US:["en","es"], GB:["en"], CA:["en","fr"], AU:["en"], DE:["de"], FR:["fr"], BR:["pt"], ID:["id","en"], PH:["en","fil","tl"], NG:["en"], KE:["en","sw"], ZA:["en","af","zu","xh"], MX:["es"], ES:["es"], IT:["it"], NL:["nl"], AE:["ar","en"], SA:["ar"], TR:["tr"], EG:["ar"], VN:["vi"], TH:["th"], MY:["ms","en"], SG:["en","ms","zh","ta"], JP:["ja"], KR:["ko"], CN:["zh"], RU:["ru"], PL:["pl"], UA:["uk","ru"], NP:["ne","en"], LK:["si","ta","en"], MM:["my"], KH:["km"], GH:["en"], TZ:["sw","en"], UG:["en","sw"], MA:["ar","fr"], DZ:["ar","fr"], IQ:["ar"], IR:["fa"], AF:["ps","fa"], UZ:["uz","ru"], KZ:["kk","ru"], RO:["ro"], SE:["sv"], NO:["no","nb","nn"], DK:["da"], FI:["fi","sv"], PT:["pt"], GR:["el"], CZ:["cs"], HU:["hu"], IE:["en","ga"], NZ:["en","mi"], CH:["de","fr","it"], AT:["de"], BE:["nl","fr","de"] };
 async function shieldSettings(db) {
   const tz = await getSetting(db, "shield_tz_block");
@@ -1371,6 +1371,16 @@ async function shieldSettings(db) {
 // a strong warning. Everything else (headless/emulator/fingerprint/screen/
 // platform/cookies/network/multi-identity) is WARNING ONLY, never Blocked,
 // and the risk score alone never blocks.
+// Current UTC offset (minutes east) for an IANA zone, or null if unknown.
+function tzOffsetForZone(zone, now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false,
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      .formatToParts(now).reduce((a, x) => (a[x.type] = x.value, a), {});
+    const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+    return Math.round((asUTC - now.getTime()) / 60000);
+  } catch { return null; }
+}
 function shieldRisk(request, signals, vpn, opts = {}) {
   const ua = cap(request.headers.get("user-agent") || "", 400);
   const cc = String((request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "").toUpperCase();
@@ -1402,10 +1412,26 @@ function shieldRisk(request, signals, vpn, opts = {}) {
     add(30, "emulator"); // warning only (2026-12-23)
   const tz = cap(s.timezone || "", 80);
   const zones = TZ_EXPECTED[cc];
+  // iPhone/Safari gap (2026-12-25): zone NAME alone can look right while
+  // the device clock offset is wrong (manual time / wrong region), and
+  // some iOS in-app browsers send no zone name at all. Cross-check the
+  // device UTC offset the client reports against the real offset.
+  const tzOff = Number(s.tz_offset);
+  const hasOff = Number.isFinite(tzOff) && Math.abs(tzOff) <= 14 * 60;
+  const tzHard = (detail) => { add(30, "timezone does not match IP country");
+    if (opts.tzBlock !== false) hard = hard || detail; };
   if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) {
-    add(30, "timezone does not match IP country");
-    if (opts.tzBlock !== false)
-      hard = hard || `Timezone mismatch: your IP country is ${cc} but device timezone is ${tz}. Turn off VPN/proxy and set the correct timezone, then try again.`;
+    tzHard(`Timezone mismatch: your IP country is ${cc} but device timezone is ${tz}. Turn off VPN/proxy and set the correct timezone, then try again.`);
+  } else if (tz && hasOff) {
+    const expected = tzOffsetForZone(tz);
+    if (expected !== null && Math.abs(tzOff - expected) > 1)
+      tzHard(`Timezone mismatch: device timezone is ${tz} but its clock offset does not match that timezone. Set date & time to automatic, turn off VPN/proxy, then try again.`);
+  } else if (zones && !tz && hasOff) {
+    const expected = zones.filter(z => z.includes("/") && !z.endsWith("/"))
+      .map(z => tzOffsetForZone(z)).filter(v => v !== null);
+    if (expected.length && !expected.some(v => Math.abs(tzOff - v) <= 1))
+      tzHard(`Timezone mismatch: your IP country is ${cc} but device clock offset does not match it. Set date & time to automatic, turn off VPN/proxy, then try again.`);
+    else if (!expected.length) add(10, "timezone unavailable");
   } else if (zones && !tz) add(10, "timezone unavailable");
   const lang = cap(s.language || "", 20).toLowerCase().split("-")[0];
   const langs = LANG_EXPECTED[cc];
@@ -1496,11 +1522,11 @@ function canvasHash(){try{var c=document.createElement('canvas');c.width=220;c.h
 function shieldSignals(){
  var gl=webglInfo();var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
  var plat='';try{plat=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'';}catch(e){}
- return{webdriver:navigator.webdriver===true,timezone:tz,language:(navigator.languages&&navigator.languages[0])||navigator.language||'',
+ return{webdriver:navigator.webdriver===true,timezone:tz,tz_offset:-new Date().getTimezoneOffset(),language:(navigator.languages&&navigator.languages[0])||navigator.language||'',
  platform:plat,renderer:gl?gl.renderer:'',fingerprint:canvasHash(),screen_w:screen.width||0,screen_h:screen.height||0,
  touch:navigator.maxTouchPoints||0,cores:navigator.hardwareConcurrency||0};
 }
-var TZMAP={BD:['Asia/Dhaka'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
+var TZMAP={BD:['Asia/Dhaka','Asia/Dacca'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
 function shieldChecks(){
  var ua=navigator.userAgent||'';
  var ov=document.getElementById('shieldOverlay');
@@ -1877,7 +1903,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v45.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v46.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3135,8 +3161,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v45.css">
-<link rel="preload" as="script" href="/assets/gc-v45.js">
+<link rel="stylesheet" href="/assets/gc-v46.css">
+<link rel="preload" as="script" href="/assets/gc-v46.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3219,7 +3245,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v45.js" defer></script>
+<script src="/assets/gc-v46.js" defer></script>
 </body></html>`;
 }
 
@@ -3938,7 +3964,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v45.css" || url.pathname === "/assets/gc-v45.js") {
+    if (url.pathname === "/assets/gc-v46.css" || url.pathname === "/assets/gc-v46.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
