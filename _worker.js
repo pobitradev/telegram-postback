@@ -429,6 +429,11 @@ async function creditedCountForVisitor(db, visitorKey) {
     .bind(visitorKey).first().catch(() => null);
   return row ? Number(row.c) || 0 : 0;
 }
+// Pobitra Shield rule 2026-12-25: ONE completed offer per IP, ever.
+// A visitor may still complete up to maxOffers (2) total, but the second
+// must come from a different IP. Entering without completing is fine.
+const IP_COMPLETED_LIMIT = 1;
+const IP_COMPLETED_MSG = "⛔ IP address offer completed — change IP to do another offer. One completed offer per IP address.";
 async function creditedCountForIp(db, ip) {
   if (!ip || ip === "unknown") return 0;
   const row = await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE ip=? AND COALESCE(credited,1)=1 AND visitor_key IS NOT NULL`)
@@ -989,7 +994,7 @@ async function handlePostback(request, env, ctx, url) {
   const rules = await visitorRules(db);
   const capped = suspicious || (!!visitorKey && (
     (await creditedCountForVisitor(db, visitorKey)) >= rules.maxOffers ||
-    (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers));
+    (await creditedCountForIp(db, lead.ip)) >= IP_COMPLETED_LIMIT));
 
   const ins = await db.prepare(
     `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot,bonus_amount,bonus_percent,global_percent,global_pool_amount)
@@ -1023,7 +1028,7 @@ async function handlePostback(request, env, ctx, url) {
       if (lead.ip && lead.ip !== "unknown")
         await db.prepare(`UPDATE leads SET credited=0, telegram_status='capped_max_offers' WHERE lead_id IN
           (SELECT lead_id FROM leads WHERE ip=? AND visitor_key IS NOT NULL AND COALESCE(credited,1)=1 ORDER BY created_at ASC, lead_id ASC LIMIT -1 OFFSET ?)`)
-          .bind(lead.ip, rules.maxOffers).run();
+          .bind(lead.ip, IP_COMPLETED_LIMIT).run();
     } catch {}
   }
   if (capped) {
@@ -1492,7 +1497,7 @@ async function issueShieldPass(db, clickToken, request, fpHash) {
   await db.prepare(`INSERT INTO shield_passes(token_hash,click_token,ip_hash,ua_hash,fp_hash,exp,used_at,created_at) VALUES(?,?,?,?,?,?,NULL,?)`)
     .bind(await sha256hex(token), clickToken, await sha256hex("gc-ip:" + ip),
       await sha256hex(cap(request.headers.get("user-agent") || "", 400)), fpHash || "",
-      Date.now() + 6 * 3600 * 1000, Date.now()).run(); // 6h pass (was 90s): one-time, click+UA bound, IP re-checked at open
+      Date.now() + 30 * 24 * 3600 * 1000, Date.now()).run(); // 30d pass: Pobitra 2026-12-25 — pass must not expire before offers complete; one-time, click+UA bound, IP re-checked at open
   return token;
 }
 function shieldBlockedPage(detail) {
@@ -1863,7 +1868,7 @@ async function makeProtectedLinks(db, items, s1, visitorKey = null) {
       db.prepare(`INSERT INTO clicks(token,link,offer_name,s1,created_at,visitor_key) VALUES(?,?,?,?,?,?)`)
         .bind(tokens[i], cap(it.link, 1000), cap(it.name || "", 200), cap(s1 || "", 64), Date.now(), visitorKey));
     if (Math.random() < 0.05)
-      stmts.push(db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 7 * 24 * 3600 * 1000));
+      stmts.push(db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 30 * 24 * 3600 * 1000));
     await db.batch(stmts);
     return tokens.map((t) => "/p/" + t);
   } catch { return items.map(() => ""); }
@@ -1903,7 +1908,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v46.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v47.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3017,7 +3022,7 @@ if(pc){
   setInterval(pollProgress,5000);
 }
 `;
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [], myLink = "", adminCut = 0, promoKind = "promote" } = {}) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [], myLink = "", adminCut = 0, promoKind = "promote", ipCompleted = false } = {}) {
   const visitorCountry = countryInfo(country);
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = (safeUser && !visitorMode) ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
@@ -3083,7 +3088,7 @@ ${ownPage ? `<div id="overviewBox">
 <div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
-<div class="progressSub" id="progressSub">${locked ? `✅ ${done} offer${done===1?"":"s"} completed on this browser — offer limit reached.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : done > 0 ? `✅ ${done} offer${done===1?"":"s"} completed on this browser.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
+<div class="progressSub" id="progressSub">${ipCompleted ? `⛔ IP address offer completed — change IP to do another offer.` : locked ? `✅ ${done} offer${done===1?"":"s"} completed on this browser — offer limit reached.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : done > 0 ? `✅ ${done} offer${done===1?"":"s"} completed on this browser.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">${mainLinkVisitor ? "No account needed. Complete offers here — the promoter pays you manually." : "No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready."}</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your account, payout address and password.</p></div>
@@ -3119,7 +3124,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
     : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
   const tickDur = Math.max(18, ticker.length * 7);
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}${tickItems}</div></div></section>`;
-  const offersLocked = !ownPage && progress && !!progress.locked;
+  const offersLocked = !ownPage && progress && (!!progress.locked || ipCompleted);
   let body = "";
   // Never show a $0.00 / 0-coins offer: BD payouts are tiny and the split
   // can round to nothing — those offers are dropped, not displayed as zero.
@@ -3140,7 +3145,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
         : "";
       return `<button type="button" class="offer${offersLocked ? " lockedOffer" : ""}" ${offersLocked ? "disabled aria-disabled=\"true\"" : ""} data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(offersLocked ? "" : (o.goLink || ""))}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
 <span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${o.boosted ? "🚀 Boosted" : escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : rewardHtml}</span></span>
-<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
+<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${ipCompleted ? "⛔ IP completed — change IP" : offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
 </button>`;
     }).join("\n");
     body = `<div class="listHead"><h2>Available offers${visitorCountry ? ` <span class="forCountry">${visitorCountry.flag} for ${escHtml(visitorCountry.name)}</span>` : ""}</h2><span class="headRight"><span class="count">${offers.length} offers</span><span class="viewToggle" role="group" aria-label="View"><button type="button" id="viewGrid" class="vtBtn on" aria-label="Grid view" title="Grid view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button><button type="button" id="viewList" class="vtBtn" aria-label="List view" title="List view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg></button></span></span></div>
@@ -3161,8 +3166,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v46.css">
-<link rel="preload" as="script" href="/assets/gc-v46.js">
+<link rel="stylesheet" href="/assets/gc-v47.css">
+<link rel="preload" as="script" href="/assets/gc-v47.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3245,7 +3250,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v46.js" defer></script>
+<script src="/assets/gc-v47.js" defer></script>
 </body></html>`;
 }
 
@@ -3964,7 +3969,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v46.css" || url.pathname === "/assets/gc-v46.js") {
+    if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4039,13 +4044,16 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+      if (!row || Date.now() - Number(row.created_at || 0) >= 30 * 24 * 3600 * 1000)
         return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
       const passRules = await visitorRules(db);
       if (await visitorOfferLocked(db, row.visitor_key, passRules))
         return json({ ok: false, detail: "✅ Offer limit reached for this visitor. Cash out your balance when ready." }, 403);
-      if ((await creditedCountForIp(db, ip)) >= passRules.maxOffers)
-        return json({ ok: false, detail: "✅ Offer limit reached for this network/IP. Cash out your balance when ready." }, 403);
+      if ((await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT) {
+        try { await db.prepare(`INSERT INTO shield_attempts(ip_hash,fp_hash,created_at,visitor_key,score,verdict,reasons) VALUES(?,?,?,?,?,?,?)`)
+          .bind(await sha256hex("gc-ip:" + ip), "", Date.now(), row.visitor_key || null, 100, "block", "IP address offer completed — change IP").run(); } catch {}
+        return json({ ok: false, detail: IP_COMPLETED_MSG, tier: "block" }, 403);
+      }
       const signals = await request.json().catch(() => ({}));
       const fpHash = signals && signals.fingerprint ? await sha256hex("gc-fp:" + cap(signals.fingerprint, 64)) : "";
       const ipHash = await sha256hex("gc-ip:" + ip);
@@ -4089,12 +4097,13 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+      if (!row || Date.now() - Number(row.created_at || 0) >= 30 * 24 * 3600 * 1000)
         return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
       const openRules = await visitorRules(db);
-      if ((await visitorOfferLocked(db, row.visitor_key, openRules)) ||
-          (await creditedCountForIp(db, ip)) >= openRules.maxOffers)
-        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor/network. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
+      if ((await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT)
+        return new Response(shieldBlockedPage(IP_COMPLETED_MSG), { status: 403, headers: htmlHeadersOpen });
+      if (await visitorOfferLocked(db, row.visitor_key, openRules))
+        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
       const pass = cap(url.searchParams.get("pass") || "", 128);
       if (!pass)
         return new Response(shieldBlockedPage("No Shield pass. Open the offer from GiftCash so the protection checks can run first."), { status: 403, headers: htmlHeadersOpen });
@@ -4925,7 +4934,8 @@ async function handleFetch(request, env, ctx) {
         ownPage ? ensureOwnLink(db, account) : Promise.resolve(null),
       ]);
       feed.offers = applyBoost(feed.offers, await getBoosted(db));
-      const offersLocked = !ownPage && !!progress.locked;
+      const ipCompleted = visitorMode && (await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT;
+      const offersLocked = !ownPage && (!!progress.locked || ipCompleted);
       if (offersLocked) {
         for (const o of feed.offers) o.goLink = "";
       } else if (feed.offers.length) {
@@ -4935,7 +4945,7 @@ async function handleFetch(request, env, ctx) {
       let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? parsePromoteMargin(account.margin_percent) : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? parsePromoteMargin(account.margin_percent) : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote", ipCompleted }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);
@@ -4943,7 +4953,7 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      const fresh = row && Date.now() - Number(row.created_at || 0) < 7 * 24 * 3600 * 1000;
+      const fresh = row && Date.now() - Number(row.created_at || 0) < 30 * 24 * 3600 * 1000;
       if (!fresh) return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeaders });
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
       return new Response(shieldPage({ token, name: row.offer_name || "Offer", country: visitorCountry }), { headers: htmlHeaders });
