@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v44.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v44.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v45.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -744,6 +744,8 @@ r = await worker.fetch(post("/api/account/link", { margin_percent: 50 }), env, c
 check("generate link without login 401", r.status === 401);
 r = await worker.fetch(post("/api/account/link", { margin_percent: 150 }, pcookie), env, ctx);
 check("margin over 100 rejected", r.status === 400);
+r = await worker.fetch(post("/api/account/link", { margin_percent: 100 }, pcookie), env, ctx);
+check("promote margin 100 rejected (visitor would earn $0, offers hidden)", r.status === 400 && (await r.json()).error.includes("90%"));
 r = await worker.fetch(post("/api/account/link", { margin_percent: 50 }, pcookie), env, ctx);
 const gen = await r.json();
 const promoTok = ([...promoLinks.values()].find(x => x.short_code === (gen.link||"").split("/p/")[1]) || {}).token || "";
@@ -805,6 +807,14 @@ const gen2 = await r.json();
 r = await worker.fetch(req("/?p=" + ([...promoLinks.values()].find(x => x.short_code === (gen2.link||"").split("/p/")[1]) || {}).token), env, ctx);
 html = (await r.text()) + assetText;
 check("margin 20 link: visitor reward $0.40 + 400 coins on $1 offer", html.includes("$0.40<small>400 coins</small>"));
+// legacy promote link stored at margin 100 must still SHOW offers:
+// effective cut clamps to 90, visitor earns 10% of pool ($1 offer, cut50 -> $0.05)
+promoLinks.get(promoTok).margin_percent = 100;
+r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
+html = (await r.text()) + assetText;
+check("legacy margin-100 promote link shows offers, visitor reward $0.05/50 coins",
+  html.includes("Open Offer") && html.includes("$0.05<small>50 coins</small>") && !html.includes("No offers available"));
+promoLinks.get(promoTok).margin_percent = 50;
 r = await worker.fetch(req("/?p=deadbeefdeadbeef"), env, ctx);
 html = (await r.text()) + assetText;
 check("invalid promo token -> guest page with account option", r.status === 200 && html.includes('id="signupBtn"'));
@@ -1188,8 +1198,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v44.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v44.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v45.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v45.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1197,7 +1207,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v44.css") && gateHtml.includes("/assets/gc-v44.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v45.css") && gateHtml.includes("/assets/gc-v45.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1270,9 +1280,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v44.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v44.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v45.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1548,10 +1558,10 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   const dashB = await (await worker.fetch(req("/", { headers: { cookie: ckB } }), env, ctx)).text();
   check("promoter history: bonus $4 line present in history data",
     dashB.includes('"bonus":4') && dashB.includes("BonusOwn"));
-  check("gc-v44 balance area labels bonus total (earlier $0.40 + $4)",
+  check("gc-v45 balance area labels bonus total (earlier $0.40 + $4)",
     dashB.includes('id="balanceBonus"') && dashB.includes("Bonus included in your balance") && dashB.includes("+$4.40"));
-  const jsB = await (await worker.fetch(req("/assets/gc-v44.js"), env, ctx)).text();
-  check("gc-v44 lead list shows +percent bonus in row + detail",
+  const jsB = await (await worker.fetch(req("/assets/gc-v45.js"), env, ctx)).text();
+  check("gc-v45 lead list shows +percent bonus in row + detail",
     jsB.includes("'% bonus +$'") && jsB.includes("Bonus: +") && dashB.includes('"bonus_percent":40'));
   // $10, global 30, override 50, promote link margin 50:
   // visitor $1.50, promoter $1.50 + $2 bonus = $3.50, ticker $1.50

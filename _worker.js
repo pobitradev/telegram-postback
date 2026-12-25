@@ -401,6 +401,13 @@ function parseMargin(v) {
   if (!Number.isFinite(n)) return 50;
   return Math.min(100, Math.max(0, n));
 }
+// Promote links pay the visitor automatically, so the promoter cut can
+// never take the whole pool: at 100% the visitor reward is $0 and every
+// offer was filtered out ("No offers available"). Cap promote cut at
+// 90% (visitor keeps at least 10% of the pool); 100% is My Link's job.
+// Existing 100% promote links read as 90% everywhere (display + split).
+const PROMOTE_MARGIN_MAX = 90;
+function parsePromoteMargin(v) { return Math.min(PROMOTE_MARGIN_MAX, parseMargin(v)); }
 // ---- Visitor rules + coins + LTC Rate (BulletCash-style, label only "Rate") ----
 const COINS_PER_USD = 1000;
 function coinsOf(usd) { return Math.max(0, Math.floor((Number(usd) || 0) * COINS_PER_USD)); }
@@ -464,7 +471,7 @@ async function promoFromToken(db, token) {
     WHERE p.token=?`).bind(token).first().catch(() => null);
   if (!row) return null;
   return { token: row.token, username: row.username, username_lower: row.username_lower,
-           cut_percent: row.cut_percent, cut_override: row.cut_override ?? null, margin_percent: parseMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
+           cut_percent: row.cut_percent, cut_override: row.cut_override ?? null, margin_percent: row.kind === "own" ? parseMargin(row.margin_percent) : parsePromoteMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
 }
 function promoTokenFromLead(s1, s2) {
   const a = String(s1 || "").match(/^gc_([a-f0-9]{16})$/);
@@ -587,7 +594,7 @@ async function latestPromoLink(db, usernameLower) {
     .bind(usernameLower).first().catch(() => null);
   if (!row) return null;
   row.short_code = await ensureShortCode(db, row);
-  return { token: row.token, margin_percent: parseMargin(row.margin_percent), link: promoLinkUrl(row) };
+  return { token: row.token, margin_percent: parsePromoteMargin(row.margin_percent), link: promoLinkUrl(row) };
 }
 async function allPromoLinks(db, usernameLower) {
   const res = await db.prepare(`SELECT token, margin_percent, name, created_at, short_code FROM promo_links WHERE username_lower=? AND COALESCE(kind,'promote')='promote' ORDER BY created_at ASC`)
@@ -595,7 +602,7 @@ async function allPromoLinks(db, usernameLower) {
   const out = [];
   for (const r of res.results || []) {
     r.short_code = await ensureShortCode(db, r);
-    out.push({ token: r.token, margin_percent: parseMargin(r.margin_percent),
+    out.push({ token: r.token, margin_percent: parsePromoteMargin(r.margin_percent),
       name: r.name || "", link: promoLinkUrl(r) });
   }
   return out;
@@ -626,7 +633,7 @@ async function ensureOwnLink(db, account) {
 }
 async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
-         (await makePromoLink(db, account.username_lower, parseMargin(account.margin_percent)));
+         (await makePromoLink(db, account.username_lower, parsePromoteMargin(account.margin_percent)));
 }
 // What this browser's visitor page shows as earned: promote link =
 // visitor share; My Link (own) = the full pool price they saw on the
@@ -1870,7 +1877,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v44.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v45.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -3019,10 +3026,10 @@ ${ownPage
 ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 Promote Links</h2><p>Make up to 5 links. Your cut comes to you, visitor is paid automatically.</p></div>
 <label for="marginInput">🤝 Your cut % — you keep this, visitor gets the rest</label>
-<div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
+<div class="marginRow"><input id="marginInput" type="number" min="0" max="90" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
 <button type="button" id="genLinkBtn" class="genLinkFull" ${promoLinks.length>=5?"disabled aria-disabled=\"true\"":""}>${promoLinks.length>=5?"Max 5 links — delete one to make a new link":"Generate promote link"}</button>
 <div class="marginNote">Max 5 promote links. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from. Delete a link only if you no longer share it — a deleted link stops working.</div>
-<div class="marginNote">Example: your cut 50% → visitor earns half, you keep half. Your username never shows in the link.</div>
+<div class="marginNote">Example: your cut 50% → visitor earns half, you keep half. Max cut 90% so the visitor always earns. Your username never shows in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
 <div class="myLinksHead"><b>🔗 Promote links (${promoLinks.length}/5)</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
 <div class="myLinks" id="myLinks"></div>
@@ -3128,8 +3135,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v44.css">
-<link rel="preload" as="script" href="/assets/gc-v44.js">
+<link rel="stylesheet" href="/assets/gc-v45.css">
+<link rel="preload" as="script" href="/assets/gc-v45.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3212,7 +3219,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v44.js" defer></script>
+<script src="/assets/gc-v45.js" defer></script>
 </body></html>`;
 }
 
@@ -3931,7 +3938,7 @@ async function handleFetch(request, env, ctx) {
     if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v44.css" || url.pathname === "/assets/gc-v44.js") {
+    if (url.pathname === "/assets/gc-v45.css" || url.pathname === "/assets/gc-v45.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4266,8 +4273,8 @@ async function handleFetch(request, env, ctx) {
       if (!account) return json({ error: "Login to your promoter account first" }, 401);
       const body = await request.json().catch(() => ({}));
       const margin = Number(body.margin_percent);
-      if (!Number.isFinite(margin) || margin < 0 || margin > 100)
-        return json({ error: "Margin % must be between 0 and 100" }, 400);
+      if (!Number.isFinite(margin) || margin < 0 || margin > PROMOTE_MARGIN_MAX)
+        return json({ error: "Your cut must be 0-90% — the visitor must earn at least 10%. For 100% use My Link." }, 400);
       const existing = await allPromoLinks(db, account.username_lower);
       if (existing.length >= 5) return json({ error: "Max 5 promote links — delete one first, then generate a new link" }, 400);
       const pl = await makePromoLink(db, account.username_lower, margin, cap(body.name || "", 40));
@@ -4902,7 +4909,7 @@ async function handleFetch(request, env, ctx) {
       let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? parsePromoteMargin(account.margin_percent) : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);
