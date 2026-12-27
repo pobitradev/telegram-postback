@@ -194,7 +194,7 @@ function stmt(sql) {
       else if (sql.includes("INSERT INTO users")) {
         const prev = users.get(this._args[0]) || {};
         const isOverrideInsert = sql.includes("cut_override");
-        users.set(this._args[0], { ...prev, username: this._args[1], cut_percent: this._args[2],
+        users.set(this._args[0], { ...prev, username: this._args[1], cut_percent: this._args[2], created_at: prev.created_at || this._args[3] || 0,
           cut_override: isOverrideInsert ? this._args[4] : (prev.cut_override ?? null),
           pw_salt: !isOverrideInsert && this._args[4] !== undefined ? this._args[4] : prev.pw_salt,
           pw_hash: !isOverrideInsert && this._args[5] !== undefined ? this._args[5] : prev.pw_hash });
@@ -288,8 +288,8 @@ const reqCf = (path, { ip = "45.33.10.9", asn = 24560, org = "Grameenphone Ltd",
 const goodSignals = { webdriver: false, timezone: "Asia/Dhaka", language: "bn-BD", platform: "Android",
   renderer: "Adreno (TM) 730", fingerprint: "abcd1234", screen_w: 412, screen_h: 915, touch: 5, cores: 8 };
 
-const assetText = await (await worker.fetch(req("/assets/gc-v43.css"), env, ctx)).text()
-  + await (await worker.fetch(req("/assets/gc-v43.js"), env, ctx)).text();
+const assetText = await (await worker.fetch(req("/assets/gc-v47.css"), env, ctx)).text()
+  + await (await worker.fetch(req("/assets/gc-v47.js"), env, ctx)).text();
 let pass = 0, fail = 0;
 const check = (name, cond) => { cond ? pass++ : fail++; console.log((cond ? "PASS" : "FAIL"), name); };
 
@@ -312,7 +312,7 @@ check("authed state + postback url", state.authed && state.postback_url.includes
 const secret = new URL(state.postback_url).searchParams.get("secret");
 
 // settings save token+chat
-r = await worker.fetch(post("/api/settings", { bot_token: "123456:ABC-DEF_testtoken", chat_id: "-100111", channel_id: "@mychannel", send_to_chat: true, send_to_channel: true }, cookie), env, ctx);
+r = await worker.fetch(post("/api/settings", { bot_token: "123456:ABC-DEF_testtoken", chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", send_to_chat: true, send_to_channel: true, send_to_public_channel: true }, cookie), env, ctx);
 check("settings saved", r.status === 200);
 r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
 state = await r.json();
@@ -320,21 +320,21 @@ check("token never returned", state.bot_token_set === true && !JSON.stringify(st
 
 // test message
 r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
-check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.length === 2 && telegramCalls[0].body.chat_id==="-100111" && telegramCalls[1].body.chat_id==="@mychannel");
+check("gc-v49 test telegram bot-only, both channels skipped", r.status === 200 && telegramCalls.length === 1 && telegramCalls[0].body.chat_id==="-100111");
 
 // postback wrong secret
 const pb = (sec, lead, payout = "1.25", s1 = "user42") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=${s1}&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("wrong secret real lead 403 + admin alert telegram (gc-v43)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[2].body.text.includes("secret mismatch"));
+check("wrong secret real lead 403 + admin alert bot + private channel (gc-v49)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[1].body.text.includes("secret mismatch") && telegramCalls[1].body.chat_id==="-100111" && telegramCalls[2].body.chat_id==="@privatechan" && telegramCalls[2].body.text.includes("secret mismatch"));
 
 // postback correct
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 check("postback OK", r.status === 200);
 await new Promise((res) => setTimeout(res, 50));
-check("telegram unknown s1: FULL payout $1.25 headline, Admin/direct no cut, no $0.38 pool", telegramCalls.length === 5 && telegramCalls[3].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[3].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[3].body.text.includes("$0.38") && telegramCalls[4].body.chat_id==="@mychannel");
+check("gc-v49 unknown s1: bot + private channel FULL $1.25, public gets nothing (admin lead hidden)", telegramCalls.length === 5 && telegramCalls[3].body.chat_id==="-100111" && telegramCalls[4].body.chat_id==="@privatechan" && telegramCalls[4].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[4].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[4].body.text.includes("$0.38"));
 check("unknown s1 lead credited to nobody (shares 0, kind admin)", leads.get("100000123").promoter_share === 0 && leads.get("100000123").visitor_share === 0 && leads.get("100000123").pool_amount === 0 && leads.get("100000123").kind_snapshot === "admin");
-check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
+check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, private_channel:sent, public_channel:skipped_admin_lead");
 
 // duplicate retry same lead_id
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
@@ -342,9 +342,9 @@ await new Promise((res) => setTimeout(res, 50));
 check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 5);
 
 // cut % : invalid rejected, 50% shows half in Telegram, real payout still saved
-r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 150 }, cookie), env, ctx);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", cut_percent: 150 }, cookie), env, ctx);
 check("cut over 100 rejected", r.status === 400);
-r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 50 }, cookie), env, ctx);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", cut_percent: 50 }, cookie), env, ctx);
 check("cut 50 saved", r.status === 200);
 r = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
 state = await r.json();
@@ -354,13 +354,13 @@ check("test message shows cut example $0.50", r.status === 200 && telegramCalls.
 const beforeCutLead = telegramCalls.length;
 r = await worker.fetch(pb(secret, "100000124", "1.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("cut lead telegram headline is FULL $1.00 (unknown s1 = Admin direct)", telegramCalls.length === beforeCutLead + 2 &&
+check("cut lead telegram headline is FULL $1.00 (unknown s1 = Admin direct, bot + private)", telegramCalls.length === beforeCutLead + 2 &&
   telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-1).body.text.includes("no GiftCash cut"));
 check("real payout still saved $1.00", leads.get("100000124").payout === "1.00");
 // promoter % 0 rejected (never silently 100%); global 70 = Admin keeps 30
-r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 0 }, cookie), env, ctx);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", cut_percent: 0 }, cookie), env, ctx);
 check("promoter % 0 rejected", r.status === 400);
-r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 70 }, cookie), env, ctx);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", cut_percent: 70 }, cookie), env, ctx);
 r = await worker.fetch(pb(secret, "100000125", "2.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 check("global promoter 70% does NOT cut Admin/direct $2.00 lead", telegramCalls.at(-1).body.text.includes("Payout (full):</b> $2.00") && !telegramCalls.at(-1).body.text.includes("$1.40"));
@@ -377,11 +377,19 @@ state = await r.json();
 check("state lists user rahim 50", state.users?.some(u => u.username === "rahim" && u.cut_percent === 50));
 r = await worker.fetch(pb(secret, "100000126", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("s1=rahim telegram FULL $1.00 + Admin keeps 50% $0.50 + pool 50% $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
-  telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") &&
-  telegramCalls.at(-1).body.text.includes("Admin keeps (50%):</b> $0.50") &&
-  telegramCalls.at(-1).body.text.includes("Promoter pool (50%):</b> $0.50") &&
-  telegramCalls.at(-1).body.text.includes("Promoter keeps (whole pool):</b> $0.50"));
+check("gc-v49 s1=rahim bot + private FULL $1.00 + split, public channel public only", telegramCalls.at(-3).body.chat_id==="-100111" &&
+  telegramCalls.at(-2).body.chat_id==="@privatechan" &&
+  telegramCalls.at(-2).body.text.includes("User:</b> rahim") &&
+  telegramCalls.at(-2).body.text.includes("Payout (full):</b> $1.00") &&
+  telegramCalls.at(-2).body.text.includes("Admin keeps (50%):</b> $0.50") &&
+  telegramCalls.at(-2).body.text.includes("Promoter pool (50%):</b> $0.50") &&
+  telegramCalls.at(-2).body.text.includes("Promoter keeps (whole pool):</b> $0.50") &&
+  telegramCalls.at(-1).body.chat_id==="@mychannel" &&
+  telegramCalls.at(-1).body.text.includes("Promoter:</b> rahim") &&
+  telegramCalls.at(-1).body.text.includes("Reward:</b> $0.50") &&
+  !telegramCalls.at(-1).body.text.includes("%") &&
+  !telegramCalls.at(-1).body.text.includes("Admin") &&
+  !telegramCalls.at(-1).body.text.includes("IP:"));
 // unknown s1 = Admin/other source: full amount, no cut, s1 shown as source only
 r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
@@ -398,7 +406,7 @@ check("no username lead -> User Admin + FULL $1.00 in Telegram", telegramCalls.a
 r = await worker.fetch(post("/api/users", { username: "Rahim", cut_percent: 25 }, cookie), env, ctx);
 r = await worker.fetch(pb(secret, "100000128", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("updated cut 25: FULL $1.00, Admin keeps 75% $0.75, pool 25% $0.25", telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-1).body.text.includes("Admin keeps (75%):</b> $0.75") && telegramCalls.at(-1).body.text.includes("Promoter pool (25%):</b> $0.25"));
+check("updated cut 25: private FULL $1.00 Admin 75% pool 25%, public reward $0.25 no %", telegramCalls.at(-2).body.chat_id==="@privatechan" && telegramCalls.at(-2).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-2).body.text.includes("Admin keeps (75%):</b> $0.75") && telegramCalls.at(-2).body.text.includes("Promoter pool (25%):</b> $0.25") && telegramCalls.at(-1).body.chat_id==="@mychannel" && telegramCalls.at(-1).body.text.includes("Reward:</b> $0.25") && !telegramCalls.at(-1).body.text.includes("%"));
 r = await worker.fetch(post("/api/users/delete", { username: "rahim" }, cookie), env, ctx);
 check("user deleted", r.status === 200 && users.size === 0);
 
@@ -435,7 +443,7 @@ check("unknown path 404", r.status === 404);
 // offer link: invalid rejected, https with {s1} saved, landing button carries s1
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", offer_link: "javascript:alert(1)" }, cookie2), env, ctx);
 check("non-https offer link rejected", r.status === 400);
-r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", offer_link: "https://offers.example.com/wall?s1={s1}" }, cookie2), env, ctx);
+r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", offer_link: "https://offers.example.com/wall?s1={s1}" }, cookie2), env, ctx);
 check("offer link saved", r.status === 200);
 r = await worker.fetch(req("/?s1=rahim"), env, ctx);
 html = (await r.text()) + assetText;
@@ -744,6 +752,8 @@ r = await worker.fetch(post("/api/account/link", { margin_percent: 50 }), env, c
 check("generate link without login 401", r.status === 401);
 r = await worker.fetch(post("/api/account/link", { margin_percent: 150 }, pcookie), env, ctx);
 check("margin over 100 rejected", r.status === 400);
+r = await worker.fetch(post("/api/account/link", { margin_percent: 100 }, pcookie), env, ctx);
+check("promote margin 100 rejected (visitor would earn $0, offers hidden)", r.status === 400 && (await r.json()).error.includes("90%"));
 r = await worker.fetch(post("/api/account/link", { margin_percent: 50 }, pcookie), env, ctx);
 const gen = await r.json();
 const promoTok = ([...promoLinks.values()].find(x => x.short_code === (gen.link||"").split("/p/")[1]) || {}).token || "";
@@ -805,6 +815,14 @@ const gen2 = await r.json();
 r = await worker.fetch(req("/?p=" + ([...promoLinks.values()].find(x => x.short_code === (gen2.link||"").split("/p/")[1]) || {}).token), env, ctx);
 html = (await r.text()) + assetText;
 check("margin 20 link: visitor reward $0.40 + 400 coins on $1 offer", html.includes("$0.40<small>400 coins</small>"));
+// legacy promote link stored at margin 100 must still SHOW offers:
+// effective cut clamps to 90, visitor earns 10% of pool ($1 offer, cut50 -> $0.05)
+promoLinks.get(promoTok).margin_percent = 100;
+r = await worker.fetch(req("/?p=" + promoTok), env, ctx);
+html = (await r.text()) + assetText;
+check("legacy margin-100 promote link shows offers, visitor reward $0.05/50 coins",
+  html.includes("Open Offer") && html.includes("$0.05<small>50 coins</small>") && !html.includes("No offers available"));
+promoLinks.get(promoTok).margin_percent = 50;
 r = await worker.fetch(req("/?p=deadbeefdeadbeef"), env, ctx);
 html = (await r.text()) + assetText;
 check("invalid promo token -> guest page with account option", r.status === 200 && html.includes('id="signupBtn"'));
@@ -896,6 +914,22 @@ gate = await r.json();
 check("timezone mismatch: BLOCKED early (Pobitra order), score+breakdown shown",
   r.status === 403 && gate.ok === false && gate.detail.includes("Timezone mismatch") && gate.risk_score >= 10 &&
   Array.isArray(gate.breakdown) && gate.breakdown.some(b => b.label.includes("timezone")));
+// iPhone/Safari: zone name matches BD but clock offset is US Eastern -> BLOCK
+const iosUA = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1";
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "Asia/Dhaka", tz_offset: -240 } }), env, ctx);
+gate = await r.json();
+check("iPhone tz name ok but offset mismatch BLOCKED", r.status === 403 && gate.detail.includes("clock offset"));
+// iOS in-app browser sends no zone name, offset is US -> BLOCK via offset vs IP country
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "", tz_offset: -240 } }), env, ctx);
+gate = await r.json();
+check("iPhone empty timezone + wrong offset BLOCKED", r.status === 403 && gate.detail.includes("Timezone mismatch"));
+// real iPhone in BD: Asia/Dhaka (or old Asia/Dacca) + offset +360 -> pass
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", ua: iosUA,
+  body: { ...goodSignals, platform: "iPhone", timezone: "Asia/Dacca", tz_offset: 360 } }), env, ctx);
+gate = await r.json();
+check("real iPhone BD timezone+offset passes", r.status === 200 && gate.ok === true);
 // webdriver signal = WARNING ONLY server-side (Pobitra 2026-12-23 simplify)
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, webdriver: true } }), env, ctx);
@@ -920,8 +954,18 @@ check("stacked device mismatches warning only, never Blocked", r.status === 200 
 {
   const lastPass = [...shieldPasses.values()].pop();
   const ttlH = (Number(lastPass.exp) - Number(lastPass.created_at)) / 3600000;
-  check("shield pass expiry ~6 hours (not 90s)", ttlH > 5.9 && ttlH < 6.1);
+  check("shield pass expiry ~30 days (no expiry hassle before offers complete)", ttlH > 719 && ttlH < 721);
 }
+// One completed offer per IP: seed a credited lead on this IP, Shield blocks
+leads.set("ipdone1", { lead_id: "ipdone1", s1: "rahim", s2: "gc1_" + promoTok + "_" + visitorId, ip: "45.33.10.9", payout: 1, credited: 1, visitor_key: "p:" + promoTok + ":abcdef123456", created_at: Date.now() });
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals }), env, ctx);
+gate = await r.json();
+check("IP already completed: Shield blocks with change-IP message", r.status === 403 && gate.detail.includes("IP address offer completed — change IP"));
+// same visitor, different clean IP: can re-enter / second offer allowed
+r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST", body: goodSignals, ip: "45.33.10.55" }), env, ctx);
+gate = await r.json();
+check("different IP after completion: pass issued (re-enter ok)", r.status === 200 && gate.ok === true);
+leads.delete("ipdone1");
 // stacked mismatches (tz + language + platform + software renderer) hard block
 r = await worker.fetch(reqCf("/api/shield/pass/" + shieldTok, { method: "POST",
   body: { ...goodSignals, timezone: "America/New_York", language: "de-DE", platform: "Win32", renderer: "SwiftShader" } }), env, ctx);
@@ -1044,7 +1088,7 @@ check("mock lead progress: 250 coins, 1/2, cannot cashout yet",
 r = await worker.fetch(post("/api/withdraw", { p: promoTok, ltc_address: LTC }, v2cookie), env, ctx);
 check("below minimum withdraw blocked with clear message",
   r.status === 400 && (await r.json()).error.includes("Minimum withdraw is 500 coins"));
-r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Second&payout=2.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000002&country_code=US&ip=9.9.9.1`), env, ctx);
+r = await worker.fetch(req(`/postback?secret=${secret}&offer_name=Second&payout=2.00&s1=gc_${promoTok}&s2=${v2id}&lead_id=300000002&country_code=US&ip=9.9.9.2`), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
 r = await worker.fetch(req("/api/progress?p=" + promoTok, { headers: { cookie: v2cookie } }), env, ctx);
 prog = await r.json();
@@ -1188,8 +1232,8 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   r.headers.get("referrer-policy") === "origin" && html.includes('<meta name="referrer" content="origin">'));
 // ---- perf: assets immutable, gate light, schema version set ----
 {
-  const cssRes = await worker.fetch(req("/assets/gc-v43.css"), env, ctx);
-  const jsRes = await worker.fetch(req("/assets/gc-v43.js"), env, ctx);
+  const cssRes = await worker.fetch(req("/assets/gc-v47.css"), env, ctx);
+  const jsRes = await worker.fetch(req("/assets/gc-v47.js"), env, ctx);
   check("perf assets immutable cache + css/js content",
     (cssRes.headers.get("cache-control") || "").includes("immutable") &&
     (jsRes.headers.get("cache-control") || "").includes("immutable") &&
@@ -1197,7 +1241,7 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   const gateRes = await worker.fetch(req("/"), env, ctx);
   const gateHtml = await gateRes.text();
   check("perf gate HTML light + asset links, no inline css/js dump",
-    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v43.css") && gateHtml.includes("/assets/gc-v43.js"));
+    gateHtml.length < 20000 && gateHtml.includes("/assets/gc-v47.css") && gateHtml.includes("/assets/gc-v47.js"));
   check("perf schema version recorded (cold isolate = 1 query)", settings.get("__schema_version") === "11");
   const healthRes = await worker.fetch(req("/health"), env, ctx);
   check("perf health ok without DB", healthRes.status === 200);
@@ -1270,9 +1314,9 @@ check("referrer origin only: header+meta, no promoter code in referer policy",
   rr = await worker.fetch(req("/", { headers: { cookie: lc } }), env, ctx);
   let lh = await rr.text();
   check("delete popup type DELETE present", lh.includes('id="delLinkOverlay"') && lh.includes("Type DELETE to confirm") && lh.includes("Max 5 links"));
-  const jsAsset = await (await worker.fetch(req("/assets/gc-v43.js"), env, ctx)).text();
+  const jsAsset = await (await worker.fetch(req("/assets/gc-v47.js"), env, ctx)).text();
   check("promote Copy button markup valid (closing quote)", jsAsset.includes(`data-copy="'+esc2(l.link)+'">🔗 Copy</button>`) && !jsAsset.includes(`data-copy="'+esc2(l.link)+'>Copy`));
-  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v43.js"));
+  check("promote Copy feedback + small delete", jsAsset.includes("✅ Link copied!") && lh.includes("/assets/gc-v47.js"));
   check("promote link rows have QR button", jsAsset.includes('class="myLinkQr" data-qr="'));
   const tok = (lh.match(/"token":"([a-f0-9]{16})"/) || [])[1];
   rr = await worker.fetch(post("/api/account/link/delete", { token: tok, confirm: "delete" }, lc), env, ctx);
@@ -1548,6 +1592,11 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   const dashB = await (await worker.fetch(req("/", { headers: { cookie: ckB } }), env, ctx)).text();
   check("promoter history: bonus $4 line present in history data",
     dashB.includes('"bonus":4') && dashB.includes("BonusOwn"));
+  check("gc-v47 balance area labels bonus total (earlier $0.40 + $4)",
+    dashB.includes('id="balanceBonus"') && dashB.includes("Bonus included in your balance") && dashB.includes("+$4.40"));
+  const jsB = await (await worker.fetch(req("/assets/gc-v47.js"), env, ctx)).text();
+  check("gc-v47 lead list shows +percent bonus in row + detail",
+    jsB.includes("'% bonus +$'") && jsB.includes("Bonus: +") && dashB.includes('"bonus_percent":40'));
   // $10, global 30, override 50, promote link margin 50:
   // visitor $1.50, promoter $1.50 + $2 bonus = $3.50, ticker $1.50
   users.set("bonus50", { username: "bonus50", cut_percent: 30, cut_override: 50, margin_percent: 50 });
@@ -1683,6 +1732,87 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   check("admin test postback ok, no lead created",
     rr.status === 200 && td.ok && leads.size === leadsBefore &&
     postbackAttempts.some(a => a.result === "test_ok"));
+}
+
+// ---- gc-v49: Telegram private admin channel + public user channel ----
+{
+  const loginR = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+  const cookie = (loginR.headers.get("set-cookie") || "").split(";")[0];
+  let rr = await worker.fetch(post("/api/settings", { bot_token: "123456:ABC-DEF_testtoken", chat_id: "-100111", channel_id: "@privatechan", public_channel_id: "@mychannel", send_to_chat: true, send_to_channel: true, send_to_public_channel: true, cut_percent: 30 }, cookie), env, ctx);
+  check("gc-v49 settings saved (private + public channel)", rr.status === 200);
+  // new promoter join -> bot only
+  const tgJoin = telegramCalls.length;
+  rr = await worker.fetch(post("/api/account/signup", { username: "joincheck", password: "joinpass123", confirm_password: "joinpass123", terms: true }), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("gc-v49 new promoter join: bot + private channel, public silent",
+    rr.status === 200 && telegramCalls.length === tgJoin + 2 &&
+    telegramCalls.at(-2).body.chat_id === "-100111" &&
+    telegramCalls.at(-1).body.chat_id === "@privatechan" &&
+    telegramCalls.at(-1).body.text.includes("New promoter joined") &&
+    telegramCalls.at(-1).body.text.includes("joincheck"));
+  // promoter lead $10 at global 30 -> channel reward $3.00, no %/IP/split
+  const sec = settings.get("postback_secret");
+  const tgLead = telegramCalls.length;
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=Cool%20Survey&payout=10.00&s1=joincheck&lead_id=950000001&country_code=US&ip=1.2.3.4`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  const priv = telegramCalls.at(-2), pub = telegramCalls.at(-1);
+  check("gc-v49 lead split: bot + private full detail, public public only",
+    rr.status === 200 && telegramCalls.length === tgLead + 3 &&
+    telegramCalls.at(-3).body.chat_id === "-100111" &&
+    priv.body.chat_id === "@privatechan" && priv.body.text.includes("Payout (full):</b> $10.00") &&
+    priv.body.text.includes("Admin keeps (70%):</b> $7.00") && priv.body.text.includes("1.2.3.4") &&
+    pub.body.chat_id === "@mychannel" && pub.body.text.includes("Promoter:</b> joincheck") &&
+    pub.body.text.includes("Offer:</b> Cool Survey") && pub.body.text.includes("United States") &&
+    pub.body.text.includes("Reward:</b> $3.00") &&
+    !pub.body.text.includes("%") && !pub.body.text.includes("1.2.3.4") &&
+    !pub.body.text.includes("Admin") && !pub.body.text.includes("bonus") &&
+    !pub.body.text.includes("Payout"));
+  // admin-direct lead -> channel skipped
+  const tgAdmin = telegramCalls.length;
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=DirectOffer&payout=5.00&lead_id=950000002&country_code=US&ip=5.6.7.8`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("gc-v49 admin-direct lead: bot + private full, hidden from public",
+    rr.status === 200 && telegramCalls.length === tgAdmin + 2 &&
+    telegramCalls.at(-2).body.chat_id === "-100111" &&
+    telegramCalls.at(-1).body.chat_id === "@privatechan" &&
+    telegramCalls.at(-1).body.text.includes("Payout (full):</b> $5.00") &&
+    leads.get("950000002").telegram_status === "chat:sent, private_channel:sent, public_channel:skipped_admin_lead");
+  // admin state joined_at + test button bot-only
+  rr = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+  const st48 = await rr.json();
+  check("gc-v49 admin users carry joined_at",
+    st48.users?.some(u => u.username === "joincheck" && Number(u.joined_at) > 0));
+  const tgTest = telegramCalls.length;
+  rr = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
+  const td48 = await rr.json();
+  check("gc-v49 telegram test bot-only, both channels skipped + status reported",
+    rr.status === 200 && telegramCalls.length === tgTest + 1 &&
+    telegramCalls.at(-1).body.chat_id === "-100111" &&
+    telegramCalls.at(-1).body.text.includes("Private admin channel:</b> on") &&
+    telegramCalls.at(-1).body.text.includes("Public channel:</b> on") &&
+    String(td48.results?.private_channel || "").includes("skipped") &&
+    String(td48.results?.public_channel || "").includes("skipped"));
+  // cashout -> bot + private channel only, public silent
+  const plogin = await worker.fetch(post("/api/account/login", { username: "joincheck", password: "joinpass123" }), env, ctx);
+  const pcookie49 = (plogin.headers.get("set-cookie") || "").split(";")[0];
+  const tgWd = telegramCalls.length;
+  rr = await worker.fetch(post("/api/withdraw", { s1: "joincheck", amount: 1, ltc_address: "ltc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh" }, pcookie49), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("gc-v49 cashout: bot + private channel, public silent",
+    rr.status === 200 && telegramCalls.length === tgWd + 2 &&
+    telegramCalls.at(-2).body.chat_id === "-100111" &&
+    telegramCalls.at(-1).body.chat_id === "@privatechan" &&
+    telegramCalls.at(-1).body.text.includes("Withdraw request"));
+  const hh48 = await (await worker.fetch(req("/health"), env, ctx)).json();
+  check("gc-v50 health version", hh48.version === "gc-v50");
+  // gc-v50: admin light-mode badge contrast — variants carry own text color
+  const adminHtml50 = await (await worker.fetch(req("/admin"), env, ctx)).text();
+  check("gc-v50 badge variants + light ok/err contrast in admin CSS",
+    adminHtml50.includes(".badge.set{background:#14532d;color:#bbf7d0}") &&
+    adminHtml50.includes(".badge.unset{background:#243356;color:#dbeafe}") &&
+    adminHtml50.includes("html.light .ok{color:#15803d}") &&
+    !adminHtml50.includes("style.background=") &&
+    !adminHtml50.includes('class="badge" style="background:#14532d"'));
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

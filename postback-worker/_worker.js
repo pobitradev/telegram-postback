@@ -387,6 +387,52 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
   return lines.join("\n");
 }
 
+// Public channel format (Pobitra, 2026-12-27): the channel is for USERS.
+// Only ticker-style public info: promoter username, offer, country,
+// public amount (GiftCash allocation / global pool amount) and time.
+// NEVER a percentage, admin/promoter split, bonus/override, or IP.
+// Admin-direct / no-username leads never reach the channel (same hiding
+// as the public ticker) — caller enforces tied + username.
+function publicLeadMessage(l, user, split) {
+  const clean = (v) => { const t = String(v || "").trim();
+    return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
+  const amount = Math.max(0, Number(split && split.globalPool) || 0);
+  const ci = countryInfo(l.country_code);
+  const lines = [
+    `🎉 <b>New Lead Completed!</b>`,
+    ``,
+    `👤 <b>Promoter:</b> ${escHtml(user.username)}`,
+    `🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`,
+  ];
+  if (ci) lines.push(`🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)}`);
+  else if (clean(l.country_code)) lines.push(`🌍 <b>Country:</b> ${escHtml(clean(l.country_code))}`);
+  lines.push(
+    `💰 <b>Reward:</b> $${amount.toFixed(2)} (🪙 ${Math.round(amount * COINS_PER_USD).toLocaleString("en-US")} coins)`,
+    `🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`,
+    ``,
+    `🎁 <b>GiftCash</b> — giftcash.fun`,
+  );
+  return lines.join("\n");
+}
+// Two channels (Pobitra, 2026-12-27 gc-v49): the EXISTING channel_id
+// setting is now the PRIVATE admin channel — full detail (split, IP,
+// device, lead ID) + new-promoter joins + cashouts, for admins /
+// moderators only, so his friend/admin sees everything his bot sees.
+// public_channel_id is the NEW public user channel: public lead format
+// only, never %/split/bonus/IP, never joins/cashouts/alerts.
+async function notifyPrivate(db, text, forceChat = false) {
+  const botToken = await getSetting(db, "bot_token");
+  if (!botToken) return;
+  const targets = [];
+  const chatId = await getSetting(db, "chat_id");
+  if (chatId && (forceChat || (await getSetting(db, "send_to_chat")) !== "0"))
+    targets.push(chatId);
+  const privateId = await getSetting(db, "channel_id");
+  if (privateId && (await getSetting(db, "send_to_channel")) !== "0" &&
+      String(privateId) !== String(chatId || ""))
+    targets.push(privateId);
+  for (const id of targets) await sendTelegram(botToken, id, text).catch(() => {});
+}
 function parseGoal(v) {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
@@ -401,6 +447,13 @@ function parseMargin(v) {
   if (!Number.isFinite(n)) return 50;
   return Math.min(100, Math.max(0, n));
 }
+// Promote links pay the visitor automatically, so the promoter cut can
+// never take the whole pool: at 100% the visitor reward is $0 and every
+// offer was filtered out ("No offers available"). Cap promote cut at
+// 90% (visitor keeps at least 10% of the pool); 100% is My Link's job.
+// Existing 100% promote links read as 90% everywhere (display + split).
+const PROMOTE_MARGIN_MAX = 90;
+function parsePromoteMargin(v) { return Math.min(PROMOTE_MARGIN_MAX, parseMargin(v)); }
 // ---- Visitor rules + coins + LTC Rate (BulletCash-style, label only "Rate") ----
 const COINS_PER_USD = 1000;
 function coinsOf(usd) { return Math.max(0, Math.floor((Number(usd) || 0) * COINS_PER_USD)); }
@@ -422,6 +475,11 @@ async function creditedCountForVisitor(db, visitorKey) {
     .bind(visitorKey).first().catch(() => null);
   return row ? Number(row.c) || 0 : 0;
 }
+// Pobitra Shield rule 2026-12-25: ONE completed offer per IP, ever.
+// A visitor may still complete up to maxOffers (2) total, but the second
+// must come from a different IP. Entering without completing is fine.
+const IP_COMPLETED_LIMIT = 1;
+const IP_COMPLETED_MSG = "⛔ IP address offer completed — change IP to do another offer. One completed offer per IP address.";
 async function creditedCountForIp(db, ip) {
   if (!ip || ip === "unknown") return 0;
   const row = await db.prepare(`SELECT COUNT(*) AS c FROM leads WHERE ip=? AND COALESCE(credited,1)=1 AND visitor_key IS NOT NULL`)
@@ -464,7 +522,7 @@ async function promoFromToken(db, token) {
     WHERE p.token=?`).bind(token).first().catch(() => null);
   if (!row) return null;
   return { token: row.token, username: row.username, username_lower: row.username_lower,
-           cut_percent: row.cut_percent, cut_override: row.cut_override ?? null, margin_percent: parseMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
+           cut_percent: row.cut_percent, cut_override: row.cut_override ?? null, margin_percent: row.kind === "own" ? parseMargin(row.margin_percent) : parsePromoteMargin(row.margin_percent), name: row.name || "", kind: row.kind === "own" ? "own" : "promote" };
 }
 function promoTokenFromLead(s1, s2) {
   const a = String(s1 || "").match(/^gc_([a-f0-9]{16})$/);
@@ -587,7 +645,7 @@ async function latestPromoLink(db, usernameLower) {
     .bind(usernameLower).first().catch(() => null);
   if (!row) return null;
   row.short_code = await ensureShortCode(db, row);
-  return { token: row.token, margin_percent: parseMargin(row.margin_percent), link: promoLinkUrl(row) };
+  return { token: row.token, margin_percent: parsePromoteMargin(row.margin_percent), link: promoLinkUrl(row) };
 }
 async function allPromoLinks(db, usernameLower) {
   const res = await db.prepare(`SELECT token, margin_percent, name, created_at, short_code FROM promo_links WHERE username_lower=? AND COALESCE(kind,'promote')='promote' ORDER BY created_at ASC`)
@@ -595,7 +653,7 @@ async function allPromoLinks(db, usernameLower) {
   const out = [];
   for (const r of res.results || []) {
     r.short_code = await ensureShortCode(db, r);
-    out.push({ token: r.token, margin_percent: parseMargin(r.margin_percent),
+    out.push({ token: r.token, margin_percent: parsePromoteMargin(r.margin_percent),
       name: r.name || "", link: promoLinkUrl(r) });
   }
   return out;
@@ -626,7 +684,7 @@ async function ensureOwnLink(db, account) {
 }
 async function ensurePromoLink(db, account) {
   return (await latestPromoLink(db, account.username_lower)) ||
-         (await makePromoLink(db, account.username_lower, parseMargin(account.margin_percent)));
+         (await makePromoLink(db, account.username_lower, parsePromoteMargin(account.margin_percent)));
 }
 // What this browser's visitor page shows as earned: promote link =
 // visitor share; My Link (own) = the full pool price they saw on the
@@ -735,10 +793,11 @@ async function promoterStats(db, s1) {
   const splits = await Promise.all(leads.map((l) => splitForRow(db, l)));
   const todayStart = new Date(); todayStart.setHours(0,0,0,0);
   const visitors = new Set();
-  let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0;
+  let visitorEarned = 0, earnedSum = 0, ownEarned = 0, promoteEarned = 0, ownLeads = 0, promoteLeads = 0, bonusEarned = 0;
   leads.forEach((l, i) => {
     if (l.visitor_key) visitors.add(l.visitor_key);
     earnedSum += splits[i].promoterShare;
+    bonusEarned += splits[i].bonusAmount || 0;
     if (splits[i].kind === "own") { ownEarned += splits[i].promoterShare; ownLeads++; }
     else { promoteEarned += splits[i].promoterShare; promoteLeads++; }
     if (splits[i].promo) visitorEarned += splits[i].visitorShare;
@@ -754,7 +813,7 @@ async function promoterStats(db, s1) {
     registered: !!user, username: user ? user.username : s1,
     completed: leads.length, totalLeads: leads.length,
     todayLeads: leads.filter(l => Number(l.created_at) >= todayStart.getTime()).length,
-    uniqueVisitors: visitors.size, visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
+    uniqueVisitors: visitors.size, bonusEarned: money(bonusEarned), visitorEarned: money(visitorEarned), ownEarned: money(ownEarned), promoteEarned: money(promoteEarned), ownLeads, promoteLeads,
     lastLeadId: "", lastLead: null };
 }
 async function visitorOfferLocked(db, visitorKey, rules) {
@@ -909,17 +968,14 @@ async function handlePostback(request, env, ctx, url) {
       !/^\{[a-z0-9_]*\}?$/i.test(lead.lead_id);
     if (looksReal) {
       const alert = async () => {
-        const botToken = await getSetting(db, "bot_token");
-        const chatId = await getSetting(db, "chat_id");
-        if (!botToken || !chatId) return;
-        await sendTelegram(botToken, chatId,
+        await notifyPrivate(db,
           "⚠️ <b>Postback REJECTED — secret mismatch</b>\n\n" +
           "🎯 <b>Offer:</b> " + escHtml(lead.offer_name || "-") + "\n" +
           "💰 <b>Payout:</b> $" + escHtml(lead.payout) + "\n" +
           "🧾 <b>Lead ID:</b> " + escHtml(lead.lead_id) + "\n\n" +
           "AdBlue sent a real lead but its postback URL secret does not match GiftCash. " +
           "Copy the postback URL from GiftCash Admin → Postback and paste it again in AdBlue. " +
-          "This lead was NOT credited.").catch(() => {});
+          "This lead was NOT credited.", true);
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(alert()); else await alert();
     }
@@ -981,7 +1037,7 @@ async function handlePostback(request, env, ctx, url) {
   const rules = await visitorRules(db);
   const capped = suspicious || (!!visitorKey && (
     (await creditedCountForVisitor(db, visitorKey)) >= rules.maxOffers ||
-    (await creditedCountForIp(db, lead.ip)) >= rules.maxOffers));
+    (await creditedCountForIp(db, lead.ip)) >= IP_COMPLETED_LIMIT));
 
   const ins = await db.prepare(
     `INSERT OR IGNORE INTO leads (lead_id,offer_id,offer_name,payout,payout_cents,country_code,s1,s2,click_id,status,unix_ts,ip,telegram_status,created_at,visitor_key,credited,promoter_share,visitor_share,pool_amount,kind_snapshot,bonus_amount,bonus_percent,global_percent,global_pool_amount)
@@ -1015,7 +1071,7 @@ async function handlePostback(request, env, ctx, url) {
       if (lead.ip && lead.ip !== "unknown")
         await db.prepare(`UPDATE leads SET credited=0, telegram_status='capped_max_offers' WHERE lead_id IN
           (SELECT lead_id FROM leads WHERE ip=? AND visitor_key IS NOT NULL AND COALESCE(credited,1)=1 ORDER BY created_at ASC, lead_id ASC LIMIT -1 OFFSET ?)`)
-          .bind(lead.ip, rules.maxOffers).run();
+          .bind(lead.ip, IP_COMPLETED_LIMIT).run();
     } catch {}
   }
   if (capped) {
@@ -1032,22 +1088,36 @@ async function handlePostback(request, env, ctx, url) {
   const notify = async () => {
     const botToken = await getSetting(db, "bot_token");
     const chatId = await getSetting(db, "chat_id");
-    const channelId = await getSetting(db, "channel_id");
+    const privateId = await getSetting(db, "channel_id");
+    const publicId = await getSetting(db, "public_channel_id");
     const sendChat = (await getSetting(db, "send_to_chat")) !== "0";
-    const sendChannel = (await getSetting(db, "send_to_channel")) !== "0";
+    const sendPrivate = (await getSetting(db, "send_to_channel")) !== "0";
+    const sendPublic = (await getSetting(db, "send_to_public_channel")) !== "0";
     const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
+    // Split formats (gc-v49): bot chat + PRIVATE admin channel = full
+    // detail (split/IP/device/lead ID, incl. admin-direct leads);
+    // PUBLIC channel = ticker-style only, only for a real promoter
+    // lead — admin-direct/no-username leads stay out, like the ticker.
+    const fullText = leadMessage(lead, cutPercent, user, split);
     const targets = [];
-    if (sendChat && chatId) targets.push(["chat", chatId]);
-    if (sendChannel && channelId) targets.push(["channel", channelId]);
+    if (sendChat && chatId) targets.push(["chat", chatId, fullText]);
+    if (sendPrivate && privateId && String(privateId) !== String(chatId || ""))
+      targets.push(["private_channel", privateId, fullText]);
+    const channelPublic = !!(split.tied && user && String(user.username || "").trim());
+    const publicSameAsPrivate = !!(publicId && privateId && String(publicId) === String(privateId));
+    if (sendPublic && publicId && channelPublic && !publicSameAsPrivate)
+      targets.push(["public_channel", publicId, publicLeadMessage(lead, user, split)]);
     let status = "not_configured";
     if (botToken && targets.length) {
       const parts = [];
-      for (const [name, id] of targets) {
-        try { await sendTelegram(botToken, id, leadMessage(lead, cutPercent, user, split)); parts.push(name + ":sent"); }
+      for (const [name, id, text] of targets) {
+        try { await sendTelegram(botToken, id, text); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
+      if (sendPublic && publicId && !channelPublic) parts.push("public_channel:skipped_admin_lead");
+      else if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
       status = parts.join(", ");
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
@@ -1344,7 +1414,7 @@ async function vpnVerdict(request, db) {
   } catch {}
   return { ...remote, asn, org, source: "proxycheck" };
 }
-const TZ_EXPECTED = { BD:["Asia/Dhaka"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
+const TZ_EXPECTED = { BD:["Asia/Dhaka","Asia/Dacca"], IN:["Asia/Kolkata","Asia/Calcutta"], PK:["Asia/Karachi"], US:["America/","Pacific/Honolulu"], GB:["Europe/London"], CA:["America/"], AU:["Australia/"], DE:["Europe/Berlin"], FR:["Europe/Paris"], BR:["America/"], ID:["Asia/Jakarta","Asia/Makassar","Asia/Jayapura"], PH:["Asia/Manila"], NG:["Africa/Lagos"], KE:["Africa/Nairobi"], ZA:["Africa/Johannesburg"], MX:["America/"], ES:["Europe/Madrid"], IT:["Europe/Rome"], NL:["Europe/Amsterdam"], AE:["Asia/Dubai"], SA:["Asia/Riyadh"], TR:["Europe/Istanbul","Asia/Istanbul"], EG:["Africa/Cairo"], VN:["Asia/Ho_Chi_Minh","Asia/Saigon"], TH:["Asia/Bangkok"], MY:["Asia/Kuala_Lumpur"], SG:["Asia/Singapore"], JP:["Asia/Tokyo"], KR:["Asia/Seoul"], CN:["Asia/Shanghai"], RU:["Europe/Moscow","Asia/"], PL:["Europe/Warsaw"], UA:["Europe/Kyiv","Europe/Kiev"], NP:["Asia/Kathmandu"], LK:["Asia/Colombo"], MM:["Asia/Yangon","Asia/Rangoon"], KH:["Asia/Phnom_Penh"], GH:["Africa/Accra"], TZ:["Africa/Dar_es_Salaam"], UG:["Africa/Kampala"], MA:["Africa/Casablanca"], DZ:["Africa/Algiers"], IQ:["Asia/Baghdad"], IR:["Asia/Tehran"], AF:["Asia/Kabul"], UZ:["Asia/Tashkent"], KZ:["Asia/Almaty","Asia/Qyzylorda"], RO:["Europe/Bucharest"], SE:["Europe/Stockholm"], NO:["Europe/Oslo"], DK:["Europe/Copenhagen"], FI:["Europe/Helsinki"], PT:["Europe/Lisbon"], GR:["Europe/Athens"], CZ:["Europe/Prague"], HU:["Europe/Budapest"], IE:["Europe/Dublin"], NZ:["Pacific/Auckland"], CH:["Europe/Zurich"], AT:["Europe/Vienna"], BE:["Europe/Brussels"] };
 const LANG_EXPECTED = { BD:["bn","en"], IN:["hi","en","bn","ta","te","mr","gu","kn","ml","pa","ur"], PK:["ur","en"], US:["en","es"], GB:["en"], CA:["en","fr"], AU:["en"], DE:["de"], FR:["fr"], BR:["pt"], ID:["id","en"], PH:["en","fil","tl"], NG:["en"], KE:["en","sw"], ZA:["en","af","zu","xh"], MX:["es"], ES:["es"], IT:["it"], NL:["nl"], AE:["ar","en"], SA:["ar"], TR:["tr"], EG:["ar"], VN:["vi"], TH:["th"], MY:["ms","en"], SG:["en","ms","zh","ta"], JP:["ja"], KR:["ko"], CN:["zh"], RU:["ru"], PL:["pl"], UA:["uk","ru"], NP:["ne","en"], LK:["si","ta","en"], MM:["my"], KH:["km"], GH:["en"], TZ:["sw","en"], UG:["en","sw"], MA:["ar","fr"], DZ:["ar","fr"], IQ:["ar"], IR:["fa"], AF:["ps","fa"], UZ:["uz","ru"], KZ:["kk","ru"], RO:["ro"], SE:["sv"], NO:["no","nb","nn"], DK:["da"], FI:["fi","sv"], PT:["pt"], GR:["el"], CZ:["cs"], HU:["hu"], IE:["en","ga"], NZ:["en","mi"], CH:["de","fr","it"], AT:["de"], BE:["nl","fr","de"] };
 async function shieldSettings(db) {
   const tz = await getSetting(db, "shield_tz_block");
@@ -1363,6 +1433,16 @@ async function shieldSettings(db) {
 // a strong warning. Everything else (headless/emulator/fingerprint/screen/
 // platform/cookies/network/multi-identity) is WARNING ONLY, never Blocked,
 // and the risk score alone never blocks.
+// Current UTC offset (minutes east) for an IANA zone, or null if unknown.
+function tzOffsetForZone(zone, now = new Date()) {
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: zone, hour12: false,
+      year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit" })
+      .formatToParts(now).reduce((a, x) => (a[x.type] = x.value, a), {});
+    const asUTC = Date.UTC(+parts.year, +parts.month - 1, +parts.day, +parts.hour % 24, +parts.minute, +parts.second);
+    return Math.round((asUTC - now.getTime()) / 60000);
+  } catch { return null; }
+}
 function shieldRisk(request, signals, vpn, opts = {}) {
   const ua = cap(request.headers.get("user-agent") || "", 400);
   const cc = String((request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "").toUpperCase();
@@ -1394,10 +1474,26 @@ function shieldRisk(request, signals, vpn, opts = {}) {
     add(30, "emulator"); // warning only (2026-12-23)
   const tz = cap(s.timezone || "", 80);
   const zones = TZ_EXPECTED[cc];
+  // iPhone/Safari gap (2026-12-25): zone NAME alone can look right while
+  // the device clock offset is wrong (manual time / wrong region), and
+  // some iOS in-app browsers send no zone name at all. Cross-check the
+  // device UTC offset the client reports against the real offset.
+  const tzOff = Number(s.tz_offset);
+  const hasOff = Number.isFinite(tzOff) && Math.abs(tzOff) <= 14 * 60;
+  const tzHard = (detail) => { add(30, "timezone does not match IP country");
+    if (opts.tzBlock !== false) hard = hard || detail; };
   if (zones && tz && !zones.some(z => tz.indexOf(z) === 0)) {
-    add(30, "timezone does not match IP country");
-    if (opts.tzBlock !== false)
-      hard = hard || `Timezone mismatch: your IP country is ${cc} but device timezone is ${tz}. Turn off VPN/proxy and set the correct timezone, then try again.`;
+    tzHard(`Timezone mismatch: your IP country is ${cc} but device timezone is ${tz}. Turn off VPN/proxy and set the correct timezone, then try again.`);
+  } else if (tz && hasOff) {
+    const expected = tzOffsetForZone(tz);
+    if (expected !== null && Math.abs(tzOff - expected) > 1)
+      tzHard(`Timezone mismatch: device timezone is ${tz} but its clock offset does not match that timezone. Set date & time to automatic, turn off VPN/proxy, then try again.`);
+  } else if (zones && !tz && hasOff) {
+    const expected = zones.filter(z => z.includes("/") && !z.endsWith("/"))
+      .map(z => tzOffsetForZone(z)).filter(v => v !== null);
+    if (expected.length && !expected.some(v => Math.abs(tzOff - v) <= 1))
+      tzHard(`Timezone mismatch: your IP country is ${cc} but device clock offset does not match it. Set date & time to automatic, turn off VPN/proxy, then try again.`);
+    else if (!expected.length) add(10, "timezone unavailable");
   } else if (zones && !tz) add(10, "timezone unavailable");
   const lang = cap(s.language || "", 20).toLowerCase().split("-")[0];
   const langs = LANG_EXPECTED[cc];
@@ -1458,7 +1554,7 @@ async function issueShieldPass(db, clickToken, request, fpHash) {
   await db.prepare(`INSERT INTO shield_passes(token_hash,click_token,ip_hash,ua_hash,fp_hash,exp,used_at,created_at) VALUES(?,?,?,?,?,?,NULL,?)`)
     .bind(await sha256hex(token), clickToken, await sha256hex("gc-ip:" + ip),
       await sha256hex(cap(request.headers.get("user-agent") || "", 400)), fpHash || "",
-      Date.now() + 6 * 3600 * 1000, Date.now()).run(); // 6h pass (was 90s): one-time, click+UA bound, IP re-checked at open
+      Date.now() + 30 * 24 * 3600 * 1000, Date.now()).run(); // 30d pass: Pobitra 2026-12-25 — pass must not expire before offers complete; one-time, click+UA bound, IP re-checked at open
   return token;
 }
 function shieldBlockedPage(detail) {
@@ -1488,11 +1584,11 @@ function canvasHash(){try{var c=document.createElement('canvas');c.width=220;c.h
 function shieldSignals(){
  var gl=webglInfo();var tz='';try{tz=Intl.DateTimeFormat().resolvedOptions().timeZone||'';}catch(e){}
  var plat='';try{plat=(navigator.userAgentData&&navigator.userAgentData.platform)||navigator.platform||'';}catch(e){}
- return{webdriver:navigator.webdriver===true,timezone:tz,language:(navigator.languages&&navigator.languages[0])||navigator.language||'',
+ return{webdriver:navigator.webdriver===true,timezone:tz,tz_offset:-new Date().getTimezoneOffset(),language:(navigator.languages&&navigator.languages[0])||navigator.language||'',
  platform:plat,renderer:gl?gl.renderer:'',fingerprint:canvasHash(),screen_w:screen.width||0,screen_h:screen.height||0,
  touch:navigator.maxTouchPoints||0,cores:navigator.hardwareConcurrency||0};
 }
-var TZMAP={BD:['Asia/Dhaka'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
+var TZMAP={BD:['Asia/Dhaka','Asia/Dacca'],IN:['Asia/Kolkata','Asia/Calcutta'],PK:['Asia/Karachi'],US:['America/','Pacific/Honolulu'],GB:['Europe/London'],CA:['America/'],AU:['Australia/'],DE:['Europe/Berlin'],FR:['Europe/Paris'],BR:['America/'],ID:['Asia/Jakarta','Asia/Makassar','Asia/Jayapura'],PH:['Asia/Manila'],NG:['Africa/Lagos'],KE:['Africa/Nairobi'],ZA:['Africa/Johannesburg'],MX:['America/'],ES:['Europe/Madrid'],IT:['Europe/Rome'],NL:['Europe/Amsterdam'],AE:['Asia/Dubai'],SA:['Asia/Riyadh'],TR:['Europe/Istanbul','Asia/Istanbul'],EG:['Africa/Cairo'],VN:['Asia/Ho_Chi_Minh','Asia/Saigon'],TH:['Asia/Bangkok'],MY:['Asia/Kuala_Lumpur'],SG:['Asia/Singapore'],JP:['Asia/Tokyo'],KR:['Asia/Seoul'],CN:['Asia/Shanghai'],RU:['Europe/Moscow','Asia/'],PL:['Europe/Warsaw'],UA:['Europe/Kyiv','Europe/Kiev'],AR:['America/Argentina','America/Buenos_Aires'],CO:['America/Bogota'],CL:['America/Santiago'],PE:['America/Lima'],NP:['Asia/Kathmandu'],LK:['Asia/Colombo'],MM:['Asia/Yangon','Asia/Rangoon'],KH:['Asia/Phnom_Penh'],GH:['Africa/Accra'],TZ:['Africa/Dar_es_Salaam'],UG:['Africa/Kampala'],MA:['Africa/Casablanca'],DZ:['Africa/Algiers'],IQ:['Asia/Baghdad'],IR:['Asia/Tehran'],AF:['Asia/Kabul'],UZ:['Asia/Tashkent'],KZ:['Asia/Almaty','Asia/Qyzylorda'],RO:['Europe/Bucharest'],SE:['Europe/Stockholm'],NO:['Europe/Oslo'],DK:['Europe/Copenhagen'],FI:['Europe/Helsinki'],PT:['Europe/Lisbon'],GR:['Europe/Athens'],CZ:['Europe/Prague'],HU:['Europe/Budapest'],IE:['Europe/Dublin'],NZ:['Pacific/Auckland'],CH:['Europe/Zurich'],AT:['Europe/Vienna'],BE:['Europe/Brussels']};
 function shieldChecks(){
  var ua=navigator.userAgent||'';
  var ov=document.getElementById('shieldOverlay');
@@ -1829,7 +1925,7 @@ async function makeProtectedLinks(db, items, s1, visitorKey = null) {
       db.prepare(`INSERT INTO clicks(token,link,offer_name,s1,created_at,visitor_key) VALUES(?,?,?,?,?,?)`)
         .bind(tokens[i], cap(it.link, 1000), cap(it.name || "", 200), cap(s1 || "", 64), Date.now(), visitorKey));
     if (Math.random() < 0.05)
-      stmts.push(db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 7 * 24 * 3600 * 1000));
+      stmts.push(db.prepare(`DELETE FROM clicks WHERE created_at < ?`).bind(Date.now() - 30 * 24 * 3600 * 1000));
     await db.batch(stmts);
     return tokens.map((t) => "/p/" + t);
   } catch { return items.map(() => ""); }
@@ -1869,7 +1965,7 @@ async function promoterHistory(db, s1) {
   });
   return out;
 }
-// Landing CSS/JS served as versioned immutable assets (/assets/gc-v43.*):
+// Landing CSS/JS served as versioned immutable assets (/assets/gc-v47.*):
 // 86KB HTML -> ~8KB, repeat visits load them from browser cache.
 // Bump the version in the filename whenever CSS/JS changes.
 const LANDING_CSS = `*{box-sizing:border-box}html{background:#070d1d}body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#eef4ff;min-height:100dvh;overflow-x:hidden;background:radial-gradient(900px 520px at 50% -220px,rgba(34,197,94,.20),transparent 65%),radial-gradient(800px 520px at 110% 30%,rgba(59,130,246,.16),transparent 65%),linear-gradient(180deg,#0b1734 0%,#070d1d 420px)}
@@ -2926,9 +3022,9 @@ function fmtDate(t){if(!t)return '—';var d=new Date(t);return d.toLocaleDateSt
 function render(){if(!items.length){rowsEl.innerHTML='<div class="historyEmpty">No completed offers yet. Share your promoter link — completions will show here.</div>';}
 else{rowsEl.innerHTML=items.slice(page*per,page*per+per).map(function(h){
 return '<button type="button" class="historyRow"><b>'+escH(h.offer)+'</b><span class="hAmt" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+(h.status==='Credited'?'+':'')+'$'+Number(h.amount).toFixed(2)+'</span>'
-+'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+'</span>'
++'<span class="hSub">'+escH(h.source)+(h.country?' · '+escH(h.country):'')+' · '+escH(fmtDate(h.date))+(Number(h.bonus)>0?' · 🎁 +'+Number(h.bonus_percent||0)+'% bonus +$'+Number(h.bonus).toFixed(2):'')+'</span>'
 +'<span class="hStatus" style="color:'+(h.status==='Credited'?'#4ade80':'#fbbf24')+'">'+escH(h.status)+'</span>'
-+'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+(Number(h.bonus)>0?'<br>🎁 Bonus: +$'+Number(h.bonus).toFixed(2)+' (included above)':'')+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
++'<span class="hDetail">Offer: '+escH(h.offer)+'<br>Source: '+escH(h.source)+'<br>Country: '+escH(h.country||'—')+'<br>Date: '+escH(fmtDate(h.date))+'<br>You earned: $'+Number(h.amount).toFixed(2)+(Number(h.bonus)>0?'<br>🎁 Bonus: +'+Number(h.bonus_percent||0)+'% (+$'+Number(h.bonus).toFixed(2)+' included above)':'')+'<br>Status: '+escH(h.status)+'</span></button>';}).join('');
 var btns=rowsEl.querySelectorAll('.historyRow');for(var i=0;i<btns.length;i++)btns[i].addEventListener('click',function(){this.classList.toggle('open');});}
 pageEl.textContent='Page '+(page+1)+' / '+pages;prev.disabled=page<=0;next.disabled=page>=pages-1;}
 prev.addEventListener('click',function(){if(page>0){page--;render();}});
@@ -2983,7 +3079,7 @@ if(pc){
   setInterval(pollProgress,5000);
 }
 `;
-function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [], myLink = "", adminCut = 0, promoKind = "promote" } = {}) {
+function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", cutPercent = 0, progress = null, ticker = [], country = "", account = null, visitorMode = false, promoToken = "", marginPercent = 50, promoLink = "", ownPage = false, gate = false, visitorId = "", history = [], promoLinks = [], myLink = "", adminCut = 0, promoKind = "promote", ipCompleted = false } = {}) {
   const visitorCountry = countryInfo(country);
   const safeUser = /^[A-Za-z0-9_.-]{1,64}$/.test(s1 || "") ? s1 : "";
   const chip = (safeUser && !visitorMode) ? `<div class="chip"><span class="dot"></span> Promoter: <b>${escHtml(safeUser)}</b></div>` : "";
@@ -3005,6 +3101,7 @@ function landingPage(s1, s2, { offers = [], configured = false, offerUrl = "", c
 <button type="button" data-tab="overview" class="on" aria-label="Overview"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/><path d="M9.5 21v-6h5v6"/></svg><span>Overview</span></button><button type="button" data-tab="links" aria-label="My Links"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 14a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 10a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></svg><span>My Links</span></button><button type="button" data-tab="history" aria-label="History"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3.5 2"/></svg><span>History</span></button><button type="button" data-tab="withdraw" aria-label="Withdraw"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="13" rx="2.5"/><path d="M3 10h18"/><circle cx="16.5" cy="14.5" r="1" fill="currentColor"/></svg><span>Withdraw</span></button><button type="button" data-tab="settings" aria-label="Settings"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6Z"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg><span>Settings</span></button>
 </nav>` : ""}<section class="progressCard balanceCard" id="progressCard" data-completed="${done}" data-goal="${goal}" data-last="${escAttr(progress.lastLeadId || "")}" data-s1="${escAttr(visitorMode ? "" : safeUser)}" data-p="${escAttr(promoToken)}" data-balance="${bal}" data-coins="${coins}" data-min-coins="${minCoins}" data-max-offers="${maxOffers}" data-visitor-id="${escAttr(visitorId)}" data-own="${ownPage ? "1" : ""}" data-main-link="${mainLinkVisitor ? "1" : ""}" data-locked="${locked ? "1" : ""}" data-can-cashout="${canCashout ? "1" : ""}">
 <div class="balanceTop"><span class="balanceLabel">💰 Your balance</span><b class="balanceAmt" id="balanceAmt">$${bal}</b></div>${ownPage ? "" : `<div class="balanceCoins" id="balanceCoins">${coins.toLocaleString("en-US")} coins · 1000 coins = $1</div>`}
+${ownPage && Number(progress.bonusEarned) > 0 ? `<div class="balanceSub" id="balanceBonus">🎁 Bonus included in your balance: <b>+$${money(progress.bonusEarned).toFixed(2)}</b></div>` : ""}
 <div class="balanceSub" id="balanceSub">${mainLinkVisitor ? "⭐ The promoter pays you manually." : Number(progress.pending) > 0 ? "⏳ Withdraw pending — admin will check and pay." : ownPage ? "Earned from completed offers under your promoter link." : canCashout ? "✅ Ready — cash out to LTC." : `Minimum withdraw <b>$${(minCoins / COINS_PER_USD).toFixed(2)}</b>.`}</div>
 ${ownPage || mainLinkVisitor ? "" : `<button type="button" class="cashOutBtn" id="cashOutBtn" ${canCashout ? "" : "disabled aria-disabled=\"true\""}>Cash Out →</button>`}
 ${visitorMode ? "" : `<div class="accountRow" id="accountRow" ${ownPage ? 'style="display:none"' : ""} data-account="${escAttr(account ? account.username : "")}">
@@ -3017,10 +3114,10 @@ ${ownPage
 ${ownPage ? `<div class="marginBox" id="marginBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0 0 10px"><h2>🔗 Promote Links</h2><p>Make up to 5 links. Your cut comes to you, visitor is paid automatically.</p></div>
 <label for="marginInput">🤝 Your cut % — you keep this, visitor gets the rest</label>
-<div class="marginRow"><input id="marginInput" type="number" min="0" max="100" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
+<div class="marginRow"><input id="marginInput" type="number" min="0" max="90" step="1" inputmode="numeric" value="${escAttr(marginPercent)}"><input id="linkNameInput" type="text" maxlength="40" placeholder="Name e.g. Facebook"></div>
 <button type="button" id="genLinkBtn" class="genLinkFull" ${promoLinks.length>=5?"disabled aria-disabled=\"true\"":""}>${promoLinks.length>=5?"Max 5 links — delete one to make a new link":"Generate promote link"}</button>
 <div class="marginNote">Max 5 promote links. Name a link (e.g. Facebook, Telegram) to see in History which link a completion came from. Delete a link only if you no longer share it — a deleted link stops working.</div>
-<div class="marginNote">Example: your cut 50% → visitor earns half, you keep half. Your username never shows in the link.</div>
+<div class="marginNote">Example: your cut 50% → visitor earns half, you keep half. Max cut 90% so the visitor always earns. Your username never shows in the link.</div>
 <div class="promoLinkOut" id="promoLinkOut">${promoLink ? escHtml(promoLink) : ""}</div>
 <div class="myLinksHead"><b>🔗 Promote links (${promoLinks.length}/5)</b><input id="linkSearch" type="search" placeholder="Search name or link…" aria-label="Search links"></div>
 <div class="myLinks" id="myLinks"></div>
@@ -3048,7 +3145,7 @@ ${ownPage ? `<div id="overviewBox">
 <div class="historyHead"><span class="count">${history.length} completed</span></div><div id="historyRows"></div><div class="historyPager"><button type="button" id="historyPrev">‹ Prev</button><span id="historyPage"></span><button type="button" id="historyNext">Next ›</button></div><script type="application/json" id="historyData">${JSON.stringify(history).replace(/</g, "\\u003c")}</script>
 </div>` : `<div class="progressTop progressMini"><span>🎯 Your progress</span><b id="progressText">${Math.min(done,maxOffers)}/${maxOffers} offers</b></div>
 <div class="bar"><div class="barFill" id="barFill" style="width:${coinPct}%"></div></div>
-<div class="progressSub" id="progressSub">${locked ? `✅ ${done} offer${done===1?"":"s"} completed on this browser — offer limit reached.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : done > 0 ? `✅ ${done} offer${done===1?"":"s"} completed on this browser.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
+<div class="progressSub" id="progressSub">${ipCompleted ? `⛔ IP address offer completed — change IP to do another offer.` : locked ? `✅ ${done} offer${done===1?"":"s"} completed on this browser — offer limit reached.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : done > 0 ? `✅ ${done} offer${done===1?"":"s"} completed on this browser.${mainLinkVisitor ? " ⭐ The promoter pays you manually." : ""}` : promoKind === "own" ? "⭐ The promoter pays you manually." : `1 big offer or ${maxOffers} offers max. Tip: try a bigger offer to withdraw faster.`}</div>
 <div class="progressNote">${mainLinkVisitor ? "No account needed. Complete offers here — the promoter pays you manually." : "No account needed. Your balance stays in this browser — clearing browser data can lose them, so cash out when ready."}</div>`}
 ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <div class="secHead" style="border:0;padding:0;margin:0"><h2>⚙️ Settings</h2><p>Your account, payout address and password.</p></div>
@@ -3084,7 +3181,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
     : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
   const tickDur = Math.max(18, ticker.length * 7);
   const tickerHtml = `<section class="ticker" id="liveTicker" aria-label="Live leads" data-visitor="${visitorMode ? "1" : ""}" data-ids="${escAttr(JSON.stringify(ticker.map(t => `${t.kind || "lead"}|${t.created_at || ""}|${t.offer || ""}|${t.amount || ""}`)))}"><span class="liveBadge" aria-hidden="true"><span class="liveDot"></span></span><div class="tickViewport"><div class="tickTrack" id="tickTrack" style="animation-duration:${tickDur}s">${tickItems}${tickItems}</div></div></section>`;
-  const offersLocked = !ownPage && progress && !!progress.locked;
+  const offersLocked = !ownPage && progress && (!!progress.locked || ipCompleted);
   let body = "";
   // Never show a $0.00 / 0-coins offer: BD payouts are tiny and the split
   // can round to nothing — those offers are dropped, not displayed as zero.
@@ -3105,7 +3202,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
         : "";
       return `<button type="button" class="offer${offersLocked ? " lockedOffer" : ""}" ${offersLocked ? "disabled aria-disabled=\"true\"" : ""} data-i="${i}" data-name="${escAttr(o.name)}" data-req="${escAttr(req)}" data-reward="${escAttr(reward)}" data-link="${escAttr(offersLocked ? "" : (o.goLink || ""))}" data-img="${escAttr(o.image || "")}" data-cat="${escAttr(o.category || "Offer")}" data-country="${escAttr(visitorCountry ? visitorCountry.flag + " " + visitorCountry.name : "")}" data-hue="${hue}">
 <span class="cover${o.image ? "" : " noImg"}" style="--h:${hue}">${cover}<span class="coverFallback" aria-hidden="true"><svg class="coverArt" viewBox="0 0 200 120" fill="none"><circle cx="172" cy="16" r="36" fill="rgba(255,255,255,.16)"/><circle cx="18" cy="110" r="28" fill="rgba(255,255,255,.12)"/><g><rect x="62" y="52" width="76" height="52" rx="8" fill="rgba(255,255,255,.92)"/><rect x="56" y="38" width="88" height="18" rx="7" fill="rgba(255,255,255,.75)"/><rect x="94" y="38" width="12" height="66" fill="rgba(0,0,0,.18)"/><circle cx="88" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/><circle cx="112" cy="30" r="11" stroke="rgba(255,255,255,.9)" stroke-width="6"/></g><circle cx="160" cy="88" r="15" fill="#ffd34d"/><text x="160" y="94" text-anchor="middle" font-size="16" font-weight="800" fill="#7a5200">$</text><circle cx="38" cy="66" r="11" fill="#ffd34d"/><text x="38" y="71" text-anchor="middle" font-size="12" font-weight="800" fill="#7a5200">$</text></svg><span class="coverInitial">${escHtml(o.name.slice(0, 1).toUpperCase())}</span></span><span class="catChip">${o.boosted ? "🚀 Boosted" : escHtml(o.category || "Offer")}</span>${visitorCountry ? `<span class="flagChip" title="Offers for ${escAttr(visitorCountry.name)}"><span class="flagEmoji" aria-hidden="true">${visitorCountry.flag}</span>${escHtml(visitorCountry.code)}</span>` : ""}<span class="rewardBadge">${offersLocked ? "🔒 Completed" : rewardHtml}</span></span>
-<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
+<span class="obody"><span class="oname">${escHtml(o.name)}</span><span class="oreq">${escHtml(req)}</span><span class="oview openBtn">${ipCompleted ? "⛔ IP completed — change IP" : offersLocked ? "🔒 Offer limit reached" : "Open Offer →"}</span></span>
 </button>`;
     }).join("\n");
     body = `<div class="listHead"><h2>Available offers${visitorCountry ? ` <span class="forCountry">${visitorCountry.flag} for ${escHtml(visitorCountry.name)}</span>` : ""}</h2><span class="headRight"><span class="count">${offers.length} offers</span><span class="viewToggle" role="group" aria-label="View"><button type="button" id="viewGrid" class="vtBtn on" aria-label="Grid view" title="Grid view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg></button><button type="button" id="viewList" class="vtBtn" aria-label="List view" title="List view"><svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1.3" fill="currentColor" stroke="none"/></svg></button></span></span></div>
@@ -3126,8 +3223,8 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
 <meta name="referrer" content="origin">
 <title>GiftCash — Earn Rewards</title>
 <meta name="description" content="GiftCash — complete simple offers and earn rewards.">
-<link rel="stylesheet" href="/assets/gc-v43.css">
-<link rel="preload" as="script" href="/assets/gc-v43.js">
+<link rel="stylesheet" href="/assets/gc-v47.css">
+<link rel="preload" as="script" href="/assets/gc-v47.js">
 </head><body class="${visitorMode ? "visitorTheme" : ""}"><div class="wrap${ownPage ? " ownPage" : ""}">
 <nav><div class="logo"><div class="logoMark"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="8" width="18" height="4"/><path d="M12 8v13M5 12v9h14v-9"/><path d="M12 8s-4.5.2-4.5-2.2C7.5 3.6 10 3 11 4c.8.8 1 4 1 4zm0 0s4.5.2 4.5-2.2C16.5 3.6 14 3 13 4c-.8.8-1 4-1 4z"/></svg></div><span class="wordmark">Gift<span>Cash</span></span></div>${ownPage && progress ? `<div class="headerBalance" id="headerBalance" title="Your balance">💰 $${money(progress.balance).toFixed(2)}</div>` : ""}</nav>
 ${tickerHtml}
@@ -3210,7 +3307,7 @@ ${visitorMode ? "" : `<div class="overlay" id="authOverlay" role="dialog" aria-m
 <div class="sheetNote" id="cashNote">Your <b>full balance</b> will be withdrawn to LTC. The request goes to admin, who checks and pays.</div>
 </div></div>
 ${shieldOverlayHtml(country)}
-<script src="/assets/gc-v43.js" defer></script>
+<script src="/assets/gc-v47.js" defer></script>
 </body></html>`;
 }
 
@@ -3286,6 +3383,9 @@ button.secondary{background:transparent;color:var(--text);border:1px solid var(-
 .postbackCard .linkbox{border:1px solid var(--line);color:var(--text)}
 .sectionNum{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#171200}
 .badge{background:rgba(212,175,55,.18);color:var(--text)}
+/* gc-v50: badge variants carry their own text color — readable in light + dark */
+.badge.set{background:#14532d;color:#bbf7d0}.badge.unset{background:#243356;color:#dbeafe}.badge.warnb{background:#713f12;color:#fde68a}.badge.badb{background:#7f1d1d;color:#fecaca}.badge.blueb{background:#2563eb;color:#dbeafe}
+html.light .ok{color:#15803d}html.light .err{color:#b91c1c}html.light .steps{color:var(--text)}html.light .eyeBtn{color:var(--muted)}
 code{background:var(--input)}
 td,th{border-bottom:1px solid var(--line)}th{color:var(--muted)}
 .ok{color:#4ade80}.check input{accent-color:var(--gold)}
@@ -3491,10 +3591,13 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <label>Chat ID (your bot chat / group) <span class="badge" id="chatBadge">not set</span></label>
     <input id="chatId" placeholder="123456789 or -1001234567890" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChat" checked> Send leads to chat</label>
-    <label>Channel ID (optional) <span class="badge" id="channelBadge">not set</span></label>
+    <label>Private admin channel ID (full details) <span class="badge" id="channelBadge">not set</span></label>
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
-    <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
-    <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
+    <label class="check"><input type="checkbox" id="sendChannel" checked> Send full details to private admin channel</label>
+    <label>Public channel ID (public leads only) <span class="badge" id="publicChannelBadge">not set</span></label>
+    <input id="publicChannelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
+    <label class="check"><input type="checkbox" id="sendPublicChannel" checked> Send public leads to public channel</label>
+    <div class="sub">Add the bot as admin of both channels first, then enter each channel ID or @username. Your <b>existing channel ID is now the private admin channel</b> — it gets full detail (split, IP, device, lead ID), new-promoter joins and cashouts, same as your bot. Keep only admins/moderators in it. The <b>public channel</b> is for users: public lead format only (username, offer, country, reward, time — no %, no split, no IP), and admin-direct leads never appear there.</div>
     <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">30%</span></label>
     <div style="display:flex;align-items:center;gap:12px;margin:6px 0">
       <input id="cutPercent" type="number" min="1" max="100" step="any" value="30" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
@@ -3563,19 +3666,23 @@ async function load(){
   renderPresence(s.presence||[]);
   renderClickStats(s.click_stats||{});
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
-  $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
+  $('tokenBadge').className='badge '+(s.bot_token_set?'set':'unset');
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
-  $('chatBadge').style.background=s.chat_id?'#14532d':'#243356';
+  $('chatBadge').className='badge '+(s.chat_id?'set':'unset');
   $('chatId').value=s.chat_id||'';
-  $('channelBadge').textContent=s.channel_id?('Channel ID saved ✓ '+s.channel_id):'not set';
-  $('channelBadge').style.background=s.channel_id?'#14532d':'#243356';
+  $('channelBadge').textContent=s.channel_id?('Private channel ID saved ✓ '+s.channel_id):'not set';
+  $('channelBadge').className='badge '+(s.channel_id?'set':'unset');
   $('channelId').value=s.channel_id||'';
+  $('publicChannelBadge').textContent=s.public_channel_id?('Public channel ID saved ✓ '+s.public_channel_id):'not set';
+  $('publicChannelBadge').className='badge '+(s.public_channel_id?'set':'unset');
+  $('publicChannelId').value=s.public_channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
+  $('sendPublicChannel').checked=s.send_to_public_channel!==false;
   $('cutPercent').value=s.cut_percent||30;
   if($('cutRange'))$('cutRange').value=s.cut_percent||30;
   $('cutBadge').textContent='Promoter '+(s.cut_percent||30)+'% · Admin '+(100-(s.cut_percent||30))+'%';
-  $('cutBadge').style.background='#14532d';
+  $('cutBadge').className='badge set';
   updateCutExample();
   $('postbackLink').textContent=s.postback_url;
   renderSecretStatus(s);
@@ -3585,12 +3692,12 @@ async function load(){
   }
   $('offerLink').value=s.offer_link||'';
   $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
-  $('offerBadge').style.background=s.offer_link?'#14532d':'#243356';
+  $('offerBadge').className='badge '+(s.offer_link?'set':'unset');
   $('adblueUserId').value=s.adblue_user_id||'';
   $('adblueIdBadge').textContent=s.adblue_user_id?('User ID saved ✓ '+s.adblue_user_id):'not set';
-  $('adblueIdBadge').style.background=s.adblue_user_id?'#14532d':'#243356';
+  $('adblueIdBadge').className='badge '+(s.adblue_user_id?'set':'unset');
   $('adblueKeyBadge').textContent=s.adblue_key_set?('Offers key saved ✓ '+s.adblue_key_masked):'not set';
-  $('adblueKeyBadge').style.background=s.adblue_key_set?'#14532d':'#243356';
+  $('adblueKeyBadge').className='badge '+(s.adblue_key_set?'set':'unset');
   $('progressGoal').value=s.progress_goal||1;
   $('visitorMinCoins').value=s.visitor_min_coins??500;
   $('minCoinsBadge').textContent='Saved ✓ '+(s.visitor_min_coins??500)+' coins';
@@ -3604,14 +3711,14 @@ async function load(){
   $('shieldBlockScore').value=s.shield_block_score??50;
   $('shieldBlockBadge').textContent='Saved ✓ block '+(s.shield_block_score??50);
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
-  $('goalBadge').style.background='#14532d';
+  $('goalBadge').className='badge set';
   if(s.users&&s.users.length){
     $('users').innerHTML='<table><tr><th>Promoter</th><th>Promoter gets %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge" style="background:'+(u.is_override?'#713f12':'#243356')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge set">account ✓</span>':'<br><span class="sub">no account yet</span>')+(u.joined_at?'<br><span class="sub">🕒 Joined '+esc(new Date(u.joined_at).toLocaleString())+'</span>':'')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge '+(u.is_override?'warnb':'unset')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b class="ok">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>Destination</th><th>Status</th><th>Action</th></tr>'+
-      s.withdrawals.map(w=>{const bin=w.method==='binance';const dest=bin?(w.binance_uid||''):w.ltc_address;return '<tr><td>'+esc(w.username)+'<br><span class="badge" style="background:'+(bin?'#f0b90b;color:#1a1200':'#2563eb')+'">'+(bin?'🟡 Binance Pay':'🔵 LTC')+'</span><br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(bin?'<br><b>Send $'+Number(w.amount||0).toFixed(2)+' via Binance Pay</b>':(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':''))+'</td><td>'+(bin?'<span class="sub">Binance Pay UID</span><br>':'')+'<code style="word-break:break-all">'+esc(dest)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(dest)+'">'+(bin?'Copy UID':'Copy address')+'</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>';}).join('')+'</table>';
+      s.withdrawals.map(w=>{const bin=w.method==='binance';const dest=bin?(w.binance_uid||''):w.ltc_address;return '<tr><td>'+esc(w.username)+'<br><span class="badge '+(bin?'':'blueb')+'"'+(bin?' style="background:#f0b90b;color:#1a1200"':'')+'>'+(bin?'🟡 Binance Pay':'🔵 LTC')+'</span><br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(bin?'<br><b>Send $'+Number(w.amount||0).toFixed(2)+' via Binance Pay</b>':(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':''))+'</td><td>'+(bin?'<span class="sub">Binance Pay UID</span><br>':'')+'<code style="word-break:break-all">'+esc(dest)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(dest)+'">'+(bin?'Copy UID':'Copy address')+'</button></td><td><span class="badge '+(w.status==='pending'?'warnb':w.status==='paid'?'set':'badb')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>';}).join('')+'</table>';
   } else $('withdrawals').innerHTML='<span class="sub">No withdraw requests yet.</span>';
   window.__leads=s.leads||[];
   const uniq=(arr)=>[...new Set(arr.filter(Boolean))].sort();
@@ -3653,7 +3760,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||30),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),public_channel_id:$('publicChannelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,send_to_public_channel:$('sendPublicChannel').checked,cut_percent:Number($('cutPercent').value||30),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
   $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -3772,7 +3879,7 @@ function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="s
   var html=d.offers.map(function(o){return '<div style="display:flex;gap:10px;align-items:flex-start;border:1px solid rgba(148,184,255,.25);border-radius:12px;padding:10px">'
    +(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:10px;object-fit:cover">':'')
    +'<div style="flex:1"><b>'+esc(o.name)+'</b><div class="sub">'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'')+'</div></div>'
-   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||30)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
+   +'<div style="text-align:right"><b class="ok">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||30)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
    +(o.boosted?'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(o.key)+'">🚀 Boosted ✓ Unboost</button>'
               :'<button type="button" data-boost="'+esc(o.key)+'" data-name="'+esc(o.name)+'">🚀 Boost</button>')
    +'</div></div>';}).join('');
@@ -3926,10 +4033,10 @@ async function handleFetch(request, env, ctx) {
       const origin = request.headers.get("origin") || "";
       if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
     }
-    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v50" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
-    if (url.pathname === "/assets/gc-v43.css" || url.pathname === "/assets/gc-v43.js") {
+    if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
       const isCss = url.pathname.endsWith(".css");
       return new Response(isCss ? LANDING_CSS : LANDING_JS, { headers: {
         "content-type": isCss ? "text/css; charset=utf-8" : "text/javascript; charset=utf-8",
@@ -4004,13 +4111,16 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+      if (!row || Date.now() - Number(row.created_at || 0) >= 30 * 24 * 3600 * 1000)
         return json({ ok: false, detail: "This protected link has expired. Go back to GiftCash and open the offer again." }, 410);
       const passRules = await visitorRules(db);
       if (await visitorOfferLocked(db, row.visitor_key, passRules))
         return json({ ok: false, detail: "✅ Offer limit reached for this visitor. Cash out your balance when ready." }, 403);
-      if ((await creditedCountForIp(db, ip)) >= passRules.maxOffers)
-        return json({ ok: false, detail: "✅ Offer limit reached for this network/IP. Cash out your balance when ready." }, 403);
+      if ((await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT) {
+        try { await db.prepare(`INSERT INTO shield_attempts(ip_hash,fp_hash,created_at,visitor_key,score,verdict,reasons) VALUES(?,?,?,?,?,?,?)`)
+          .bind(await sha256hex("gc-ip:" + ip), "", Date.now(), row.visitor_key || null, 100, "block", "IP address offer completed — change IP").run(); } catch {}
+        return json({ ok: false, detail: IP_COMPLETED_MSG, tier: "block" }, 403);
+      }
       const signals = await request.json().catch(() => ({}));
       const fpHash = signals && signals.fingerprint ? await sha256hex("gc-fp:" + cap(signals.fingerprint, 64)) : "";
       const ipHash = await sha256hex("gc-ip:" + ip);
@@ -4054,12 +4164,13 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, s1, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      if (!row || Date.now() - Number(row.created_at || 0) >= 7 * 24 * 3600 * 1000)
+      if (!row || Date.now() - Number(row.created_at || 0) >= 30 * 24 * 3600 * 1000)
         return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeadersOpen });
       const openRules = await visitorRules(db);
-      if ((await visitorOfferLocked(db, row.visitor_key, openRules)) ||
-          (await creditedCountForIp(db, ip)) >= openRules.maxOffers)
-        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor/network. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
+      if ((await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT)
+        return new Response(shieldBlockedPage(IP_COMPLETED_MSG), { status: 403, headers: htmlHeadersOpen });
+      if (await visitorOfferLocked(db, row.visitor_key, openRules))
+        return new Response(shieldBlockedPage("✅ Offer limit reached for this visitor. Cash out your balance when ready."), { status: 403, headers: htmlHeadersOpen });
       const pass = cap(url.searchParams.get("pass") || "", 128);
       if (!pass)
         return new Response(shieldBlockedPage("No Shield pass. Open the offer from GiftCash so the protection checks can run first."), { status: 403, headers: htmlHeadersOpen });
@@ -4226,6 +4337,22 @@ async function handleFetch(request, env, ctx) {
       }
       const cookie = await makePromoterSession(db, lower);
       const acctName = existing ? existing.username : username;
+      // New promoter join -> bot + PRIVATE admin channel only, never
+      // the public channel (gc-v49). Fresh signup + admin claim.
+      const joinNotify = async () => {
+        const country = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+        const ci = countryInfo(country);
+        await notifyPrivate(db,
+          `🆕 <b>New promoter joined!</b>\n\n` +
+          `👤 <b>Username:</b> ${escHtml(acctName)}\n` +
+          (existing ? `🏷️ <b>Type:</b> claimed admin-created account\n` : `🏷️ <b>Type:</b> new signup\n`) +
+          (ci ? `🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)} (${ci.code})\n` : "") +
+          (ip && ip !== "unknown" ? `🌐 <b>IP:</b> <code>${escHtml(ip)}</code>\n` : "") +
+          `📱 <b>Device:</b> ${escHtml(deviceOfRequest(request))}\n` +
+          `🕒 <b>Joined:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC\n\n` +
+          `See Promoters in the GiftCash admin panel.`);
+      };
+      if (ctx && ctx.waitUntil) ctx.waitUntil(joinNotify()); else await joinNotify();
       const pl = await ensurePromoLink(db, { username: acctName, username_lower: lower, margin_percent: 50 });
       return json({ ok: true, username: acctName, link: pl.link, margin_percent: pl.margin_percent }, 200, { "set-cookie": cookie });
     }
@@ -4264,8 +4391,8 @@ async function handleFetch(request, env, ctx) {
       if (!account) return json({ error: "Login to your promoter account first" }, 401);
       const body = await request.json().catch(() => ({}));
       const margin = Number(body.margin_percent);
-      if (!Number.isFinite(margin) || margin < 0 || margin > 100)
-        return json({ error: "Margin % must be between 0 and 100" }, 400);
+      if (!Number.isFinite(margin) || margin < 0 || margin > PROMOTE_MARGIN_MAX)
+        return json({ error: "Your cut must be 0-90% — the visitor must earn at least 10%. For 100% use My Link." }, 400);
       const existing = await allPromoLinks(db, account.username_lower);
       if (existing.length >= 5) return json({ error: "Max 5 promote links — delete one first, then generate a new link" }, 400);
       const pl = await makePromoLink(db, account.username_lower, margin, cap(body.name || "", 40));
@@ -4366,11 +4493,8 @@ async function handleFetch(request, env, ctx) {
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await visitorBalance(db, pTok, vid12);
         const vnotify = async () => {
-          const botToken = await getSetting(db, "bot_token");
-          const chatId = await getSetting(db, "chat_id");
-          if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
           const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via promoter:</b> ${escHtml(promo.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)} (${coinsOf(amount)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-          await sendTelegram(botToken, chatId, text).catch(() => {});
+          await notifyPrivate(db, text);
         };
         if (ctx && ctx.waitUntil) ctx.waitUntil(vnotify()); else await vnotify();
         return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4398,11 +4522,8 @@ async function handleFetch(request, env, ctx) {
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await identityBalance(db, identityKey);
         const inotify = async () => {
-          const botToken = await getSetting(db, "bot_token");
-          const chatId = await getSetting(db, "chat_id");
-          if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
           const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via:</b> ${escHtml(s1 || "direct")}\n💰 <b>Amount:</b> $${vb.balance.toFixed(2)} (${coinsOf(vb.balance)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-          await sendTelegram(botToken, chatId, text).catch(() => {});
+          await notifyPrivate(db, text);
         };
         if (ctx && ctx.waitUntil) ctx.waitUntil(inotify()); else await inotify();
         return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4433,11 +4554,8 @@ async function handleFetch(request, env, ctx) {
       } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
       const after = await promoterBalance(db, ownS1);
       const notify = async () => {
-        const botToken = await getSetting(db, "bot_token");
-        const chatId = await getSetting(db, "chat_id");
-        if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
         const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-        await sendTelegram(botToken, chatId, text).catch(() => {});
+        await notifyPrivate(db, text);
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
       return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4512,7 +4630,7 @@ async function handleFetch(request, env, ctx) {
       const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
       const presence = presRes.results||[];
       const usersRes = await db.prepare(
-        `SELECT username, cut_percent, cut_override, pw_hash FROM users ORDER BY username_lower ASC`
+        `SELECT username, cut_percent, cut_override, pw_hash, created_at FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
       const statsRes = await db.prepare(
         `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' AND lead_id NOT LIKE '{%' AND COALESCE(credited,1)=1 GROUP BY lower(s1)`
@@ -4530,7 +4648,7 @@ async function handleFetch(request, env, ctx) {
       const users = await Promise.all((usersRes.results || []).map(async (u) => {
         const [b, pl] = await Promise.all([promoterStats(db, u.username), latestPromoLink(db, String(u.username).toLowerCase())]);
         return {
-          username: u.username, cut_percent: (u.cut_override !== null && u.cut_override !== undefined) ? effectivePoolPercent(u.cut_override) : globalCut, cut_override: u.cut_override ?? null, is_override: u.cut_override !== null && u.cut_override !== undefined, has_account: !!u.pw_hash,
+          username: u.username, joined_at: Number(u.created_at) || 0, cut_percent: (u.cut_override !== null && u.cut_override !== undefined) ? effectivePoolPercent(u.cut_override) : globalCut, cut_override: u.cut_override ?? null, is_override: u.cut_override !== null && u.cut_override !== undefined, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
@@ -4543,8 +4661,10 @@ async function handleFetch(request, env, ctx) {
         bot_token_masked: maskToken(await getSetting(db, "bot_token")),
         chat_id: (await getSetting(db, "chat_id")) || "",
         channel_id: (await getSetting(db, "channel_id")) || "",
+        public_channel_id: (await getSetting(db, "public_channel_id")) || "",
         send_to_chat: (await getSetting(db, "send_to_chat")) !== "0",
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
+        send_to_public_channel: (await getSetting(db, "send_to_public_channel")) !== "0",
         cut_percent: await globalPoolPercent(db), admin_keep_percent: 100 - (await globalPoolPercent(db)),
         offer_link: (await getSetting(db, "offer_link")) || "",
         adblue_user_id: (await getSetting(db, "adblue_user_id")) || "",
@@ -4624,12 +4744,14 @@ async function handleFetch(request, env, ctx) {
         const token = cap(body.bot_token || "", 200).trim();
         const chatId = cap(body.chat_id || "", 64).trim();
         const channelId = cap(body.channel_id || "", 64).trim();
+        const publicChannelId = cap(body.public_channel_id || "", 64).trim();
         if (token) {
           if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return json({ error: "Bot token format is not valid" }, 400);
           await setSetting(db, "bot_token", token);
         }
         if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return json({ error: "Chat ID format is not valid" }, 400);
-        if (channelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(channelId)) return json({ error: "Channel ID format is not valid" }, 400);
+        if (channelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(channelId)) return json({ error: "Private admin channel ID format is not valid" }, 400);
+        if (publicChannelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(publicChannelId)) return json({ error: "Public channel ID format is not valid" }, 400);
         let cutPercent = null;
         if (body.cut_percent !== undefined && body.cut_percent !== null && body.cut_percent !== "") {
           cutPercent = Number(body.cut_percent);
@@ -4684,8 +4806,10 @@ async function handleFetch(request, env, ctx) {
         }
         await setSetting(db, "chat_id", chatId);
         await setSetting(db, "channel_id", channelId);
+        await setSetting(db, "public_channel_id", publicChannelId);
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
+        await setSetting(db, "send_to_public_channel", body.send_to_public_channel === false ? "0" : "1");
         if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
         if (offerLink !== null) await setSetting(db, "offer_link", offerLink);
         if (adblueUserId !== null) await setSetting(db, "adblue_user_id", adblueUserId);
@@ -4726,23 +4850,30 @@ async function handleFetch(request, env, ctx) {
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
+        // Test goes to Pobitra's bot chat ONLY (gc-v49): neither channel
+        // gets tests — the private one would leak cut % to moderators
+        // for no reason, the public one gets public leads only.
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
-        const channelId = await getSetting(db, "channel_id");
-        const targets = [];
-        if ((await getSetting(db, "send_to_chat")) !== "0" && chatId) targets.push(["chat", chatId]);
-        if ((await getSetting(db, "send_to_channel")) !== "0" && channelId) targets.push(["channel", channelId]);
-        if (!botToken || !targets.length) return json({ error: "Save the bot token and a chat or channel ID first" }, 400);
+        const privateId = await getSetting(db, "channel_id");
+        const publicId = await getSetting(db, "public_channel_id");
+        if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0")
+          return json({ error: "Save the bot token and your chat ID first (tests go to your bot only, never the channels)" }, 400);
         const cutPercent = await globalPoolPercent(db);
-        const testText = "✅ <b>Postback Worker test</b>\nAll good — conversion notifications will arrive here." +
-          (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "");
+        const privateOn = (await getSetting(db, "send_to_channel")) !== "0" && !!privateId;
+        const publicOn = (await getSetting(db, "send_to_public_channel")) !== "0" && !!publicId;
+        const testText = "✅ <b>GiftCash test</b>\nAll good — full lead detail arrives here in your bot." +
+          (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "") +
+          `\n🔒 <b>Private admin channel:</b> ${privateOn ? "on — full detail, joins and cashouts" : "off / no channel ID saved"}` +
+          `\n📣 <b>Public channel:</b> ${publicOn ? "on — public lead format only (username, offer, country, reward, time)" : "off / no channel ID saved"}`;
         const results = {};
-        for (const [name, id] of targets) {
-          try { await sendTelegram(botToken, id, testText); results[name] = "sent"; }
-          catch (e) { results[name] = "failed: " + cap(e.message, 120); }
-        }
-        const anyOk = Object.values(results).some((v) => v === "sent");
-        return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + Object.values(results).join("; ") }, anyOk ? 200 : 502);
+        try { await sendTelegram(botToken, chatId, testText); results.chat = "sent"; }
+        catch (e) { results.chat = "failed: " + cap(e.message, 120); }
+        results.private_channel = "skipped (tests go to bot only)";
+        results.public_channel = "skipped (tests go to bot only)";
+        results.channel = results.public_channel;
+        const anyOk = results.chat === "sent";
+        return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + results.chat }, anyOk ? 200 : 502);
       }
       if (url.pathname === "/api/withdrawals/decide" && request.method === "POST") {
         const id = cap(body.id || "", 64);
@@ -4890,7 +5021,8 @@ async function handleFetch(request, env, ctx) {
         ownPage ? ensureOwnLink(db, account) : Promise.resolve(null),
       ]);
       feed.offers = applyBoost(feed.offers, await getBoosted(db));
-      const offersLocked = !ownPage && !!progress.locked;
+      const ipCompleted = visitorMode && (await creditedCountForIp(db, ip)) >= IP_COMPLETED_LIMIT;
+      const offersLocked = !ownPage && (!!progress.locked || ipCompleted);
       if (offersLocked) {
         for (const o of feed.offers) o.goLink = "";
       } else if (feed.offers.length) {
@@ -4900,7 +5032,7 @@ async function handleFetch(request, env, ctx) {
       let offerUrl = ownPage || feed.offers.length || offersLocked ? "" : buildOfferUrl(await getSetting(db, "offer_link"), feedS1, feedS2);
       if (offerUrl) offerUrl = await makeProtectedLink(db, offerUrl, "Offers", feedS1, identityKey);
       const headers = setVisitorCookie ? { ...htmlHeaders, "set-cookie": setVisitorCookie } : htmlHeaders;
-      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? account.margin_percent : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote" }), { headers });
+      return new Response(landingPage(s1, s2, { offers: feed.offers, configured: feed.configured, offerUrl, cutPercent, progress, ticker, country: visitorCountry, account, visitorMode, promoToken: visitorMode ? promo.token : "", marginPercent: account ? parsePromoteMargin(account.margin_percent) : 50, promoLink: ownLink ? ownLink.link : "", ownPage, gate, visitorId, history, promoLinks, myLink: myOwnLink ? myOwnLink.link : "", adminCut: poolPercent, promoKind: visitorMode ? promo.kind : "promote", ipCompleted }), { headers });
     }
     if (url.pathname.startsWith("/p/")) {
       const token = cap(url.pathname.slice(3), 64);
@@ -4908,7 +5040,7 @@ async function handleFetch(request, env, ctx) {
       let row = null;
       if (/^[A-Za-z0-9_-]{8,64}$/.test(token))
         row = await db.prepare(`SELECT link, offer_name, created_at, visitor_key FROM clicks WHERE token=?`).bind(token).first().catch(() => null);
-      const fresh = row && Date.now() - Number(row.created_at || 0) < 7 * 24 * 3600 * 1000;
+      const fresh = row && Date.now() - Number(row.created_at || 0) < 30 * 24 * 3600 * 1000;
       if (!fresh) return new Response(shieldExpiredPage(), { status: 410, headers: htmlHeaders });
       const visitorCountry = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
       return new Response(shieldPage({ token, name: row.offer_name || "Offer", country: visitorCountry }), { headers: htmlHeaders });
