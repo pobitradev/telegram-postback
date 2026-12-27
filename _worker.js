@@ -414,13 +414,24 @@ function publicLeadMessage(l, user, split) {
   );
   return lines.join("\n");
 }
-// Private bot-only notice helper: full-detail activity (new promoter,
-// cashout, alerts) goes to Pobitra's own bot chat, NEVER the channel.
-async function notifyBotOnly(db, text) {
+// Two channels (Pobitra, 2026-12-27 gc-v49): the EXISTING channel_id
+// setting is now the PRIVATE admin channel — full detail (split, IP,
+// device, lead ID) + new-promoter joins + cashouts, for admins /
+// moderators only, so his friend/admin sees everything his bot sees.
+// public_channel_id is the NEW public user channel: public lead format
+// only, never %/split/bonus/IP, never joins/cashouts/alerts.
+async function notifyPrivate(db, text, forceChat = false) {
   const botToken = await getSetting(db, "bot_token");
+  if (!botToken) return;
+  const targets = [];
   const chatId = await getSetting(db, "chat_id");
-  if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
-  await sendTelegram(botToken, chatId, text).catch(() => {});
+  if (chatId && (forceChat || (await getSetting(db, "send_to_chat")) !== "0"))
+    targets.push(chatId);
+  const privateId = await getSetting(db, "channel_id");
+  if (privateId && (await getSetting(db, "send_to_channel")) !== "0" &&
+      String(privateId) !== String(chatId || ""))
+    targets.push(privateId);
+  for (const id of targets) await sendTelegram(botToken, id, text).catch(() => {});
 }
 function parseGoal(v) {
   const n = Math.floor(Number(v));
@@ -957,17 +968,14 @@ async function handlePostback(request, env, ctx, url) {
       !/^\{[a-z0-9_]*\}?$/i.test(lead.lead_id);
     if (looksReal) {
       const alert = async () => {
-        const botToken = await getSetting(db, "bot_token");
-        const chatId = await getSetting(db, "chat_id");
-        if (!botToken || !chatId) return;
-        await sendTelegram(botToken, chatId,
+        await notifyPrivate(db,
           "⚠️ <b>Postback REJECTED — secret mismatch</b>\n\n" +
           "🎯 <b>Offer:</b> " + escHtml(lead.offer_name || "-") + "\n" +
           "💰 <b>Payout:</b> $" + escHtml(lead.payout) + "\n" +
           "🧾 <b>Lead ID:</b> " + escHtml(lead.lead_id) + "\n\n" +
           "AdBlue sent a real lead but its postback URL secret does not match GiftCash. " +
           "Copy the postback URL from GiftCash Admin → Postback and paste it again in AdBlue. " +
-          "This lead was NOT credited.").catch(() => {});
+          "This lead was NOT credited.", true);
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(alert()); else await alert();
     }
@@ -1080,21 +1088,27 @@ async function handlePostback(request, env, ctx, url) {
   const notify = async () => {
     const botToken = await getSetting(db, "bot_token");
     const chatId = await getSetting(db, "chat_id");
-    const channelId = await getSetting(db, "channel_id");
+    const privateId = await getSetting(db, "channel_id");
+    const publicId = await getSetting(db, "public_channel_id");
     const sendChat = (await getSetting(db, "send_to_chat")) !== "0";
-    const sendChannel = (await getSetting(db, "send_to_channel")) !== "0";
+    const sendPrivate = (await getSetting(db, "send_to_channel")) !== "0";
+    const sendPublic = (await getSetting(db, "send_to_public_channel")) !== "0";
     const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
-    // Split formats (2026-12-27): bot chat = full private detail
-    // (split/IP/device); channel = public ticker-style only, and only
-    // for a real promoter lead. Admin-direct/no-username leads stay
-    // out of the channel, exactly like the public ticker hiding.
+    // Split formats (gc-v49): bot chat + PRIVATE admin channel = full
+    // detail (split/IP/device/lead ID, incl. admin-direct leads);
+    // PUBLIC channel = ticker-style only, only for a real promoter
+    // lead — admin-direct/no-username leads stay out, like the ticker.
+    const fullText = leadMessage(lead, cutPercent, user, split);
     const targets = [];
-    if (sendChat && chatId) targets.push(["chat", chatId, leadMessage(lead, cutPercent, user, split)]);
+    if (sendChat && chatId) targets.push(["chat", chatId, fullText]);
+    if (sendPrivate && privateId && String(privateId) !== String(chatId || ""))
+      targets.push(["private_channel", privateId, fullText]);
     const channelPublic = !!(split.tied && user && String(user.username || "").trim());
-    if (sendChannel && channelId && channelPublic)
-      targets.push(["channel", channelId, publicLeadMessage(lead, user, split)]);
+    const publicSameAsPrivate = !!(publicId && privateId && String(publicId) === String(privateId));
+    if (sendPublic && publicId && channelPublic && !publicSameAsPrivate)
+      targets.push(["public_channel", publicId, publicLeadMessage(lead, user, split)]);
     let status = "not_configured";
     if (botToken && targets.length) {
       const parts = [];
@@ -1102,7 +1116,8 @@ async function handlePostback(request, env, ctx, url) {
         try { await sendTelegram(botToken, id, text); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
-      if (sendChannel && channelId && !channelPublic) parts.push("channel:skipped_admin_lead");
+      if (sendPublic && publicId && !channelPublic) parts.push("public_channel:skipped_admin_lead");
+      else if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
       status = parts.join(", ");
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
@@ -3573,10 +3588,13 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <label>Chat ID (your bot chat / group) <span class="badge" id="chatBadge">not set</span></label>
     <input id="chatId" placeholder="123456789 or -1001234567890" autocomplete="off">
     <label class="check"><input type="checkbox" id="sendChat" checked> Send leads to chat</label>
-    <label>Channel ID (optional) <span class="badge" id="channelBadge">not set</span></label>
+    <label>Private admin channel ID (full details) <span class="badge" id="channelBadge">not set</span></label>
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
-    <label class="check"><input type="checkbox" id="sendChannel" checked> Send public leads to channel</label>
-    <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username. Channel gets <b>public lead format only</b> (username, offer, country, reward, time — no %, no split, no IP). Full detail, cashouts and new-promoter alerts go to your bot chat only.</div>
+    <label class="check"><input type="checkbox" id="sendChannel" checked> Send full details to private admin channel</label>
+    <label>Public channel ID (public leads only) <span class="badge" id="publicChannelBadge">not set</span></label>
+    <input id="publicChannelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
+    <label class="check"><input type="checkbox" id="sendPublicChannel" checked> Send public leads to public channel</label>
+    <div class="sub">Add the bot as admin of both channels first, then enter each channel ID or @username. Your <b>existing channel ID is now the private admin channel</b> — it gets full detail (split, IP, device, lead ID), new-promoter joins and cashouts, same as your bot. Keep only admins/moderators in it. The <b>public channel</b> is for users: public lead format only (username, offer, country, reward, time — no %, no split, no IP), and admin-direct leads never appear there.</div>
     <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">30%</span></label>
     <div style="display:flex;align-items:center;gap:12px;margin:6px 0">
       <input id="cutPercent" type="number" min="1" max="100" step="any" value="30" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
@@ -3649,11 +3667,15 @@ async function load(){
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
   $('chatBadge').style.background=s.chat_id?'#14532d':'#243356';
   $('chatId').value=s.chat_id||'';
-  $('channelBadge').textContent=s.channel_id?('Channel ID saved ✓ '+s.channel_id):'not set';
+  $('channelBadge').textContent=s.channel_id?('Private channel ID saved ✓ '+s.channel_id):'not set';
   $('channelBadge').style.background=s.channel_id?'#14532d':'#243356';
   $('channelId').value=s.channel_id||'';
+  $('publicChannelBadge').textContent=s.public_channel_id?('Public channel ID saved ✓ '+s.public_channel_id):'not set';
+  $('publicChannelBadge').style.background=s.public_channel_id?'#14532d':'#243356';
+  $('publicChannelId').value=s.public_channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
+  $('sendPublicChannel').checked=s.send_to_public_channel!==false;
   $('cutPercent').value=s.cut_percent||30;
   if($('cutRange'))$('cutRange').value=s.cut_percent||30;
   $('cutBadge').textContent='Promoter '+(s.cut_percent||30)+'% · Admin '+(100-(s.cut_percent||30))+'%';
@@ -3735,7 +3757,7 @@ $('loginBtn').onclick=async()=>{try{
   await api('/api/login',{method:'POST',body:JSON.stringify({password:$('loginPw').value})});load();
 }catch(e){$('loginMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('saveBtn').onclick=async()=>{try{
-  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,cut_percent:Number($('cutPercent').value||30),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
+  await api('/api/settings',{method:'POST',body:JSON.stringify({bot_token:$('botToken').value.trim(),chat_id:$('chatId').value.trim(),channel_id:$('channelId').value.trim(),public_channel_id:$('publicChannelId').value.trim(),send_to_chat:$('sendChat').checked,send_to_channel:$('sendChannel').checked,send_to_public_channel:$('sendPublicChannel').checked,cut_percent:Number($('cutPercent').value||30),offer_link:$('offerLink').value.trim(),adblue_user_id:$('adblueUserId').value.trim(),adblue_api_key:$('adblueApiKey').value.trim(),progress_goal:Number($('progressGoal').value||1),visitor_min_coins:Number($('visitorMinCoins').value||500),visitor_max_offers:Number($('visitorMaxOffers').value||2),ltc_margin_percent:Number($('ltcMargin').value||0),shield_tz_block:$('shieldTzBlock').checked,shield_warn_score:Number($('shieldWarnScore').value||25),shield_block_score:Number($('shieldBlockScore').value||50)})});
   $('botToken').value='';$('adblueApiKey').value='';$('saveMsg').innerHTML='<span class="ok">Saved ✓</span>';load();
 }catch(e){$('saveMsg').innerHTML='<span class="err">'+esc(e.message)+'</span>'}};
 $('testBtn').onclick=async()=>{try{
@@ -4008,7 +4030,7 @@ async function handleFetch(request, env, ctx) {
       const origin = request.headers.get("origin") || "";
       if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
     }
-    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v48" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v49" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
     if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
@@ -4312,12 +4334,12 @@ async function handleFetch(request, env, ctx) {
       }
       const cookie = await makePromoterSession(db, lower);
       const acctName = existing ? existing.username : username;
-      // New promoter join -> Pobitra's bot ONLY, never the channel
-      // (2026-12-27). Fires for fresh signup and admin-created claim.
+      // New promoter join -> bot + PRIVATE admin channel only, never
+      // the public channel (gc-v49). Fresh signup + admin claim.
       const joinNotify = async () => {
         const country = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
         const ci = countryInfo(country);
-        await notifyBotOnly(db,
+        await notifyPrivate(db,
           `🆕 <b>New promoter joined!</b>\n\n` +
           `👤 <b>Username:</b> ${escHtml(acctName)}\n` +
           (existing ? `🏷️ <b>Type:</b> claimed admin-created account\n` : `🏷️ <b>Type:</b> new signup\n`) +
@@ -4468,11 +4490,8 @@ async function handleFetch(request, env, ctx) {
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await visitorBalance(db, pTok, vid12);
         const vnotify = async () => {
-          const botToken = await getSetting(db, "bot_token");
-          const chatId = await getSetting(db, "chat_id");
-          if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
           const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via promoter:</b> ${escHtml(promo.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)} (${coinsOf(amount)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-          await sendTelegram(botToken, chatId, text).catch(() => {});
+          await notifyPrivate(db, text);
         };
         if (ctx && ctx.waitUntil) ctx.waitUntil(vnotify()); else await vnotify();
         return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4500,11 +4519,8 @@ async function handleFetch(request, env, ctx) {
         } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
         const vafter = await identityBalance(db, identityKey);
         const inotify = async () => {
-          const botToken = await getSetting(db, "bot_token");
-          const chatId = await getSetting(db, "chat_id");
-          if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
           const text = `💸 <b>Visitor withdraw request</b>\n\n🤝 <b>Via:</b> ${escHtml(s1 || "direct")}\n💰 <b>Amount:</b> $${vb.balance.toFixed(2)} (${coinsOf(vb.balance)} coins)` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-          await sendTelegram(botToken, chatId, text).catch(() => {});
+          await notifyPrivate(db, text);
         };
         if (ctx && ctx.waitUntil) ctx.waitUntil(inotify()); else await inotify();
         return json({ ok: true, id: vid, balance: vafter.balance, pending: vafter.pending, coins: coinsOf(vafter.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4535,11 +4551,8 @@ async function handleFetch(request, env, ctx) {
       } catch { return json({ error: "A withdraw request is already pending — admin will check and pay." }, 409); }
       const after = await promoterBalance(db, ownS1);
       const notify = async () => {
-        const botToken = await getSetting(db, "bot_token");
-        const chatId = await getSetting(db, "chat_id");
-        if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
         const text = `💸 <b>Withdraw request</b>\n\n👤 <b>Promoter:</b> ${escHtml(bal.username)}\n💰 <b>Amount:</b> $${amount.toFixed(2)}` + (snap.ltc_amount ? `\n🪙 <b>Send:</b> ${snap.ltc_amount.toFixed(8)} LTC\n📈 <b>Rate:</b> $${snap.rate.toFixed(2)} / LTC` : "") + `\n${destText}\n\nCheck it in the GiftCash admin panel.`;
-        await sendTelegram(botToken, chatId, text).catch(() => {});
+        await notifyPrivate(db, text);
       };
       if (ctx && ctx.waitUntil) ctx.waitUntil(notify()); else await notify();
       return json({ ok: true, id, balance: after.balance, pending: after.pending, coins: coinsOf(after.balance), rate: snap.rate, ltc_amount: snap.ltc_amount, method });
@@ -4645,8 +4658,10 @@ async function handleFetch(request, env, ctx) {
         bot_token_masked: maskToken(await getSetting(db, "bot_token")),
         chat_id: (await getSetting(db, "chat_id")) || "",
         channel_id: (await getSetting(db, "channel_id")) || "",
+        public_channel_id: (await getSetting(db, "public_channel_id")) || "",
         send_to_chat: (await getSetting(db, "send_to_chat")) !== "0",
         send_to_channel: (await getSetting(db, "send_to_channel")) !== "0",
+        send_to_public_channel: (await getSetting(db, "send_to_public_channel")) !== "0",
         cut_percent: await globalPoolPercent(db), admin_keep_percent: 100 - (await globalPoolPercent(db)),
         offer_link: (await getSetting(db, "offer_link")) || "",
         adblue_user_id: (await getSetting(db, "adblue_user_id")) || "",
@@ -4726,12 +4741,14 @@ async function handleFetch(request, env, ctx) {
         const token = cap(body.bot_token || "", 200).trim();
         const chatId = cap(body.chat_id || "", 64).trim();
         const channelId = cap(body.channel_id || "", 64).trim();
+        const publicChannelId = cap(body.public_channel_id || "", 64).trim();
         if (token) {
           if (!/^\d+:[A-Za-z0-9_-]+$/.test(token)) return json({ error: "Bot token format is not valid" }, 400);
           await setSetting(db, "bot_token", token);
         }
         if (chatId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(chatId)) return json({ error: "Chat ID format is not valid" }, 400);
-        if (channelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(channelId)) return json({ error: "Channel ID format is not valid" }, 400);
+        if (channelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(channelId)) return json({ error: "Private admin channel ID format is not valid" }, 400);
+        if (publicChannelId && !/^(-?\d+|@[A-Za-z0-9_]{4,})$/.test(publicChannelId)) return json({ error: "Public channel ID format is not valid" }, 400);
         let cutPercent = null;
         if (body.cut_percent !== undefined && body.cut_percent !== null && body.cut_percent !== "") {
           cutPercent = Number(body.cut_percent);
@@ -4786,8 +4803,10 @@ async function handleFetch(request, env, ctx) {
         }
         await setSetting(db, "chat_id", chatId);
         await setSetting(db, "channel_id", channelId);
+        await setSetting(db, "public_channel_id", publicChannelId);
         await setSetting(db, "send_to_chat", body.send_to_chat === false ? "0" : "1");
         await setSetting(db, "send_to_channel", body.send_to_channel === false ? "0" : "1");
+        await setSetting(db, "send_to_public_channel", body.send_to_public_channel === false ? "0" : "1");
         if (cutPercent !== null) await setSetting(db, "cut_percent", String(cutPercent));
         if (offerLink !== null) await setSetting(db, "offer_link", offerLink);
         if (adblueUserId !== null) await setSetting(db, "adblue_user_id", adblueUserId);
@@ -4828,22 +4847,28 @@ async function handleFetch(request, env, ctx) {
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
-        // Test goes to Pobitra's bot chat ONLY (2026-12-27): the channel
-        // gets public lead messages only — no tests, no cut % there.
+        // Test goes to Pobitra's bot chat ONLY (gc-v49): neither channel
+        // gets tests — the private one would leak cut % to moderators
+        // for no reason, the public one gets public leads only.
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
-        const channelId = await getSetting(db, "channel_id");
+        const privateId = await getSetting(db, "channel_id");
+        const publicId = await getSetting(db, "public_channel_id");
         if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0")
-          return json({ error: "Save the bot token and your chat ID first (tests go to your bot only, never the channel)" }, 400);
+          return json({ error: "Save the bot token and your chat ID first (tests go to your bot only, never the channels)" }, 400);
         const cutPercent = await globalPoolPercent(db);
-        const channelOn = (await getSetting(db, "send_to_channel")) !== "0" && !!channelId;
+        const privateOn = (await getSetting(db, "send_to_channel")) !== "0" && !!privateId;
+        const publicOn = (await getSetting(db, "send_to_public_channel")) !== "0" && !!publicId;
         const testText = "✅ <b>GiftCash test</b>\nAll good — full lead detail arrives here in your bot." +
           (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "") +
-          `\n📣 <b>Channel:</b> ${channelOn ? "on — public lead format only (username, offer, country, reward, time)" : "off / no channel ID saved"}`;
+          `\n🔒 <b>Private admin channel:</b> ${privateOn ? "on — full detail, joins and cashouts" : "off / no channel ID saved"}` +
+          `\n📣 <b>Public channel:</b> ${publicOn ? "on — public lead format only (username, offer, country, reward, time)" : "off / no channel ID saved"}`;
         const results = {};
         try { await sendTelegram(botToken, chatId, testText); results.chat = "sent"; }
         catch (e) { results.chat = "failed: " + cap(e.message, 120); }
-        results.channel = "skipped (tests go to bot only)";
+        results.private_channel = "skipped (tests go to bot only)";
+        results.public_channel = "skipped (tests go to bot only)";
+        results.channel = results.public_channel;
         const anyOk = results.chat === "sent";
         return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + results.chat }, anyOk ? 200 : 502);
       }
