@@ -194,7 +194,7 @@ function stmt(sql) {
       else if (sql.includes("INSERT INTO users")) {
         const prev = users.get(this._args[0]) || {};
         const isOverrideInsert = sql.includes("cut_override");
-        users.set(this._args[0], { ...prev, username: this._args[1], cut_percent: this._args[2],
+        users.set(this._args[0], { ...prev, username: this._args[1], cut_percent: this._args[2], created_at: prev.created_at || this._args[3] || 0,
           cut_override: isOverrideInsert ? this._args[4] : (prev.cut_override ?? null),
           pw_salt: !isOverrideInsert && this._args[4] !== undefined ? this._args[4] : prev.pw_salt,
           pw_hash: !isOverrideInsert && this._args[5] !== undefined ? this._args[5] : prev.pw_hash });
@@ -320,26 +320,26 @@ check("token never returned", state.bot_token_set === true && !JSON.stringify(st
 
 // test message
 r = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
-check("test telegram sent to chat+channel", r.status === 200 && telegramCalls.length === 2 && telegramCalls[0].body.chat_id==="-100111" && telegramCalls[1].body.chat_id==="@mychannel");
+check("gc-v48 test telegram bot-only, channel skipped", r.status === 200 && telegramCalls.length === 1 && telegramCalls[0].body.chat_id==="-100111");
 
 // postback wrong secret
 const pb = (sec, lead, payout = "1.25", s1 = "user42") => req(`/postback?secret=${sec}&offer_id=f0J6oYa2zxwxvrk&offer_name=Cool%20Survey&payout=${payout}&payout_cents=125&ip=&status=1&unix=1762905600&s1=${s1}&s2=fb-us&lead_id=${lead}&click_id=cK7Qm2LpXw9aZ&country_code=US`);
 r = await worker.fetch(pb("wrong", "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("wrong secret real lead 403 + admin alert telegram (gc-v43)", r.status === 403 && telegramCalls.length === 3 && telegramCalls[2].body.text.includes("secret mismatch"));
+check("wrong secret real lead 403 + admin alert telegram (gc-v43)", r.status === 403 && telegramCalls.length === 2 && telegramCalls[1].body.text.includes("secret mismatch") && telegramCalls[1].body.chat_id==="-100111");
 
 // postback correct
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 check("postback OK", r.status === 200);
 await new Promise((res) => setTimeout(res, 50));
-check("telegram unknown s1: FULL payout $1.25 headline, Admin/direct no cut, no $0.38 pool", telegramCalls.length === 5 && telegramCalls[3].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[3].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[3].body.text.includes("$0.38") && telegramCalls[4].body.chat_id==="@mychannel");
+check("gc-v48 unknown s1: private bot FULL $1.25, channel gets nothing (admin lead hidden)", telegramCalls.length === 3 && telegramCalls[2].body.chat_id==="-100111" && telegramCalls[2].body.text.includes("Payout (full):</b> $1.25") && telegramCalls[2].body.text.includes("Admin / direct source (full, no GiftCash cut):</b> $1.25") && !telegramCalls[2].body.text.includes("$0.38"));
 check("unknown s1 lead credited to nobody (shares 0, kind admin)", leads.get("100000123").promoter_share === 0 && leads.get("100000123").visitor_share === 0 && leads.get("100000123").pool_amount === 0 && leads.get("100000123").kind_snapshot === "admin");
-check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:sent");
+check("lead recorded sent", leads.get("100000123").telegram_status === "chat:sent, channel:skipped_admin_lead");
 
 // duplicate retry same lead_id
 r = await worker.fetch(pb(secret, "100000123"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 5);
+check("duplicate ignored, no double telegram", (await r.text()).includes("duplicate") && telegramCalls.length === 3);
 
 // cut % : invalid rejected, 50% shows half in Telegram, real payout still saved
 r = await worker.fetch(post("/api/settings", { chat_id: "-100111", channel_id: "@mychannel", cut_percent: 150 }, cookie), env, ctx);
@@ -354,7 +354,7 @@ check("test message shows cut example $0.50", r.status === 200 && telegramCalls.
 const beforeCutLead = telegramCalls.length;
 r = await worker.fetch(pb(secret, "100000124", "1.00"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("cut lead telegram headline is FULL $1.00 (unknown s1 = Admin direct)", telegramCalls.length === beforeCutLead + 2 &&
+check("cut lead telegram headline is FULL $1.00 (unknown s1 = Admin direct, bot only)", telegramCalls.length === beforeCutLead + 1 &&
   telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-1).body.text.includes("no GiftCash cut"));
 check("real payout still saved $1.00", leads.get("100000124").payout === "1.00");
 // promoter % 0 rejected (never silently 100%); global 70 = Admin keeps 30
@@ -377,11 +377,18 @@ state = await r.json();
 check("state lists user rahim 50", state.users?.some(u => u.username === "rahim" && u.cut_percent === 50));
 r = await worker.fetch(pb(secret, "100000126", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("s1=rahim telegram FULL $1.00 + Admin keeps 50% $0.50 + pool 50% $0.50", telegramCalls.at(-1).body.text.includes("User:</b> rahim") &&
-  telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") &&
-  telegramCalls.at(-1).body.text.includes("Admin keeps (50%):</b> $0.50") &&
-  telegramCalls.at(-1).body.text.includes("Promoter pool (50%):</b> $0.50") &&
-  telegramCalls.at(-1).body.text.includes("Promoter keeps (whole pool):</b> $0.50"));
+check("gc-v48 s1=rahim bot private FULL $1.00 + split, channel public only", telegramCalls.at(-2).body.chat_id==="-100111" &&
+  telegramCalls.at(-2).body.text.includes("User:</b> rahim") &&
+  telegramCalls.at(-2).body.text.includes("Payout (full):</b> $1.00") &&
+  telegramCalls.at(-2).body.text.includes("Admin keeps (50%):</b> $0.50") &&
+  telegramCalls.at(-2).body.text.includes("Promoter pool (50%):</b> $0.50") &&
+  telegramCalls.at(-2).body.text.includes("Promoter keeps (whole pool):</b> $0.50") &&
+  telegramCalls.at(-1).body.chat_id==="@mychannel" &&
+  telegramCalls.at(-1).body.text.includes("Promoter:</b> rahim") &&
+  telegramCalls.at(-1).body.text.includes("Reward:</b> $0.50") &&
+  !telegramCalls.at(-1).body.text.includes("%") &&
+  !telegramCalls.at(-1).body.text.includes("Admin") &&
+  !telegramCalls.at(-1).body.text.includes("IP:"));
 // unknown s1 = Admin/other source: full amount, no cut, s1 shown as source only
 r = await worker.fetch(pb(secret, "100000127", "1.00", "unknown99"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
@@ -398,7 +405,7 @@ check("no username lead -> User Admin + FULL $1.00 in Telegram", telegramCalls.a
 r = await worker.fetch(post("/api/users", { username: "Rahim", cut_percent: 25 }, cookie), env, ctx);
 r = await worker.fetch(pb(secret, "100000128", "1.00", "rahim"), env, ctx);
 await new Promise((res) => setTimeout(res, 50));
-check("updated cut 25: FULL $1.00, Admin keeps 75% $0.75, pool 25% $0.25", telegramCalls.at(-1).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-1).body.text.includes("Admin keeps (75%):</b> $0.75") && telegramCalls.at(-1).body.text.includes("Promoter pool (25%):</b> $0.25"));
+check("updated cut 25: bot FULL $1.00 Admin 75% pool 25%, channel reward $0.25 no %", telegramCalls.at(-2).body.text.includes("Payout (full):</b> $1.00") && telegramCalls.at(-2).body.text.includes("Admin keeps (75%):</b> $0.75") && telegramCalls.at(-2).body.text.includes("Promoter pool (25%):</b> $0.25") && telegramCalls.at(-1).body.chat_id==="@mychannel" && telegramCalls.at(-1).body.text.includes("Reward:</b> $0.25") && !telegramCalls.at(-1).body.text.includes("%"));
 r = await worker.fetch(post("/api/users/delete", { username: "rahim" }, cookie), env, ctx);
 check("user deleted", r.status === 200 && users.size === 0);
 
@@ -1724,6 +1731,61 @@ check("Bullet Shield highlighted name + Activated/checking wording",
   check("admin test postback ok, no lead created",
     rr.status === 200 && td.ok && leads.size === leadsBefore &&
     postbackAttempts.some(a => a.result === "test_ok"));
+}
+
+// ---- gc-v48: Telegram public channel vs private bot split ----
+{
+  const loginR = await worker.fetch(post("/api/login", { password: "testpass123" }), env, ctx);
+  const cookie = (loginR.headers.get("set-cookie") || "").split(";")[0];
+  let rr = await worker.fetch(post("/api/settings", { bot_token: "123456:ABC-DEF_testtoken", chat_id: "-100111", channel_id: "@mychannel", send_to_chat: true, send_to_channel: true, cut_percent: 30 }, cookie), env, ctx);
+  check("gc-v48 settings saved", rr.status === 200);
+  // new promoter join -> bot only
+  const tgJoin = telegramCalls.length;
+  rr = await worker.fetch(post("/api/account/signup", { username: "joincheck", password: "joinpass123", confirm_password: "joinpass123", terms: true }), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("gc-v48 new promoter join: bot-only notification, channel silent",
+    rr.status === 200 && telegramCalls.length === tgJoin + 1 &&
+    telegramCalls.at(-1).body.chat_id === "-100111" &&
+    telegramCalls.at(-1).body.text.includes("New promoter joined") &&
+    telegramCalls.at(-1).body.text.includes("joincheck"));
+  // promoter lead $10 at global 30 -> channel reward $3.00, no %/IP/split
+  const sec = settings.get("postback_secret");
+  const tgLead = telegramCalls.length;
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=Cool%20Survey&payout=10.00&s1=joincheck&lead_id=950000001&country_code=US&ip=1.2.3.4`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  const priv = telegramCalls.at(-2), pub = telegramCalls.at(-1);
+  check("gc-v48 lead split: bot full detail + channel public only",
+    rr.status === 200 && telegramCalls.length === tgLead + 2 &&
+    priv.body.chat_id === "-100111" && priv.body.text.includes("Payout (full):</b> $10.00") &&
+    priv.body.text.includes("Admin keeps (70%):</b> $7.00") && priv.body.text.includes("1.2.3.4") &&
+    pub.body.chat_id === "@mychannel" && pub.body.text.includes("Promoter:</b> joincheck") &&
+    pub.body.text.includes("Offer:</b> Cool Survey") && pub.body.text.includes("United States") &&
+    pub.body.text.includes("Reward:</b> $3.00") &&
+    !pub.body.text.includes("%") && !pub.body.text.includes("1.2.3.4") &&
+    !pub.body.text.includes("Admin") && !pub.body.text.includes("bonus") &&
+    !pub.body.text.includes("Payout"));
+  // admin-direct lead -> channel skipped
+  const tgAdmin = telegramCalls.length;
+  rr = await worker.fetch(req(`/postback?secret=${sec}&offer_name=DirectOffer&payout=5.00&lead_id=950000002&country_code=US&ip=5.6.7.8`), env, ctx);
+  await new Promise((res) => setTimeout(res, 50));
+  check("gc-v48 admin-direct lead hidden from channel",
+    rr.status === 200 && telegramCalls.length === tgAdmin + 1 &&
+    telegramCalls.at(-1).body.chat_id === "-100111" &&
+    leads.get("950000002").telegram_status === "chat:sent, channel:skipped_admin_lead");
+  // admin state joined_at + test button bot-only
+  rr = await worker.fetch(req("/api/state", { headers: { cookie } }), env, ctx);
+  const st48 = await rr.json();
+  check("gc-v48 admin users carry joined_at",
+    st48.users?.some(u => u.username === "joincheck" && Number(u.joined_at) > 0));
+  const tgTest = telegramCalls.length;
+  rr = await worker.fetch(post("/api/test", {}, cookie), env, ctx);
+  const td48 = await rr.json();
+  check("gc-v48 telegram test bot-only, channel skipped",
+    rr.status === 200 && telegramCalls.length === tgTest + 1 &&
+    telegramCalls.at(-1).body.chat_id === "-100111" &&
+    String(td48.results?.channel || "").includes("skipped"));
+  const hh48 = await (await worker.fetch(req("/health"), env, ctx)).json();
+  check("gc-v48 health version", hh48.version === "gc-v48");
 }
 
 console.log(`\n${pass} pass, ${fail} fail`);

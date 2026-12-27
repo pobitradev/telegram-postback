@@ -387,6 +387,41 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
   return lines.join("\n");
 }
 
+// Public channel format (Pobitra, 2026-12-27): the channel is for USERS.
+// Only ticker-style public info: promoter username, offer, country,
+// public amount (GiftCash allocation / global pool amount) and time.
+// NEVER a percentage, admin/promoter split, bonus/override, or IP.
+// Admin-direct / no-username leads never reach the channel (same hiding
+// as the public ticker) — caller enforces tied + username.
+function publicLeadMessage(l, user, split) {
+  const clean = (v) => { const t = String(v || "").trim();
+    return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
+  const amount = Math.max(0, Number(split && split.globalPool) || 0);
+  const ci = countryInfo(l.country_code);
+  const lines = [
+    `🎉 <b>New Lead Completed!</b>`,
+    ``,
+    `👤 <b>Promoter:</b> ${escHtml(user.username)}`,
+    `🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`,
+  ];
+  if (ci) lines.push(`🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)}`);
+  else if (clean(l.country_code)) lines.push(`🌍 <b>Country:</b> ${escHtml(clean(l.country_code))}`);
+  lines.push(
+    `💰 <b>Reward:</b> $${amount.toFixed(2)} (🪙 ${Math.round(amount * COINS_PER_USD).toLocaleString("en-US")} coins)`,
+    `🕒 <b>Time:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC`,
+    ``,
+    `🎁 <b>GiftCash</b> — giftcash.fun`,
+  );
+  return lines.join("\n");
+}
+// Private bot-only notice helper: full-detail activity (new promoter,
+// cashout, alerts) goes to Pobitra's own bot chat, NEVER the channel.
+async function notifyBotOnly(db, text) {
+  const botToken = await getSetting(db, "bot_token");
+  const chatId = await getSetting(db, "chat_id");
+  if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0") return;
+  await sendTelegram(botToken, chatId, text).catch(() => {});
+}
 function parseGoal(v) {
   const n = Math.floor(Number(v));
   return Number.isFinite(n) && n >= 1 ? Math.min(n, 100) : 1;
@@ -1051,16 +1086,23 @@ async function handlePostback(request, env, ctx, url) {
     const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
+    // Split formats (2026-12-27): bot chat = full private detail
+    // (split/IP/device); channel = public ticker-style only, and only
+    // for a real promoter lead. Admin-direct/no-username leads stay
+    // out of the channel, exactly like the public ticker hiding.
     const targets = [];
-    if (sendChat && chatId) targets.push(["chat", chatId]);
-    if (sendChannel && channelId) targets.push(["channel", channelId]);
+    if (sendChat && chatId) targets.push(["chat", chatId, leadMessage(lead, cutPercent, user, split)]);
+    const channelPublic = !!(split.tied && user && String(user.username || "").trim());
+    if (sendChannel && channelId && channelPublic)
+      targets.push(["channel", channelId, publicLeadMessage(lead, user, split)]);
     let status = "not_configured";
     if (botToken && targets.length) {
       const parts = [];
-      for (const [name, id] of targets) {
-        try { await sendTelegram(botToken, id, leadMessage(lead, cutPercent, user, split)); parts.push(name + ":sent"); }
+      for (const [name, id, text] of targets) {
+        try { await sendTelegram(botToken, id, text); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
+      if (sendChannel && channelId && !channelPublic) parts.push("channel:skipped_admin_lead");
       status = parts.join(", ");
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
@@ -3533,8 +3575,8 @@ select{min-height:44px;background:var(--input);border:1px solid var(--line);colo
     <label class="check"><input type="checkbox" id="sendChat" checked> Send leads to chat</label>
     <label>Channel ID (optional) <span class="badge" id="channelBadge">not set</span></label>
     <input id="channelId" placeholder="-1001234567890 or @channelname" autocomplete="off">
-    <label class="check"><input type="checkbox" id="sendChannel" checked> Send leads to channel</label>
-    <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username.</div>
+    <label class="check"><input type="checkbox" id="sendChannel" checked> Send public leads to channel</label>
+    <div class="sub">For a channel: add the bot as channel admin first, then enter the channel ID or @username. Channel gets <b>public lead format only</b> (username, offer, country, reward, time — no %, no split, no IP). Full detail, cashouts and new-promoter alerts go to your bot chat only.</div>
     <label style="font-size:17px;font-weight:800">✂️ Promoter gets % <span class="badge" id="cutBadge">30%</span></label>
     <div style="display:flex;align-items:center;gap:12px;margin:6px 0">
       <input id="cutPercent" type="number" min="1" max="100" step="any" value="30" autocomplete="off" style="font-size:34px;font-weight:900;text-align:center;width:150px;padding:12px;border-radius:16px">
@@ -3647,7 +3689,7 @@ async function load(){
   $('goalBadge').style.background='#14532d';
   if(s.users&&s.users.length){
     $('users').innerHTML='<table><tr><th>Promoter</th><th>Promoter gets %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge" style="background:'+(u.is_override?'#713f12':'#243356')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+(u.joined_at?'<br><span class="sub">🕒 Joined '+esc(new Date(u.joined_at).toLocaleString())+'</span>':'')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge" style="background:'+(u.is_override?'#713f12':'#243356')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>Destination</th><th>Status</th><th>Action</th></tr>'+
@@ -3966,7 +4008,7 @@ async function handleFetch(request, env, ctx) {
       const origin = request.headers.get("origin") || "";
       if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
     }
-    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v48" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
     if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
@@ -4270,6 +4312,22 @@ async function handleFetch(request, env, ctx) {
       }
       const cookie = await makePromoterSession(db, lower);
       const acctName = existing ? existing.username : username;
+      // New promoter join -> Pobitra's bot ONLY, never the channel
+      // (2026-12-27). Fires for fresh signup and admin-created claim.
+      const joinNotify = async () => {
+        const country = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
+        const ci = countryInfo(country);
+        await notifyBotOnly(db,
+          `🆕 <b>New promoter joined!</b>\n\n` +
+          `👤 <b>Username:</b> ${escHtml(acctName)}\n` +
+          (existing ? `🏷️ <b>Type:</b> claimed admin-created account\n` : `🏷️ <b>Type:</b> new signup\n`) +
+          (ci ? `🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)} (${ci.code})\n` : "") +
+          (ip && ip !== "unknown" ? `🌐 <b>IP:</b> <code>${escHtml(ip)}</code>\n` : "") +
+          `📱 <b>Device:</b> ${escHtml(deviceOfRequest(request))}\n` +
+          `🕒 <b>Joined:</b> ${new Date().toISOString().replace("T", " ").slice(0, 19)} UTC\n\n` +
+          `See Promoters in the GiftCash admin panel.`);
+      };
+      if (ctx && ctx.waitUntil) ctx.waitUntil(joinNotify()); else await joinNotify();
       const pl = await ensurePromoLink(db, { username: acctName, username_lower: lower, margin_percent: 50 });
       return json({ ok: true, username: acctName, link: pl.link, margin_percent: pl.margin_percent }, 200, { "set-cookie": cookie });
     }
@@ -4556,7 +4614,7 @@ async function handleFetch(request, env, ctx) {
       const presRes = await db.prepare(`SELECT kind,username,country,device,page,last_seen FROM presence WHERE last_seen>? ORDER BY last_seen DESC LIMIT 100`).bind(Date.now()-30*60*1000).all().catch(()=>({results:[]}));
       const presence = presRes.results||[];
       const usersRes = await db.prepare(
-        `SELECT username, cut_percent, cut_override, pw_hash FROM users ORDER BY username_lower ASC`
+        `SELECT username, cut_percent, cut_override, pw_hash, created_at FROM users ORDER BY username_lower ASC`
       ).all().catch(() => ({ results: [] }));
       const statsRes = await db.prepare(
         `SELECT lower(s1) AS u, COUNT(*) AS c, COALESCE(SUM(CAST(payout AS REAL)),0) AS total FROM leads WHERE s1<>'' AND lead_id NOT LIKE '{%' AND COALESCE(credited,1)=1 GROUP BY lower(s1)`
@@ -4574,7 +4632,7 @@ async function handleFetch(request, env, ctx) {
       const users = await Promise.all((usersRes.results || []).map(async (u) => {
         const [b, pl] = await Promise.all([promoterStats(db, u.username), latestPromoLink(db, String(u.username).toLowerCase())]);
         return {
-          username: u.username, cut_percent: (u.cut_override !== null && u.cut_override !== undefined) ? effectivePoolPercent(u.cut_override) : globalCut, cut_override: u.cut_override ?? null, is_override: u.cut_override !== null && u.cut_override !== undefined, has_account: !!u.pw_hash,
+          username: u.username, joined_at: Number(u.created_at) || 0, cut_percent: (u.cut_override !== null && u.cut_override !== undefined) ? effectivePoolPercent(u.cut_override) : globalCut, cut_override: u.cut_override ?? null, is_override: u.cut_override !== null && u.cut_override !== undefined, has_account: !!u.pw_hash,
           promo_link: pl ? pl.link : null, margin_percent: pl ? pl.margin_percent : null,
           leads: stats[String(u.username).toLowerCase()]?.leads || 0,
           total_payout: stats[String(u.username).toLowerCase()]?.total_payout || 0,
@@ -4770,23 +4828,24 @@ async function handleFetch(request, env, ctx) {
         return json({ ok: true });
       }
       if (url.pathname === "/api/test" && request.method === "POST") {
+        // Test goes to Pobitra's bot chat ONLY (2026-12-27): the channel
+        // gets public lead messages only — no tests, no cut % there.
         const botToken = await getSetting(db, "bot_token");
         const chatId = await getSetting(db, "chat_id");
         const channelId = await getSetting(db, "channel_id");
-        const targets = [];
-        if ((await getSetting(db, "send_to_chat")) !== "0" && chatId) targets.push(["chat", chatId]);
-        if ((await getSetting(db, "send_to_channel")) !== "0" && channelId) targets.push(["channel", channelId]);
-        if (!botToken || !targets.length) return json({ error: "Save the bot token and a chat or channel ID first" }, 400);
+        if (!botToken || !chatId || (await getSetting(db, "send_to_chat")) === "0")
+          return json({ error: "Save the bot token and your chat ID first (tests go to your bot only, never the channel)" }, 400);
         const cutPercent = await globalPoolPercent(db);
-        const testText = "✅ <b>Postback Worker test</b>\nAll good — conversion notifications will arrive here." +
-          (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "");
+        const channelOn = (await getSetting(db, "send_to_channel")) !== "0" && !!channelId;
+        const testText = "✅ <b>GiftCash test</b>\nAll good — full lead detail arrives here in your bot." +
+          (cutPercent ? `\n✂️ <b>Admin keeps ${100 - cutPercent}% · Promoter gets ${cutPercent}%</b> — a $1.00 lead shows $${displayPayout("1.00", cutPercent)}.` : "") +
+          `\n📣 <b>Channel:</b> ${channelOn ? "on — public lead format only (username, offer, country, reward, time)" : "off / no channel ID saved"}`;
         const results = {};
-        for (const [name, id] of targets) {
-          try { await sendTelegram(botToken, id, testText); results[name] = "sent"; }
-          catch (e) { results[name] = "failed: " + cap(e.message, 120); }
-        }
-        const anyOk = Object.values(results).some((v) => v === "sent");
-        return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + Object.values(results).join("; ") }, anyOk ? 200 : 502);
+        try { await sendTelegram(botToken, chatId, testText); results.chat = "sent"; }
+        catch (e) { results.chat = "failed: " + cap(e.message, 120); }
+        results.channel = "skipped (tests go to bot only)";
+        const anyOk = results.chat === "sent";
+        return json({ ok: anyOk, results, error: anyOk ? undefined : "Telegram error: " + results.chat }, anyOk ? 200 : 502);
       }
       if (url.pathname === "/api/withdrawals/decide" && request.method === "POST") {
         const id = cap(body.id || "", 64);
