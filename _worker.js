@@ -391,19 +391,28 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
 // Only ticker-style public info: promoter username, offer, country,
 // public amount (GiftCash allocation / global pool amount) and time.
 // NEVER a percentage, admin/promoter split, bonus/override, or IP.
-// Admin-direct / no-username leads never reach the channel (same hiding
-// as the public ticker) — caller enforces tied + username.
+// gc-v51 (Pobitra, 2026-12-28): EVERY credited lead reaches the
+// channel, whatever source it came from, always at the GLOBAL
+// allocation (Admin % pool, e.g. 30%): promoter lead = global pool
+// (override excess stays hidden bonus in the promoter balance; a
+// lower override shows its real lower amount, never overstated);
+// admin-direct/no-username lead = gross x global % with NO name line
+// at all (Pobitra: no name = it's his, reader understands). Coins
+// follow the site rate COINS_PER_USD (1000 coins = $1).
 function publicLeadMessage(l, user, split) {
   const clean = (v) => { const t = String(v || "").trim();
     return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
-  const amount = Math.max(0, Number(split && split.globalPool) || 0);
+  const amount = Math.max(0, split && split.tied
+    ? Number(split.globalPool) || 0
+    : (Number(split && split.gross) || 0) * (Number(split && split.globalPercent) || 0) / 100);
+  const name = clean(user && user.username);
   const ci = countryInfo(l.country_code);
   const lines = [
     `🎉 <b>New Lead Completed!</b>`,
     ``,
-    `👤 <b>Promoter:</b> ${escHtml(user.username)}`,
-    `🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`,
   ];
+  if (name) lines.push(`👤 <b>Promoter:</b> ${escHtml(name)}`);
+  lines.push(`🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`);
   if (ci) lines.push(`🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)}`);
   else if (clean(l.country_code)) lines.push(`🌍 <b>Country:</b> ${escHtml(clean(l.country_code))}`);
   lines.push(
@@ -851,7 +860,7 @@ async function liveLeads(db) {
                 l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot, l.bonus_amount AS bonus_amount, l.bonus_percent AS bonus_percent, l.global_percent AS global_percent, l.global_pool_amount AS global_pool_amount,
                 u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
          FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
-         WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
+         WHERE COALESCE(l.credited,1)=1
          ORDER BY l.created_at DESC LIMIT 12`
       ).all(),
       db.prepare(
@@ -859,21 +868,29 @@ async function liveLeads(db) {
          WHERE status='paid' ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 12`
       ).all().catch(() => ({ results: [] })),
     ]);
-    // Only real GiftCash promoter leads in the public ticker: an
-    // Admin/other-source lead (s1 not a registered promoter, or kind
-    // admin) stays in Telegram + Admin only, like no-username leads.
-    const picked = (rows.results || []).filter(r => (r.username || "").trim() && r.kind_snapshot !== "admin");
+    // gc-v51 (Pobitra, 2026-12-28): ticker follows the public channel
+    // rule — EVERY credited lead shows at the global allocation.
+    // Admin/other-source/no-username lead: NO name (never the raw
+    // s1), amount = gross x global % frozen at credit. Promoter
+    // leads keep their existing public amount (global pool / visitor
+    // share, bonus never shown).
+    const picked = rows.results || [];
     const splits = await Promise.all(picked.map((r) => splitForRow(db, r)));
+    const liveGlobalPercent = await globalPoolPercent(db).catch(() => DEFAULT_PROMOTER_PERCENT);
     const out = [];
     picked.forEach((r, i) => {
       const sp = splits[i];
+      const isAdminLead = r.kind_snapshot === "admin" || !(r.username || "").trim();
+      const amt = isAdminLead
+        ? (Number(r.payout) || 0) * (sp.globalPercent ?? liveGlobalPercent) / 100
+        : (sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare));
       out.push({
         id: "",
         kind: "lead",
-        user: cap((r.username || r.s1 || "").trim(), 40) || "A member",
+        user: isAdminLead ? "" : cap((r.username || "").trim(), 40),
         offer: cap(r.offer_name || "an offer", 60),
-        amount: (sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)).toFixed(2),
-        coins: Math.round((sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)) * COINS_PER_USD),
+        amount: amt.toFixed(2),
+        coins: Math.round(amt * COINS_PER_USD),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
@@ -1096,18 +1113,18 @@ async function handlePostback(request, env, ctx, url) {
     const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
-    // Split formats (gc-v49): bot chat + PRIVATE admin channel = full
-    // detail (split/IP/device/lead ID, incl. admin-direct leads);
-    // PUBLIC channel = ticker-style only, only for a real promoter
-    // lead — admin-direct/no-username leads stay out, like the ticker.
+    // Split formats (gc-v49, gc-v51): bot chat + PRIVATE admin channel
+    // = full detail (split/IP/device/lead ID, incl. admin-direct
+    // leads); PUBLIC channel = ticker-style only, for EVERY credited
+    // lead at the global allocation (gc-v51: admin-direct/no-username
+    // leads included with no name line, never IP/split/%/bonus).
     const fullText = leadMessage(lead, cutPercent, user, split);
     const targets = [];
     if (sendChat && chatId) targets.push(["chat", chatId, fullText]);
     if (sendPrivate && privateId && String(privateId) !== String(chatId || ""))
       targets.push(["private_channel", privateId, fullText]);
-    const channelPublic = !!(split.tied && user && String(user.username || "").trim());
     const publicSameAsPrivate = !!(publicId && privateId && String(publicId) === String(privateId));
-    if (sendPublic && publicId && channelPublic && !publicSameAsPrivate)
+    if (sendPublic && publicId && !publicSameAsPrivate)
       targets.push(["public_channel", publicId, publicLeadMessage(lead, user, split)]);
     let status = "not_configured";
     if (botToken && targets.length) {
@@ -1116,8 +1133,7 @@ async function handlePostback(request, env, ctx, url) {
         try { await sendTelegram(botToken, id, text); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
-      if (sendPublic && publicId && !channelPublic) parts.push("public_channel:skipped_admin_lead");
-      else if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
+      if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
       status = parts.join(", ");
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
@@ -2457,7 +2473,7 @@ function tickItemEl(t){
   var logo=document.createElement('span');logo.className='tickLogo'+(wd?' wd':'');logo.textContent=wd?'💸':'🎁';
   var main=document.createElement('span');main.className='tickMain';
   var who=document.createElement('span');who.className='tickWho';
-  who.textContent=(t.user||'A member')+(t.country?' '+tickFlag(t.country):'')+' ';
+  who.textContent=(t.user?t.user+' ':'')+(t.country?tickFlag(t.country)+' ':'');
   var verb=document.createElement('span');verb.className='tickVerb';verb.textContent=wd?'withdrew':'completed ✓';who.appendChild(verb);
   var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=wd?'Withdrawal paid':(t.offer||'an offer');
   main.appendChild(who);main.appendChild(offer);
@@ -3175,7 +3191,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   }
   const tickFlag = (cc) => /^[A-Z]{2}$/.test(String(cc||"").toUpperCase()) ? String.fromCodePoint(...[...String(cc).toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : "";
   const tickCard = (t) => { const wd = t.kind === "withdrawal"; const coins = Number(t.coins) || Math.round((Number(t.amount)||0)*COINS_PER_USD);
-    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${escHtml(t.user || "A member")}${t.country ? " " + tickFlag(t.country) : ""} <span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins"><span class="coinIco"></span>${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
+    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${t.user ? escHtml(t.user) + " " : ""}${t.country ? tickFlag(t.country) + " " : ""}<span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins"><span class="coinIco"></span>${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
   const tickItems = ticker.length
     ? ticker.map(tickCard).join("")
     : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
@@ -3383,6 +3399,9 @@ button.secondary{background:transparent;color:var(--text);border:1px solid var(-
 .postbackCard .linkbox{border:1px solid var(--line);color:var(--text)}
 .sectionNum{background:linear-gradient(135deg,var(--gold2),var(--gold));color:#171200}
 .badge{background:rgba(212,175,55,.18);color:var(--text)}
+/* gc-v50: badge variants carry their own text color — readable in light + dark */
+.badge.set{background:#14532d;color:#bbf7d0}.badge.unset{background:#243356;color:#dbeafe}.badge.warnb{background:#713f12;color:#fde68a}.badge.badb{background:#7f1d1d;color:#fecaca}.badge.blueb{background:#2563eb;color:#dbeafe}
+html.light .ok{color:#15803d}html.light .err{color:#b91c1c}html.light .steps{color:var(--text)}html.light .eyeBtn{color:var(--muted)}
 code{background:var(--input)}
 td,th{border-bottom:1px solid var(--line)}th{color:var(--muted)}
 .ok{color:#4ade80}.check input{accent-color:var(--gold)}
@@ -3663,15 +3682,15 @@ async function load(){
   renderPresence(s.presence||[]);
   renderClickStats(s.click_stats||{});
   $('tokenBadge').textContent=s.bot_token_set?('Bot token saved ✓ '+s.bot_token_masked):'not set';
-  $('tokenBadge').style.background=s.bot_token_set?'#14532d':'#243356';
+  $('tokenBadge').className='badge '+(s.bot_token_set?'set':'unset');
   $('chatBadge').textContent=s.chat_id?('Chat ID saved ✓ '+s.chat_id):'not set';
-  $('chatBadge').style.background=s.chat_id?'#14532d':'#243356';
+  $('chatBadge').className='badge '+(s.chat_id?'set':'unset');
   $('chatId').value=s.chat_id||'';
   $('channelBadge').textContent=s.channel_id?('Private channel ID saved ✓ '+s.channel_id):'not set';
-  $('channelBadge').style.background=s.channel_id?'#14532d':'#243356';
+  $('channelBadge').className='badge '+(s.channel_id?'set':'unset');
   $('channelId').value=s.channel_id||'';
   $('publicChannelBadge').textContent=s.public_channel_id?('Public channel ID saved ✓ '+s.public_channel_id):'not set';
-  $('publicChannelBadge').style.background=s.public_channel_id?'#14532d':'#243356';
+  $('publicChannelBadge').className='badge '+(s.public_channel_id?'set':'unset');
   $('publicChannelId').value=s.public_channel_id||'';
   $('sendChat').checked=s.send_to_chat!==false;
   $('sendChannel').checked=s.send_to_channel!==false;
@@ -3679,7 +3698,7 @@ async function load(){
   $('cutPercent').value=s.cut_percent||30;
   if($('cutRange'))$('cutRange').value=s.cut_percent||30;
   $('cutBadge').textContent='Promoter '+(s.cut_percent||30)+'% · Admin '+(100-(s.cut_percent||30))+'%';
-  $('cutBadge').style.background='#14532d';
+  $('cutBadge').className='badge set';
   updateCutExample();
   $('postbackLink').textContent=s.postback_url;
   renderSecretStatus(s);
@@ -3689,12 +3708,12 @@ async function load(){
   }
   $('offerLink').value=s.offer_link||'';
   $('offerBadge').textContent=s.offer_link?'Offer link saved ✓':'not set';
-  $('offerBadge').style.background=s.offer_link?'#14532d':'#243356';
+  $('offerBadge').className='badge '+(s.offer_link?'set':'unset');
   $('adblueUserId').value=s.adblue_user_id||'';
   $('adblueIdBadge').textContent=s.adblue_user_id?('User ID saved ✓ '+s.adblue_user_id):'not set';
-  $('adblueIdBadge').style.background=s.adblue_user_id?'#14532d':'#243356';
+  $('adblueIdBadge').className='badge '+(s.adblue_user_id?'set':'unset');
   $('adblueKeyBadge').textContent=s.adblue_key_set?('Offers key saved ✓ '+s.adblue_key_masked):'not set';
-  $('adblueKeyBadge').style.background=s.adblue_key_set?'#14532d':'#243356';
+  $('adblueKeyBadge').className='badge '+(s.adblue_key_set?'set':'unset');
   $('progressGoal').value=s.progress_goal||1;
   $('visitorMinCoins').value=s.visitor_min_coins??500;
   $('minCoinsBadge').textContent='Saved ✓ '+(s.visitor_min_coins??500)+' coins';
@@ -3708,14 +3727,14 @@ async function load(){
   $('shieldBlockScore').value=s.shield_block_score??50;
   $('shieldBlockBadge').textContent='Saved ✓ block '+(s.shield_block_score??50);
   $('goalBadge').textContent='Goal saved ✓ '+(s.progress_goal||1);
-  $('goalBadge').style.background='#14532d';
+  $('goalBadge').className='badge set';
   if(s.users&&s.users.length){
     $('users').innerHTML='<table><tr><th>Promoter</th><th>Promoter gets %</th><th>Leads</th><th>Earned (My Link / Promote)</th><th>Balance</th><th>Promoter link</th><th></th></tr>'+
-      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge" style="background:#14532d">account ✓</span>':'<br><span class="sub">no account yet</span>')+(u.joined_at?'<br><span class="sub">🕒 Joined '+esc(new Date(u.joined_at).toLocaleString())+'</span>':'')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge" style="background:'+(u.is_override?'#713f12':'#243356')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b style="color:#4ade80">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
+      s.users.map(u=>{const link=u.promo_link||'https://giftcash.fun/?s1='+encodeURIComponent(u.username);const earned=u.earned!==undefined?u.earned:(u.total_payout*u.cut_percent/100);return '<tr><td>'+esc(u.username)+(u.has_account?'<br><span class="badge set">account ✓</span>':'<br><span class="sub">no account yet</span>')+(u.joined_at?'<br><span class="sub">🕒 Joined '+esc(new Date(u.joined_at).toLocaleString())+'</span>':'')+'</td><td><div style="display:flex;gap:6px;align-items:center"><input type="number" min="1" max="100" step="any" value="'+esc(u.cut_percent)+'" data-cut-input="'+esc(u.username)+'" style="width:76px;padding:8px;text-align:center;font-weight:800"><span>%</span></div><span class="badge '+(u.is_override?'warnb':'unset')+'">'+(u.is_override?'override':'global')+'</span><br><button class="secondary" style="margin:6px 4px 0 0;padding:6px 10px" data-save-cut="'+esc(u.username)+'">Save</button>'+(u.is_override?'<button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-reset-cut="'+esc(u.username)+'">Reset</button>':'')+'</td><td>'+esc(u.leads||0)+'</td><td>$'+Number(earned||0).toFixed(2)+'<br><span class="sub">⭐ My Link $'+Number(u.own_earned||0).toFixed(2)+' ('+esc(u.own_leads||0)+')<br>🔗 Promote $'+Number(u.promote_earned||0).toFixed(2)+' ('+esc(u.promote_leads||0)+')</span></td><td><b class="ok">$'+Number(u.balance||0).toFixed(2)+'</b>'+(u.pending?'<br><span class="sub">⏳ $'+Number(u.pending).toFixed(2)+' pending</span>':'')+'</td><td><code style="word-break:break-all">'+esc(link)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-user="'+esc(u.username)+'" data-copy-link="'+esc(link)+'">Copy link</button></td><td><button class="secondary" style="margin:0;padding:6px 10px" data-del-user="'+esc(u.username)+'">Delete</button></td></tr>'}).join('')+'</table>';
   } else $('users').innerHTML='<span class="sub">No promoters yet — add your first promoter above.</span>';
   if(s.withdrawals&&s.withdrawals.length){
     $('withdrawals').innerHTML='<table><tr><th>Promoter</th><th>Amount</th><th>Destination</th><th>Status</th><th>Action</th></tr>'+
-      s.withdrawals.map(w=>{const bin=w.method==='binance';const dest=bin?(w.binance_uid||''):w.ltc_address;return '<tr><td>'+esc(w.username)+'<br><span class="badge" style="background:'+(bin?'#f0b90b;color:#1a1200':'#2563eb')+'">'+(bin?'🟡 Binance Pay':'🔵 LTC')+'</span><br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(bin?'<br><b>Send $'+Number(w.amount||0).toFixed(2)+' via Binance Pay</b>':(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':''))+'</td><td>'+(bin?'<span class="sub">Binance Pay UID</span><br>':'')+'<code style="word-break:break-all">'+esc(dest)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(dest)+'">'+(bin?'Copy UID':'Copy address')+'</button></td><td><span class="badge" style="background:'+(w.status==='pending'?'#713f12':w.status==='paid'?'#14532d':'#7f1d1d')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>';}).join('')+'</table>';
+      s.withdrawals.map(w=>{const bin=w.method==='binance';const dest=bin?(w.binance_uid||''):w.ltc_address;return '<tr><td>'+esc(w.username)+'<br><span class="badge '+(bin?'':'blueb')+'"'+(bin?' style="background:#f0b90b;color:#1a1200"':'')+'>'+(bin?'🟡 Binance Pay':'🔵 LTC')+'</span><br><span class="sub">'+esc(new Date(w.created_at).toLocaleString())+'</span></td><td><b>$'+Number(w.amount||0).toFixed(2)+'</b>'+(w.coins?'<br><span class="sub">'+esc(w.coins)+' coins</span>':'')+(bin?'<br><b>Send $'+Number(w.amount||0).toFixed(2)+' via Binance Pay</b>':(w.ltc_amount?'<br><b>Send '+Number(w.ltc_amount).toFixed(8)+' LTC</b><br><span class="sub">Rate $'+Number(w.ltc_rate||0).toFixed(2)+' / LTC</span>':''))+'</td><td>'+(bin?'<span class="sub">Binance Pay UID</span><br>':'')+'<code style="word-break:break-all">'+esc(dest)+'</code><br><button class="secondary" style="margin:6px 0 0;padding:6px 10px" data-copy-ltc="'+esc(dest)+'">'+(bin?'Copy UID':'Copy address')+'</button></td><td><span class="badge '+(w.status==='pending'?'warnb':w.status==='paid'?'set':'badb')+'">'+esc(w.status)+'</span></td><td>'+(w.status==='pending'?'<button style="margin:0;padding:7px 12px" data-wd-paid="'+esc(w.id)+'">Mark paid</button><br><button class="secondary" style="margin:6px 0 0;padding:7px 12px" data-wd-reject="'+esc(w.id)+'">Reject</button>':'<span class="sub">'+(w.decided_at?esc(new Date(w.decided_at).toLocaleString()):'')+'</span>')+'</td></tr>';}).join('')+'</table>';
   } else $('withdrawals').innerHTML='<span class="sub">No withdraw requests yet.</span>';
   window.__leads=s.leads||[];
   const uniq=(arr)=>[...new Set(arr.filter(Boolean))].sort();
@@ -3876,7 +3895,7 @@ function load(append){if(!append)page=1;if(!append){out.innerHTML='<div class="s
   var html=d.offers.map(function(o){return '<div style="display:flex;gap:10px;align-items:flex-start;border:1px solid rgba(148,184,255,.25);border-radius:12px;padding:10px">'
    +(o.image?'<img src="'+esc(o.image)+'" alt="" loading="lazy" referrerpolicy="no-referrer" style="width:48px;height:48px;border-radius:10px;object-fit:cover">':'')
    +'<div style="flex:1"><b>'+esc(o.name)+'</b><div class="sub">'+esc(o.category)+' · '+esc(o.device)+'<br>'+esc(o.requirement||'')+'</div></div>'
-   +'<div style="text-align:right"><b style="color:#4ade80">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||30)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
+   +'<div style="text-align:right"><b class="ok">$'+Number(o.pool).toFixed(2)+'</b><div class="sub">promoter gets '+Number(d.cut_percent||30)+'%<br>gross $'+Number(o.payout).toFixed(2)+'</div>'
    +(o.boosted?'<button type="button" class="secondary" data-boost-off="1" data-key="'+esc(o.key)+'">🚀 Boosted ✓ Unboost</button>'
               :'<button type="button" data-boost="'+esc(o.key)+'" data-name="'+esc(o.name)+'">🚀 Boost</button>')
    +'</div></div>';}).join('');
@@ -4030,7 +4049,7 @@ async function handleFetch(request, env, ctx) {
       const origin = request.headers.get("origin") || "";
       if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
     }
-    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v49" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v51" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
     if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
