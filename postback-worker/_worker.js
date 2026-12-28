@@ -391,19 +391,28 @@ function leadMessage(l, cutPercent = 0, user = null, split = null) {
 // Only ticker-style public info: promoter username, offer, country,
 // public amount (GiftCash allocation / global pool amount) and time.
 // NEVER a percentage, admin/promoter split, bonus/override, or IP.
-// Admin-direct / no-username leads never reach the channel (same hiding
-// as the public ticker) — caller enforces tied + username.
+// gc-v51 (Pobitra, 2026-12-28): EVERY credited lead reaches the
+// channel, whatever source it came from, always at the GLOBAL
+// allocation (Admin % pool, e.g. 30%): promoter lead = global pool
+// (override excess stays hidden bonus in the promoter balance; a
+// lower override shows its real lower amount, never overstated);
+// admin-direct/no-username lead = gross x global % with NO name line
+// at all (Pobitra: no name = it's his, reader understands). Coins
+// follow the site rate COINS_PER_USD (1000 coins = $1).
 function publicLeadMessage(l, user, split) {
   const clean = (v) => { const t = String(v || "").trim();
     return t && !/^[{[%<].*[}%>\]]$/.test(t) && !/^(undefined|null|none|n\/a|unknown)$/i.test(t) ? t : ""; };
-  const amount = Math.max(0, Number(split && split.globalPool) || 0);
+  const amount = Math.max(0, split && split.tied
+    ? Number(split.globalPool) || 0
+    : (Number(split && split.gross) || 0) * (Number(split && split.globalPercent) || 0) / 100);
+  const name = clean(user && user.username);
   const ci = countryInfo(l.country_code);
   const lines = [
     `🎉 <b>New Lead Completed!</b>`,
     ``,
-    `👤 <b>Promoter:</b> ${escHtml(user.username)}`,
-    `🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`,
   ];
+  if (name) lines.push(`👤 <b>Promoter:</b> ${escHtml(name)}`);
+  lines.push(`🎯 <b>Offer:</b> ${escHtml(clean(l.offer_name) || "an offer")}`);
   if (ci) lines.push(`🌍 <b>Country:</b> ${ci.flag} ${escHtml(ci.name)}`);
   else if (clean(l.country_code)) lines.push(`🌍 <b>Country:</b> ${escHtml(clean(l.country_code))}`);
   lines.push(
@@ -416,10 +425,17 @@ function publicLeadMessage(l, user, split) {
 }
 // Two channels (Pobitra, 2026-12-27 gc-v49): the EXISTING channel_id
 // setting is now the PRIVATE admin channel — full detail (split, IP,
-// device, lead ID) + new-promoter joins + cashouts, for admins /
-// moderators only, so his friend/admin sees everything his bot sees.
+// device, lead ID) + cashouts, for admins / moderators only, so his
+// friend/admin sees lead/cashout detail. New-promoter joins are
+// BOT-ONLY (Pobitra, 2026-12-28 gc-v52) — never either channel.
 // public_channel_id is the NEW public user channel: public lead format
 // only, never %/split/bonus/IP, never joins/cashouts/alerts.
+async function notifyBotOnly(db, text) {
+  const botToken = await getSetting(db, "bot_token");
+  if (!botToken) return;
+  const chatId = await getSetting(db, "chat_id");
+  if (chatId) await sendTelegram(botToken, chatId, text).catch(() => {});
+}
 async function notifyPrivate(db, text, forceChat = false) {
   const botToken = await getSetting(db, "bot_token");
   if (!botToken) return;
@@ -851,7 +867,7 @@ async function liveLeads(db) {
                 l.country_code AS country_code, l.created_at AS created_at, l.promoter_share AS promoter_share, l.visitor_share AS visitor_share, l.pool_amount AS pool_amount, l.kind_snapshot AS kind_snapshot, l.bonus_amount AS bonus_amount, l.bonus_percent AS bonus_percent, l.global_percent AS global_percent, l.global_pool_amount AS global_pool_amount,
                 u.username AS username, u.cut_percent AS cut_percent, l.s2 AS s2
          FROM leads l LEFT JOIN users u ON u.username_lower = lower(l.s1)
-         WHERE l.s1 IS NOT NULL AND trim(l.s1) <> '' AND COALESCE(l.credited,1)=1
+         WHERE COALESCE(l.credited,1)=1
          ORDER BY l.created_at DESC LIMIT 12`
       ).all(),
       db.prepare(
@@ -859,21 +875,29 @@ async function liveLeads(db) {
          WHERE status='paid' ORDER BY COALESCE(decided_at, created_at) DESC LIMIT 12`
       ).all().catch(() => ({ results: [] })),
     ]);
-    // Only real GiftCash promoter leads in the public ticker: an
-    // Admin/other-source lead (s1 not a registered promoter, or kind
-    // admin) stays in Telegram + Admin only, like no-username leads.
-    const picked = (rows.results || []).filter(r => (r.username || "").trim() && r.kind_snapshot !== "admin");
+    // gc-v51 (Pobitra, 2026-12-28): ticker follows the public channel
+    // rule — EVERY credited lead shows at the global allocation.
+    // Admin/other-source/no-username lead: NO name (never the raw
+    // s1), amount = gross x global % frozen at credit. Promoter
+    // leads keep their existing public amount (global pool / visitor
+    // share, bonus never shown).
+    const picked = rows.results || [];
     const splits = await Promise.all(picked.map((r) => splitForRow(db, r)));
+    const liveGlobalPercent = await globalPoolPercent(db).catch(() => DEFAULT_PROMOTER_PERCENT);
     const out = [];
     picked.forEach((r, i) => {
       const sp = splits[i];
+      const isAdminLead = r.kind_snapshot === "admin" || !(r.username || "").trim();
+      const amt = isAdminLead
+        ? (Number(r.payout) || 0) * (sp.globalPercent ?? liveGlobalPercent) / 100
+        : (sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare));
       out.push({
         id: "",
         kind: "lead",
-        user: cap((r.username || r.s1 || "").trim(), 40) || "A member",
+        user: isAdminLead ? "" : cap((r.username || "").trim(), 40),
         offer: cap(r.offer_name || "an offer", 60),
-        amount: (sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)).toFixed(2),
-        coins: Math.round((sp.publicAmount ?? (sp.kind === "own" ? (sp.globalPool ?? sp.pool) : sp.visitorShare)) * COINS_PER_USD),
+        amount: amt.toFixed(2),
+        coins: Math.round(amt * COINS_PER_USD),
         country: cap(r.country_code || "", 8),
         created_at: Number(r.created_at) || 0,
       });
@@ -1096,18 +1120,18 @@ async function handlePostback(request, env, ctx, url) {
     const split = snapSplit; // snapshot frozen at credit: Telegram must match credited shares even if cut changes before notify runs
     const cutPercent = split.poolPercent === 100 ? 0 : split.poolPercent;
     const user = split.user;
-    // Split formats (gc-v49): bot chat + PRIVATE admin channel = full
-    // detail (split/IP/device/lead ID, incl. admin-direct leads);
-    // PUBLIC channel = ticker-style only, only for a real promoter
-    // lead — admin-direct/no-username leads stay out, like the ticker.
+    // Split formats (gc-v49, gc-v51): bot chat + PRIVATE admin channel
+    // = full detail (split/IP/device/lead ID, incl. admin-direct
+    // leads); PUBLIC channel = ticker-style only, for EVERY credited
+    // lead at the global allocation (gc-v51: admin-direct/no-username
+    // leads included with no name line, never IP/split/%/bonus).
     const fullText = leadMessage(lead, cutPercent, user, split);
     const targets = [];
     if (sendChat && chatId) targets.push(["chat", chatId, fullText]);
     if (sendPrivate && privateId && String(privateId) !== String(chatId || ""))
       targets.push(["private_channel", privateId, fullText]);
-    const channelPublic = !!(split.tied && user && String(user.username || "").trim());
     const publicSameAsPrivate = !!(publicId && privateId && String(publicId) === String(privateId));
-    if (sendPublic && publicId && channelPublic && !publicSameAsPrivate)
+    if (sendPublic && publicId && !publicSameAsPrivate)
       targets.push(["public_channel", publicId, publicLeadMessage(lead, user, split)]);
     let status = "not_configured";
     if (botToken && targets.length) {
@@ -1116,8 +1140,7 @@ async function handlePostback(request, env, ctx, url) {
         try { await sendTelegram(botToken, id, text); parts.push(name + ":sent"); }
         catch (e) { parts.push(name + ":failed " + cap(e.message, 80)); }
       }
-      if (sendPublic && publicId && !channelPublic) parts.push("public_channel:skipped_admin_lead");
-      else if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
+      if (sendPublic && publicId && publicSameAsPrivate) parts.push("public_channel:skipped_same_as_private");
       status = parts.join(", ");
     }
     await db.prepare(`UPDATE leads SET telegram_status=? WHERE lead_id=?`).bind(status, lead.lead_id).run().catch(() => {});
@@ -2457,7 +2480,7 @@ function tickItemEl(t){
   var logo=document.createElement('span');logo.className='tickLogo'+(wd?' wd':'');logo.textContent=wd?'💸':'🎁';
   var main=document.createElement('span');main.className='tickMain';
   var who=document.createElement('span');who.className='tickWho';
-  who.textContent=(t.user||'A member')+(t.country?' '+tickFlag(t.country):'')+' ';
+  who.textContent=(t.user?t.user+' ':'')+(t.country?tickFlag(t.country)+' ':'');
   var verb=document.createElement('span');verb.className='tickVerb';verb.textContent=wd?'withdrew':'completed ✓';who.appendChild(verb);
   var offer=document.createElement('span');offer.className='tickOffer';offer.textContent=wd?'Withdrawal paid':(t.offer||'an offer');
   main.appendChild(who);main.appendChild(offer);
@@ -3175,7 +3198,7 @@ ${ownPage ? `<div class="settingsBox" id="settingsBox" style="display:none">
   }
   const tickFlag = (cc) => /^[A-Z]{2}$/.test(String(cc||"").toUpperCase()) ? String.fromCodePoint(...[...String(cc).toUpperCase()].map(c => 127397 + c.charCodeAt(0))) : "";
   const tickCard = (t) => { const wd = t.kind === "withdrawal"; const coins = Number(t.coins) || Math.round((Number(t.amount)||0)*COINS_PER_USD);
-    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${escHtml(t.user || "A member")}${t.country ? " " + tickFlag(t.country) : ""} <span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins"><span class="coinIco"></span>${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
+    return `<span class="tickItem"><span class="tickLogo${wd ? " wd" : ""}">${wd ? "💸" : "🎁"}</span><span class="tickMain"><span class="tickWho">${t.user ? escHtml(t.user) + " " : ""}${t.country ? tickFlag(t.country) + " " : ""}<span class="tickVerb">${wd ? "withdrew" : "completed ✓"}</span></span><span class="tickOffer">${escHtml(wd ? "Withdrawal paid" : (t.offer || "an offer"))}</span></span><span class="tickReward"><span class="tickCoins"><span class="coinIco"></span>${coins.toLocaleString("en-US")}</span><span class="tickAmt">${wd ? "$" : "+$"}${escHtml(t.amount)}</span></span></span>`; };
   const tickItems = ticker.length
     ? ticker.map(tickCard).join("")
     : `<span class="tickItem tickEmpty"><span class="tickLogo">🎁</span><span class="tickMain"><span class="tickWho">Live completions</span><span class="tickOffer">Complete an offer to be the first!</span></span></span>`;
@@ -4033,7 +4056,7 @@ async function handleFetch(request, env, ctx) {
       const origin = request.headers.get("origin") || "";
       if (origin) { try { if (new URL(origin).host !== url.host) return json({ error: "Cross-site request blocked" }, 403); } catch { return json({ error: "Cross-site request blocked" }, 403); } }
     }
-    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v50" });
+    if (url.pathname === "/health") return json({ ok: true, name: "giftcash", backend: "postback-worker", version: "gc-v52" });
     if (url.pathname === "/favicon.ico")
       return new Response(null, { status: 204, headers: { "cache-control": "public, max-age=86400, immutable" } });
     if (url.pathname === "/assets/gc-v47.css" || url.pathname === "/assets/gc-v47.js") {
@@ -4337,12 +4360,12 @@ async function handleFetch(request, env, ctx) {
       }
       const cookie = await makePromoterSession(db, lower);
       const acctName = existing ? existing.username : username;
-      // New promoter join -> bot + PRIVATE admin channel only, never
-      // the public channel (gc-v49). Fresh signup + admin claim.
+      // New promoter join -> BOT ONLY, never private or public
+      // channel (Pobitra, 2026-12-28 gc-v52). Fresh signup + claim.
       const joinNotify = async () => {
         const country = (request.cf && request.cf.country) || request.headers.get("cf-ipcountry") || "";
         const ci = countryInfo(country);
-        await notifyPrivate(db,
+        await notifyBotOnly(db,
           `🆕 <b>New promoter joined!</b>\n\n` +
           `👤 <b>Username:</b> ${escHtml(acctName)}\n` +
           (existing ? `🏷️ <b>Type:</b> claimed admin-created account\n` : `🏷️ <b>Type:</b> new signup\n`) +
